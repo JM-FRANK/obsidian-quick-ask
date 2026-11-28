@@ -946,7 +946,10 @@ class QuickAskView {
     });
     this.roots.effort = effort;
     const cycle = () => {
-      if (this.activeSessionId && this.runtime) this.runtime.setReasoningEffort(this.activeSessionId, nextReasoningEffort(this.runtime.reasoningEffort(this.activeSessionId)));
+      const sessionId = this.activeSessionId;
+      if (!sessionId || !this.runtime) return;
+      const available = this.runtime.availableReasoningEfforts(sessionId);
+      if (available.length > 1) this.runtime.setReasoningEffort(sessionId, nextReasoningEffort(this.runtime.reasoningEffort(sessionId), available));
     };
     effort.addEventListener("click", cycle);
     effort.addEventListener("keydown", event => {

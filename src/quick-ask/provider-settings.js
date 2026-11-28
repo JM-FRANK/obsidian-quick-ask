@@ -1,4 +1,5 @@
-const { activeProvider, selectedModel } = require('./provider-profiles');
+const { BASE_URL_PRESETS, activeProvider, selectedModel } = require('./provider-profiles');
+const { REASONING_LEVELS, visibleReasoningEfforts } = require('./reasoning');
 const { contextWindowControlTokens, validContextWindowControl, quickAskControlValue } = require('./settings-controls');
 const { baseUrlError, normalizeBaseUrl } = require('./settings');
 const { t } = require('./i18n');
@@ -17,7 +18,10 @@ function providerSettings(host, SecretComponent) {
       try { callback(); } finally { syncing = false; }
     };
     refresh(); manager?.watch(setting.settingEl, refresh);
+    return refresh;
   }
+  const presets = Object.entries(BASE_URL_PRESETS);
+  let addressInput, refreshPreset;
   const connectionItems = [
     { name: tr('providers.current'), desc: tr('providers.newSessionsOnly'), render: setting => {
       let dropdown, remove;
@@ -50,10 +54,27 @@ function providerSettings(host, SecretComponent) {
         showing = signature;
       });
     } },
+    { name: tr('providers.baseUrlPreset'), desc: tr('providers.baseUrlPresetHelp'), render: setting => {
+      let input;
+      setting.addDropdown(control => {
+        input = control;
+        control.addOption('', tr('providers.customBaseUrl'));
+        for (const [preset] of presets) control.addOption(preset, preset);
+        control.onChange(preset => {
+          if (syncing) return;
+          if (preset) void run({ type: 'base-url-preset', id: profile().id, preset });
+          else addressInput?.inputEl.focus();
+        });
+      });
+      refreshPreset = watch(setting, () => {
+        const { baseUrl } = profile();
+        input.setValue(presets.find(([, url]) => url === baseUrl)?.[0] ?? '');
+      });
+    } },
     { name: tr('settings.quickAsk.baseUrl.name'), desc: tr('providers.connectionHelp'), render: setting => {
       let input, showingId;
       setting.addText(control => {
-        input = control;
+        input = addressInput = control;
         control.setPlaceholder(tr('settings.quickAsk.baseUrl.example')).onChange(baseUrl => {
           if (syncing) return;
           setting.setErrorMessage(baseUrlError(normalizeBaseUrl(baseUrl)) ? tr('settings.quickAsk.validation.baseUrl') : '');
@@ -63,6 +84,7 @@ function providerSettings(host, SecretComponent) {
         control.inputEl.addEventListener('blur', () => {
           const baseUrl = normalizeBaseUrl(control.getValue());
           if (baseUrl !== profile().baseUrl) void run({ type: 'connection', id: profile().id, baseUrl });
+          else refreshPreset?.();
         });
       });
       watch(setting, () => {
@@ -160,9 +182,25 @@ function providerSettings(host, SecretComponent) {
       });
     } },
   ];
+  const effortItems = Object.entries(REASONING_LEVELS).map(([effort, label]) => ({
+    name: label,
+    render: setting => {
+      let input;
+      setting.addToggle(control => {
+        input = control;
+        control.onChange(visible => { void run({ type: 'reasoning-visibility', id: profile().id, effort, visible }); });
+      });
+      watch(setting, () => {
+        const available = visibleReasoningEfforts(profile().hiddenReasoningEfforts);
+        const visible = available.includes(effort);
+        input.setValue(visible).setDisabled(visible && available.length === 1);
+      });
+    },
+  }));
   return [
     { type: 'group', heading: tr('providers.connectionGroup'), items: connectionItems },
     { type: 'group', heading: tr('providers.modelGroup'), items: modelItems },
+    { type: 'group', heading: tr('providers.visibleReasoningEfforts'), items: effortItems },
   ];
 }
 

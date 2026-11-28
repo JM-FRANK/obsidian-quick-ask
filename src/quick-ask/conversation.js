@@ -1,9 +1,9 @@
-const { providerSearchMode } = require("./provider-profiles");
+const { providerForConnection, providerSearchMode } = require("./provider-profiles");
 const { runProviderSearch, mixedSearchErrorHint } = require("./provider-search");
 const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-process");
 const { geminiSearchWire, buildGeminiSearchBody } = require("./gemini-search");
 const { imagePaths: normalizeImagePaths } = require("./images");
-const { normalizeReasoningEffort } = require("./reasoning");
+const { normalizeReasoningEffort, visibleReasoningEfforts } = require("./reasoning");
 const { protocolFor, messageText, isToolOutput, toolOutputId, truncateOutput, callsFromItem } = require("./protocol");
 const { createImageToolResults } = require('./image-tool-results');
 const { occupancyAnchor, calibratedOccupancy } = require('./occupancy');
@@ -96,13 +96,17 @@ function createConversation(options) {
     pushProjection(state, { kind: "search-state", enabled: state.searchEnabled });
     return state.searchEnabled;
   }
+  function availableReasoningEfforts(sessionId) {
+    const profile = providerForConnection(stateFor(sessionId).config, getSettings()?.quickAsk);
+    return visibleReasoningEfforts(profile?.hiddenReasoningEfforts);
+  }
   function reasoningEffort(sessionId) {
     const state = stateFor(sessionId);
-    return normalizeReasoningEffort(state.reasoningEffort ?? state.config?.reasoningEffort);
+    return normalizeReasoningEffort(state.reasoningEffort ?? state.config?.reasoningEffort, availableReasoningEfforts(sessionId));
   }
   function setReasoningEffort(sessionId, value) {
     const state = stateFor(sessionId);
-    state.reasoningEffort = normalizeReasoningEffort(value);
+    state.reasoningEffort = normalizeReasoningEffort(value, availableReasoningEfforts(sessionId));
     state.reasoningDirty = true;
     pushProjection(state, { kind: "reasoning-effort", value: state.reasoningEffort });
     return state.reasoningEffort;
@@ -745,7 +749,7 @@ function createConversation(options) {
     const validation = validateForSend(state);
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
 
-    const effort = normalizeReasoningEffort(reasoning ?? reasoningEffort(sessionId));
+    const effort = reasoning == null ? reasoningEffort(sessionId) : normalizeReasoningEffort(reasoning, availableReasoningEfforts(sessionId));
     state.requestEffort = effort;
     const searchRevision = webSearchRevision ?? state.searchRevision ?? 0;
     const searchSettings = normalizeSearchSettings(getSettings()?.quickAsk?.webSearch);
@@ -1349,7 +1353,7 @@ function createConversation(options) {
     runningTurns,
     stateFor,
     validateForSend,
-    reasoningEffort, setReasoningEffort,
+    availableReasoningEfforts, reasoningEffort, setReasoningEffort,
     searchEnabled, setSearchEnabled, nextSearchRoute, validateSearchForSend,
     searchRevision: sessionId => stateFor(sessionId).searchRevision ?? 0,
     MAX_CONCURRENT_TURNS,

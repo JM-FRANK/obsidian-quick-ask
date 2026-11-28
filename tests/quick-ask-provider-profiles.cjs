@@ -39,6 +39,42 @@ test('legacy connection migrates once without losing blank capacity, protocol, k
   assert.equal(input.providerProfiles, undefined);
 });
 
+test('choosing an official URL preset clears an old secret reference before any discovery', async () => {
+  const f = fixture();
+  const id = 'default';
+  assert.equal(await f.manager.run({ type: 'base-url-preset', id, preset: 'DeepSeek' }), true);
+  assert.equal(f.store.values().quickAsk.baseUrl, 'https://api.deepseek.com');
+  assert.equal(f.store.values().quickAsk.secretId, '');
+  await f.tick();
+  assert.equal(f.calls.length, 0);
+  await f.manager.run({ type: 'connection', id, secretId: 'deepseek-key' });
+  await f.tick();
+  assert.equal(f.calls[0].url, 'https://api.deepseek.com/models');
+  await f.manager.run({ type: 'base-url-preset', id, preset: 'DeepSeek' });
+  assert.equal(f.store.values().quickAsk.secretId, 'deepseek-key');
+  await f.manager.run({ type: 'base-url-preset', id, preset: 'OpenAI' });
+  assert.equal(f.store.values().quickAsk.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(f.store.values().quickAsk.secretId, '');
+});
+
+test('effort visibility is saved per connection and keeps at least one available level', async () => {
+  const f = fixture();
+  const visibility = (id, effort, visible) => f.manager.run({ type: 'reasoning-visibility', id, effort, visible });
+  for (const effort of ['none', 'low', 'high', 'xhigh', 'max']) assert.equal(await visibility('default', effort, false), true);
+  assert.equal(await visibility('default', 'medium', false), false);
+  assert.deepEqual(f.notices, ['providers.lastReasoningEffort']);
+  await f.manager.run({ type: 'add', id: 'two', name: 'Second' });
+  await visibility('two', 'medium', false);
+  const saved = normalizeQuickAskSettings(JSON.parse(JSON.stringify(f.store.values().quickAsk)));
+  assert.deepEqual(saved.providerProfiles.map(profile => profile.hiddenReasoningEfforts), [
+    ['none', 'low', 'high', 'xhigh', 'max'], ['medium'],
+  ]);
+  assert.deepEqual(redactQuickAskSettings(saved).providerProfiles, saved.providerProfiles);
+  assert.equal(await visibility('default', 'high', true), true);
+  assert.deepEqual(f.store.values().quickAsk.providerProfiles[0].hiddenReasoningEfforts, ['none', 'low', 'xhigh', 'max']);
+  assert.equal(f.calls.length, 0);
+});
+
 test('profiles remember their models and per-model protocol/capacity; snapshots stay independent after editing/deleting', () => {
   const settings = normalizeQuickAskSettings({ baseUrl: 'https://one.test', secretId: 'one', model: 'a', protocol: 'responses', contextWindowTokens: 32001 });
   const old = sessionConfigSnapshot(settings);
@@ -198,7 +234,7 @@ test('native settings initialization and refresh callbacks never persist or disc
   }
   for (const row of providerSettings(host, Control).flatMap(group => group.items)) {
     const setting = { settingEl: { isConnected: true }, controlEl: { createSpan() {} }, setErrorMessage() {}, setDesc() {} };
-    for (const method of ['addText', 'addDropdown', 'addExtraButton', 'addButton']) setting[method] = callback => { callback(new Control()); return setting; };
+    for (const method of ['addText', 'addDropdown', 'addExtraButton', 'addButton', 'addToggle']) setting[method] = callback => { callback(new Control()); return setting; };
     row.render(setting);
   }
   await flush(); await f.tick();

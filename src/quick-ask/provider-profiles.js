@@ -1,5 +1,7 @@
 // Connection profiles are separate from system-prompt profiles. This module is
 // pure data; credentials are represented exclusively by SecretStorage names.
+const { REASONING_LEVELS, normalizeHiddenReasoningEfforts } = require('./reasoning');
+const BASE_URL_PRESETS = Object.freeze({ OpenAI: 'https://api.openai.com/v1', DeepSeek: 'https://api.deepseek.com' });
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 200000;
 const DEFAULT_PROVIDER_ID = 'default';
 const normalizeSearchMode = value => value === 'independent' ? 'independent' : 'mixed';
@@ -32,12 +34,13 @@ function normalizeProviderProfiles(saved = {}, legacy = saved) {
     if (!models.length) models.push(modelConfig());
     providerProfiles.push({ id: source.id, name: typeof source.name === 'string' && source.name.trim() ? source.name.trim() : null,
       searchMode: normalizeSearchMode(source.searchMode), baseUrl: cleanUrl(source.baseUrl), secretId: typeof source.secretId === 'string' ? source.secretId : '', models,
+      hiddenReasoningEfforts: normalizeHiddenReasoningEfforts(source.hiddenReasoningEfforts),
       selectedModelId: models.some(model => model.id === source.selectedModelId) ? source.selectedModelId : models[0].id });
   }
   if (!providerProfiles.length) {
     const model = modelConfig({ id: legacy.model ?? '', protocol: legacy.protocol ?? 'responses',
       contextWindowTokens: Object.hasOwn(legacy, 'contextWindowTokens') ? legacy.contextWindowTokens : DEFAULT_CONTEXT_WINDOW_TOKENS });
-    providerProfiles.push({ id: DEFAULT_PROVIDER_ID, name: null, searchMode: normalizeSearchMode(legacy.providerSearchMode), baseUrl: cleanUrl(legacy.baseUrl), secretId: typeof legacy.secretId === 'string' ? legacy.secretId : '', models: [model], selectedModelId: model.id });
+    providerProfiles.push({ id: DEFAULT_PROVIDER_ID, name: null, searchMode: normalizeSearchMode(legacy.providerSearchMode), baseUrl: cleanUrl(legacy.baseUrl), secretId: typeof legacy.secretId === 'string' ? legacy.secretId : '', hiddenReasoningEfforts: [], models: [model], selectedModelId: model.id });
   }
   const activeProviderProfileId = providerProfiles.some(profile => profile.id === saved.activeProviderProfileId)
     ? saved.activeProviderProfileId : providerProfiles[0].id;
@@ -65,7 +68,7 @@ function applyProviderAction(saved, action) {
       && (item.name ? [item.name] : ['Default connection', '默认连接']).some(label => label.toLocaleLowerCase() === name.toLocaleLowerCase()))) throw new Error('providers.invalidName');
     if (action.type === 'add') {
       if (!action.id || profile) throw new Error('providers.missing');
-      profiles.push({ id: action.id, name, searchMode: 'mixed', baseUrl: '', secretId: '', models: [modelConfig()], selectedModelId: '' });
+      profiles.push({ id: action.id, name, searchMode: 'mixed', baseUrl: '', secretId: '', hiddenReasoningEfforts: [], models: [modelConfig()], selectedModelId: '' });
       catalog.activeProviderProfileId = action.id;
     } else {
       if (!profile) throw new Error('providers.missing');
@@ -81,6 +84,19 @@ function applyProviderAction(saved, action) {
     } else if (action.type === 'connection') {
       if (Object.hasOwn(action, 'baseUrl')) profile.baseUrl = cleanUrl(action.baseUrl);
       if (Object.hasOwn(action, 'secretId')) profile.secretId = String(action.secretId ?? '');
+    } else if (action.type === 'base-url-preset') {
+      if (!Object.hasOwn(BASE_URL_PRESETS, action.preset)) throw new Error('providers.missing');
+      const baseUrl = BASE_URL_PRESETS[action.preset];
+      if (profile.baseUrl !== baseUrl) {
+        profile.baseUrl = baseUrl;
+        profile.secretId = '';
+      }
+    } else if (action.type === 'reasoning-visibility') {
+      if (!Object.hasOwn(REASONING_LEVELS, action.effort)) throw new Error('providers.missing');
+      const hidden = profile.hiddenReasoningEfforts.filter(level => level !== action.effort);
+      if (!action.visible) hidden.push(action.effort);
+      if (hidden.length === Object.keys(REASONING_LEVELS).length) throw new Error('providers.lastReasoningEffort');
+      profile.hiddenReasoningEfforts = normalizeHiddenReasoningEfforts(hidden);
     } else if (action.type === 'search-mode') {
       profile.searchMode = normalizeSearchMode(action.searchMode);
     } else if (action.type === 'model-select') {
@@ -132,16 +148,19 @@ function providerPatch(saved, patch) {
   return providerValues(catalog);
 }
 
-// Modes are live execution preferences. Never adopt the active profile's mode
-// for a different session connection, or match an ambiguous legacy connection.
-function providerSearchMode(config, saved = {}) {
-  // The view reads the next route before load has attached a session header.
-  if (config == null) return 'mixed';
+// Session preferences follow its own connection. Legacy sessions without a
+// profile ID can use a uniquely matching connection.
+function providerForConnection(config, saved) {
+  if (config == null) return undefined;
   const profiles = normalizeProviderProfiles(saved ?? {}).providerProfiles;
   const sameConnection = profile => profile.baseUrl === cleanUrl(config.baseUrl) && profile.secretId === (config.secretId ?? '');
   const matches = config.providerProfileId ? profiles.filter(profile => profile.id === config.providerProfileId && sameConnection(profile))
     : profiles.filter(sameConnection);
-  return matches.length === 1 ? matches[0].searchMode : normalizeSearchMode(config.providerSearchMode);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-module.exports = { normalizeSearchMode, providerSearchMode, DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_PROVIDER_ID, CONNECTION_FIELDS, normalizeProviderProfiles, activeProvider, selectedModel, providerValues, applyProviderAction, providerPatch };
+function providerSearchMode(config, saved) {
+  return providerForConnection(config, saved)?.searchMode ?? normalizeSearchMode(config?.providerSearchMode);
+}
+
+module.exports = { BASE_URL_PRESETS, normalizeSearchMode, providerForConnection, providerSearchMode, DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_PROVIDER_ID, CONNECTION_FIELDS, normalizeProviderProfiles, activeProvider, selectedModel, providerValues, applyProviderAction, providerPatch };

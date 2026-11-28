@@ -63,7 +63,12 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
   });
   plugin.register(() => profiles.dispose());
   const providers = createProviderManager({ getSettings: settings,
-    write: patch => plugin.settings.update({ quickAsk: patch }, { propagate: true }),
+    write: async patch => {
+      await plugin.settings.update({ quickAsk: patch }, { propagate: true });
+      if (patch.providerAction.type !== 'reasoning-visibility') return;
+      const { openViews } = require('./view');
+      for (const view of openViews) if (view.getSettings === settings) view.renderSendButton();
+    },
     network: environment.network, secrets: environment.secrets, scheduler: environment.scheduler,
     notice: key => environment.ui.notice(t(settings(), key)),
   });
@@ -238,7 +243,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
         if (!registered || !sessionId) return false;
         if (!checking) {
           class EffortPicker extends SuggestModal {
-            getSuggestions(query) { return Object.keys(REASONING_LEVELS).filter(value => REASONING_LEVELS[value].toLowerCase().includes(query.toLowerCase())); }
+            getSuggestions(query) { return conversation.availableReasoningEfforts(sessionId).filter(value => REASONING_LEVELS[value].toLowerCase().includes(query.toLowerCase())); }
             renderSuggestion(value, element) { element.setText(`${REASONING_LEVELS[value]}${conversation.reasoningEffort(sessionId) === value ? " ✓" : ""}`); }
             onChooseSuggestion(value) { if (registered && sessionStore.index?.sessions.some(session => session.id === sessionId)) conversation.setReasoningEffort(sessionId, value); }
           }

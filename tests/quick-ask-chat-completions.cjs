@@ -199,14 +199,17 @@ test('CC reasoning alias and partial reasoning are kept separately from answer t
   assert.equal(fallback.result.reasoning, 'Reason');
 });
 
-test('reasoning effort labels cycle through five shared protocol levels', () => {
-  const { REASONING_LEVELS, nextReasoningEffort } = require('../src/quick-ask/reasoning');
-  assert.deepEqual(Object.values(REASONING_LEVELS), ['Off', 'Low', 'High', 'XHigh', 'Max']);
+test('reasoning effort labels cycle through six shared protocol levels and skip hidden levels', () => {
+  const { REASONING_LEVELS, nextReasoningEffort, visibleReasoningEfforts } = require('../src/quick-ask/reasoning');
+  assert.deepEqual(Object.values(REASONING_LEVELS), ['Off', 'Low', 'Medium', 'High', 'XHigh', 'Max']);
   let level = 'none';
   const sequence = [];
-  for (let index = 0; index < 5; index++) { sequence.push(level); level = nextReasoningEffort(level); }
-  assert.deepEqual(sequence, ['none', 'low', 'high', 'xhigh', 'max']);
+  for (let index = 0; index < 6; index++) { sequence.push(level); level = nextReasoningEffort(level); }
+  assert.deepEqual(sequence, ['none', 'low', 'medium', 'high', 'xhigh', 'max']);
   assert.equal(level, 'none');
+  const visible = visibleReasoningEfforts(['none', 'high', 'xhigh', 'max']);
+  assert.equal(nextReasoningEffort('low', visible), 'medium');
+  assert.equal(nextReasoningEffort('medium', visible), 'low');
   for (const effort of sequence) {
     const cc = require('../src/quick-ask/chat-completions').buildRequestBody({ reasoningEffort: effort });
     const responses = require('../src/quick-ask/transport').buildRequestBody({ reasoningEffort: effort });

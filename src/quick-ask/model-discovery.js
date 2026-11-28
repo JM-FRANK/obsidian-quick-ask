@@ -100,7 +100,7 @@ function createProviderManager({ getSettings, write, network, secrets, scheduler
     status: id => statuses.get(id) ?? 'providers.discoveryHelp',
     refresh,
     run(action) {
-      const connectionEdit = action.type === 'connection' || action.type === 'delete';
+      const connectionEdit = ['connection', 'base-url-preset', 'delete'].includes(action.type);
       const revision = (revisions.get(action.id) ?? 0) + 1;
       if (connectionEdit) { revisions.set(action.id, revision); cancel(action.id); }
       edits++;

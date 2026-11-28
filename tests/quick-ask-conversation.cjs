@@ -1100,6 +1100,24 @@ test('reasoning effort uses the send snapshot through tools and changes only the
   assert.equal(f.conversation.reasoningEffort(id), 'none');
 });
 
+test('a session uses visible efforts from its own connection even when another profile is active', async () => {
+  const f = makeConversation({ settings: {
+    activeProviderProfileId: 'other',
+    providerProfiles: [
+      { id: 'openai', baseUrl: 'https://api.openai.com/v1', secretId: 'openai-key', hiddenReasoningEfforts: ['none', 'low', 'high', 'xhigh', 'max'] },
+      { id: 'other', baseUrl: 'https://other.test', secretId: 'other-key', hiddenReasoningEfforts: ['medium'] },
+    ],
+  } });
+  const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, providerProfileId: 'openai' });
+  assert.deepEqual(f.conversation.availableReasoningEfforts(id), ['medium']);
+  assert.equal(f.conversation.reasoningEffort(id), 'medium');
+  assert.equal((await f.conversation.send(id, 'Question', { reasoning: 'high' })).status, 'complete');
+  assert.equal(JSON.parse(f.network.requests[0].options.body).reasoning.effort, 'medium');
+  assert.equal(f.sessionStore.records.get(id).find(r => r.kind === 'turn/started').payload.reasoningEffort, 'medium');
+  f.conversation.forget(id); await f.conversation.load(id);
+  assert.equal(f.conversation.reasoningEffort(id), 'medium');
+});
+
 test('CC reasoning stays visible across tool rounds and is replayed as native reasoning', async () => {
   const f = makeConversation({ settings: { protocol: 'chat-completions' }, script: [
     () => chatResponse({ role: 'assistant', content: null, reasoning_content: 'First reasoning.', tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } }] }),
