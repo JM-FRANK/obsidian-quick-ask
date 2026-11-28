@@ -232,9 +232,14 @@ test('native settings initialization and refresh callbacks never persist or disc
     addOption() { return this; } setDisabled() { return this; } setPlaceholder() { return this; }
     setIcon() { return this; } setTooltip() { return this; } onClick() { return this; } setButtonText() { return this; }
   }
-  for (const row of providerSettings(host, Control).flatMap(group => group.items)) {
+  const rows = providerSettings(host, Control).flatMap(group => group.items);
+  const effortRows = rows.filter(row => row.name === 'Available reasoning levels');
+  assert.equal(effortRows.length, 1);
+  // The effort popover uses click handlers. This harness only renders controls
+  // that can emit native onChange callbacks during programmatic refresh.
+  for (const row of rows.filter(row => !effortRows.includes(row))) {
     const setting = { settingEl: { isConnected: true }, controlEl: { createSpan() {} }, setErrorMessage() {}, setDesc() {} };
-    for (const method of ['addText', 'addDropdown', 'addExtraButton', 'addButton', 'addToggle']) setting[method] = callback => { callback(new Control()); return setting; };
+    for (const method of ['addText', 'addDropdown', 'addExtraButton', 'addButton']) setting[method] = callback => { callback(new Control()); return setting; };
     row.render(setting);
   }
   await flush(); await f.tick();

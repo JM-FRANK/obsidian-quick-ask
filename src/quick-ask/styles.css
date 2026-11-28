@@ -2,6 +2,82 @@
    the file picker, and the token and compaction surfaces. Every value comes
    from an Obsidian CSS variable so the feature follows the active theme. */
 
+.scholar-quick-ask-effort-setting { container: quick-ask-effort / inline-size; }
+
+button.scholar-quick-ask-effort-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+.scholar-quick-ask-effort-trigger::after {
+  content: "";
+  inline-size: 5px;
+  block-size: 5px;
+  border: solid var(--text-muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.scholar-quick-ask-effort-count { display: none; }
+@container quick-ask-effort (max-width: 29rem) {
+  .scholar-quick-ask-effort-trigger:is([data-count="4"], [data-count="5"]) .scholar-quick-ask-effort-summary { display: none; }
+  .scholar-quick-ask-effort-trigger:is([data-count="4"], [data-count="5"]) .scholar-quick-ask-effort-count { display: inline; }
+}
+@container quick-ask-effort (max-width: 23rem) {
+  .scholar-quick-ask-effort-trigger[data-count="3"] .scholar-quick-ask-effort-summary { display: none; }
+  .scholar-quick-ask-effort-trigger[data-count="3"] .scholar-quick-ask-effort-count { display: inline; }
+}
+
+.scholar-quick-ask-effort-menu {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  inline-size: min(10rem, calc(100vw - 16px));
+  max-block-size: calc(100dvh - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  box-shadow: var(--shadow-s);
+}
+@supports (position-area: block-end span-inline-start) {
+  .scholar-quick-ask-effort-menu {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block;
+    align-self: start;
+    justify-self: end;
+    margin-block: 4px;
+  }
+}
+.scholar-quick-ask-effort-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+.scholar-quick-ask-effort-menu button:hover,
+.scholar-quick-ask-effort-menu button:focus-visible { background: var(--background-modifier-hover); }
+.scholar-quick-ask-effort-menu button[aria-disabled="true"] { color: var(--text-muted); cursor: default; }
+.scholar-quick-ask-effort-check { inline-size: 1em; color: var(--interactive-accent); }
+.scholar-quick-ask-effort-menu button[aria-checked="false"] .scholar-quick-ask-effort-check { visibility: hidden; }
+@media (pointer: coarse) {
+  .scholar-quick-ask-effort-menu button { min-height: 40px; }
+}
+
 .scholar-quick-ask-view {
   display: flex;
   flex-direction: column;

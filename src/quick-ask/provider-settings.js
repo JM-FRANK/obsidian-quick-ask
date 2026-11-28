@@ -4,6 +4,83 @@ const { contextWindowControlTokens, validContextWindowControl, quickAskControlVa
 const { baseUrlError, normalizeBaseUrl } = require('./settings');
 const { t } = require('./i18n');
 
+function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
+  setting.settingEl.classList.add('scholar-quick-ask-effort-setting');
+  const title = tr('providers.visibleReasoningEfforts');
+  let trigger;
+  setting.addButton(button => {
+    trigger = button.buttonEl;
+    trigger.classList.add('scholar-quick-ask-effort-trigger');
+    button.setDisabled(!manager);
+  });
+  const summary = trigger.createSpan({ cls: 'scholar-quick-ask-effort-summary' });
+  const count = trigger.createSpan({ cls: 'scholar-quick-ask-effort-count' });
+  const panel = setting.controlEl.createDiv({ cls: 'scholar-quick-ask-effort-menu',
+    attr: { popover: 'auto', role: 'group', 'aria-label': title } });
+  trigger.popoverTargetElement = panel;
+
+  // CSS anchors keep the menu aligned as the settings page scrolls. Older
+  // Chromium versions with popovers use the trigger's position on opening.
+  panel.addEventListener('beforetoggle', event => {
+    const view = trigger.ownerDocument.defaultView;
+    if (event.newState !== 'open' || view.CSS.supports('position-area: block-end span-inline-start')) return;
+    const rect = trigger.getBoundingClientRect();
+    const below = view.innerHeight - rect.bottom;
+    const above = rect.top;
+    const flip = below < 256 && above > below;
+    panel.style.right = `${Math.max(8, view.innerWidth - rect.right)}px`;
+    panel.style.top = flip ? 'auto' : `${rect.bottom + 4}px`;
+    panel.style.bottom = flip ? `${view.innerHeight - rect.top + 4}px` : 'auto';
+    panel.style.maxHeight = `${Math.max(0, (flip ? above : below) - 12)}px`;
+  });
+  setting.controlEl.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !panel.matches(':popover-open')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    panel.hidePopover();
+    trigger.focus();
+  });
+
+  let connectionId, available;
+  const rows = Object.entries(REASONING_LEVELS).map(([effort, label], index) => {
+    const row = panel.createEl('button', { attr: { type: 'button', role: 'checkbox' } });
+    if (index === 0) row.setAttribute('autofocus', '');
+    row.createSpan({ cls: 'scholar-quick-ask-effort-check', text: '✓', attr: { 'aria-hidden': 'true' } });
+    row.createSpan({ text: label });
+    row.addEventListener('click', () => {
+      const checked = available.has(effort);
+      if (checked && available.size === 1) return;
+      if (checked) available.delete(effort);
+      else available.add(effort);
+      render();
+      void run({ type: 'reasoning-visibility', id: connectionId, effort, visible: !checked });
+    });
+    return { effort, label, row };
+  });
+  function render() {
+    const labels = [];
+    for (const { effort, label, row } of rows) {
+      const checked = available.has(effort);
+      if (checked) labels.push(label);
+      row.setAttribute('aria-checked', String(checked));
+      row.setAttribute('aria-disabled', String(checked && available.size === 1));
+    }
+    const all = labels.length === rows.length;
+    const full = all ? tr('providers.allReasoningEfforts') : labels.join(' · ');
+    summary.textContent = full;
+    count.textContent = tr('providers.selectedReasoningEfforts', { count: labels.length });
+    trigger.dataset.count = all ? 'all' : String(labels.length);
+    trigger.setAttribute('aria-label', `${title}: ${full}`);
+  }
+  watch(setting, () => {
+    const current = profile();
+    if (connectionId !== current.id && panel.matches(':popover-open')) panel.hidePopover();
+    connectionId = current.id;
+    available = new Set(visibleReasoningEfforts(current.hiddenReasoningEfforts));
+    render();
+  });
+}
+
 function providerSettings(host, SecretComponent) {
   const manager = host.quickAskIntegration?.providers;
   const values = () => host.current().quickAsk;
@@ -112,6 +189,9 @@ function providerSettings(host, SecretComponent) {
       });
       watch(setting, () => input.setValue(profile().searchMode));
     } },
+    { name: tr('providers.visibleReasoningEfforts'), render: setting => {
+      renderEffortPicker(setting, { profile, tr, run, watch, manager });
+    } },
   ];
   const modelItems = [
     { name: tr('providers.models'), desc: tr('providers.discoveryHelp'), render: setting => {
@@ -182,25 +262,9 @@ function providerSettings(host, SecretComponent) {
       });
     } },
   ];
-  const effortItems = Object.entries(REASONING_LEVELS).map(([effort, label]) => ({
-    name: label,
-    render: setting => {
-      let input;
-      setting.addToggle(control => {
-        input = control;
-        control.onChange(visible => { void run({ type: 'reasoning-visibility', id: profile().id, effort, visible }); });
-      });
-      watch(setting, () => {
-        const available = visibleReasoningEfforts(profile().hiddenReasoningEfforts);
-        const visible = available.includes(effort);
-        input.setValue(visible).setDisabled(visible && available.length === 1);
-      });
-    },
-  }));
   return [
     { type: 'group', heading: tr('providers.connectionGroup'), items: connectionItems },
     { type: 'group', heading: tr('providers.modelGroup'), items: modelItems },
-    { type: 'group', heading: tr('providers.visibleReasoningEfforts'), items: effortItems },
   ];
 }
 
