@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.1.0 — Selection exploration and conversation editing
+
+**Upgrading from 1.0.x.** Existing conversations remain readable and writable in their original format. The first successful withdrawal or switch of the saved role or model upgrades that conversation. Quick Ask 1.0.x cannot open upgraded conversations. Back up your conversation data before using those actions if you may need to downgrade.
+
+If you installed a 1.1.0 beta manually, replace `main.js`, `manifest.json`, and `styles.css` in the existing Quick Ask folder with the stable release files, then reload the plugin. The beta and stable builds report the same version number.
+
+### Added
+
+- Explain selected Markdown in a popup next to the note. Highlight a passage in an answer or type a follow-up, then use the exploration tree to jump back to any branch. The popup sends the full current note to your selected model. Minimize an exploration to revisit it during the same Obsidian session, or close it to clear it. Thanks to MoonL for the interaction design in [obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver).
+- Withdraw the last complete conversation turn, including its answer, reasoning and tools, and restore the original question, selections and image paths for editing and manual resubmission. Failed/stopped turns are eligible; after clearing the recovered draft and attachments, earlier turns can be withdrawn in sequence.
+- Choose an existing saved role for the current conversation from the header. New conversations inherit that role, while their model still uses the global default.
+- Choose another saved model/provider with the same request protocol. Clicking the existing effort label opens model and effort lists; the label continues to show only effort. Duplicate model IDs include the connection name.
+
+### Changed
+
+- Persist concrete session configuration and use current selections for manual retries. Automatic retries, tools and compaction retain their in-flight configuration.
+- Validate portable history before switching models/providers; incompatible history rejects the switch. Rebuilding from the complete local prefix may require compaction on the next send.
+- Keep cumulative reported turn and compaction usage when withdrawing history; recalculate only the effective context occupancy and permissions.
+- Choose which reasoning levels appear for each model connection. Use the OpenAI or DeepSeek Base URL preset when setting up a connection.
+
+### Fixed
+
+- Align process/tool disclosures with the assistant answer's outer edges without narrowing nested rows.
+- Display a legacy session's role name when its saved prompt uniquely matches an existing profile. Matching is cached on load and never changes saved prompts or model requests.
+- Resolve the community CSS warning for hidden Pele zoom buttons in Quick Ask Mermaid diagrams. Quick Ask's viewer button remains available.
+
+Requires desktop Obsidian 1.13.7 or later. Withdrawal requires the original draft metadata, which older turns may lack.
+
 ## 1.0.8 — Release notes and Obsidian 1.15 diagram previews
 
 ### Added

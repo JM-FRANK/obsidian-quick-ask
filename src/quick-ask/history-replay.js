@@ -1,0 +1,203 @@
+const { latestTurn, restoredDraft, sessionUsage: replaySessionUsage, portableItems, legacyRoleProfile } = require("./session-editing");
+const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-process");
+const { imagePaths: normalizeImagePaths } = require("./images");
+const { normalizeReasoningEffort } = require("./reasoning");
+const { protocolFor, messageText, isToolOutput } = require("./protocol");
+const { createImageToolResults } = require("./image-tool-results");
+const { occupancyAnchor } = require("./occupancy");
+const { toolHistory } = require("./tool-history");
+const { createContextProjection } = require("./context-projection");
+const { createTurnUsage, createSessionUsage } = require("./tokens");
+
+// Rebuilds a conversation's in-memory session state from its durable JSONL
+// records. The canonical mutations below are shared with live turns, so a
+// replayed session holds the same items, images, usage and compacted surface
+// that the turns produced when they ran.
+
+function rememberImages(state, paths = []) {
+  if (!Array.isArray(paths)) return;
+  for (const path of paths) {
+    try { for (const valid of normalizeImagePaths([path])) state.authorizedImagePaths.add(valid); } catch { /* Invalid legacy metadata grants no access. */ }
+  }
+}
+
+function appendCanonicalItem(state, item, contextInput = false) {
+  state.contextProjection.add(item, contextInput);
+  state.items.push(item);
+  if (state.compactedSurface) state.compactedItems.push(item);
+}
+
+function applyCompactedSurface(state, checkpoint, retained) {
+  state.compactedSurface = checkpoint;
+  // Only the retained tail lives here: the checkpoint output is already
+  // carried by the surface, so including it again would duplicate it.
+  state.compactedItems = [...retained.items];
+  // A successful compaction is an explicit prefix discontinuity and resets
+  // the exact occupancy anchor.
+  state.occupancyAnchor = null;
+}
+
+function recordUsage(state, samples) {
+  if (!Array.isArray(samples)) return;
+  const attemptId = `attempt-${state.usage.attempts() + 1}`;
+  for (const sample of samples) {
+    sample.attemptId ??= attemptId;
+    state.usage.record(sample, { attemptId: sample.attemptId });
+    (state.usageSamples ??= []).push({ source: sample.source, usage: sample.usage, attemptId: sample.attemptId, ...(sample.scope ? { scope: sample.scope } : {}) });
+    if (sample.scope !== 'search' && state.turn?.requestMeasurement) {
+      const anchor = occupancyAnchor(sample.usage, state.turn.requestMeasurement);
+      if (anchor) state.occupancyAnchor = anchor;
+    }
+  }
+}
+
+function applyRecord(state, record) {
+  state.contextProjection.sourceRecord(record);
+  const payload = record.payload ?? {};
+  switch (record.kind) {
+    case "session/configured":
+      if (payload.portable) {
+        const originals = [...state.items];
+        const migrated = state.contextProjection.items(originals);
+        state.items = portableItems(migrated, state.config.protocol, (_from, to, index) => {
+          state.imageToolResults.copy(originals[index], to);
+        });
+        state.compactedSurface = null;
+        state.compactedItems = [];
+      }
+      state.config = { ...payload.config };
+      if (payload.portable) {
+        state.nonStreaming = false;
+        state.inputTokensUnsupported = false;
+        state.officialUnsupported = false;
+        state.overflowRecoveryDone = false;
+      }
+      state.requestSearch = null;
+      state.requestEffort = null;
+      state.occupancyAnchor = null;
+      break;
+    case "session/search-state":
+      state.searchEnabled = payload.enabled === true;
+      break;
+    case "item/input":
+    case "item/output":
+      if (record.kind === 'item/input') rememberImages(state, payload.images);
+      for (const [position, item] of (payload.items ?? (payload.item ? [payload.item] : [])).entries()) {
+        if (record.kind === 'item/output' && payload.tool === true && isToolOutput(item)) {
+          state.imageToolResults.remember(item, payload.imagePaths ?? payload.images);
+          rememberImages(state, payload.imagePaths ?? payload.images);
+        }
+        // Images belong to the final question, never the Context envelope.
+        const isQuestion = !payload.items || position === payload.items.length - 1;
+        if (!(record.kind === 'item/input' && isQuestion && payload.images?.length && !messageText(item))) appendCanonicalItem(state, item, !isQuestion);
+      }
+      break;
+    case "compaction/checkpoint":
+      // Staged here; activation happens only when the bracket closes well.
+      state.pendingCheckpoint = payload;
+      break;
+    case "compaction/end":
+      if (payload?.ok === true && state.pendingCheckpoint) {
+        applyCompactedSurface(state, state.pendingCheckpoint, {
+          items: state.items.slice((state.pendingCheckpoint.range?.to ?? -1) + 1),
+        });
+      }
+      state.pendingCheckpoint = null;
+      break;
+    case "turn/response-created":
+      state.lastResponseId = payload.responseId ?? state.lastResponseId;
+      break;
+    case "turn/usage":
+      recordUsage(state, [payload]);
+      break;
+    case "turn/started":
+      state.contextProjection.beginTurn(payload.additions ?? [], payload.rendererVersion ?? 1);
+      if (typeof payload.nextSearchEnabled === "boolean") state.searchEnabled = payload.nextSearchEnabled;
+      if (payload.reasoningEffort) state.reasoningEffort = normalizeReasoningEffort(payload.reasoningEffort);
+      state.usage = createTurnUsage();
+      state.usageSamples = [];
+      state.turn = {
+        turnId: payload.turnId,
+        processVersion: payload.processVersion,
+        config: payload.config ?? { ...state.config },
+        editDraft: payload.editDraft,
+        question: payload.question ?? "",
+        additions: payload.additions ?? [],
+        imagePaths: payload.images ?? [],
+        rendererVersion: payload.rendererVersion ?? 1,
+        status: "running",
+        text: "",
+        reasoning: "",
+        responseId: null,
+      };
+      break;
+    case "turn/finished":
+      if (Array.isArray(payload.usageSamples)) {
+        state.usage = createTurnUsage();
+        state.usageSamples = [];
+        recordUsage(state, payload.usageSamples);
+        // Legacy anchors have no matching request baseline. Read the log as
+        // before, but estimate until the next provider sample can calibrate.
+        if (Object.hasOwn(payload, "occupancyAnchor")) state.occupancyAnchor = payload.occupancyAnchor?.version === 1 ? payload.occupancyAnchor : null;
+      }
+      state.sessionUsage.addTurn(state.usage.totals());
+      if (state.turn && state.turn.turnId === payload.turnId) {
+        state.turn = {
+          ...state.turn,
+          status: payload.state ?? "complete",
+          text: payload.text ?? state.turn.text,
+          reasoning: payload.reasoning ?? state.turn.reasoning,
+          error: payload.error ?? null,
+        };
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+// Replaces the session's replayable state with the state the log describes.
+// `records` are the effective records after edits; `rawRecords` is the full
+// log, which session usage, the restored draft and the editable turn read.
+// Unsent search and reasoning choices survive the replay.
+function replayHistory(state, { header, records = [], rawRecords = [], quickAskSettings } = {}) {
+  state.config = { ...header?.config, protocol: header?.config?.protocol ?? "responses" };
+  protocolFor(state.config);
+  const draftSearch = state.searchDirty ? state.searchEnabled : undefined;
+  const draftEffort = state.reasoningDirty ? state.reasoningEffort : undefined;
+  state.reasoningEffort = undefined;
+  state.usage = createTurnUsage();
+  state.usageSamples = [];
+  state.sessionUsage = createSessionUsage();
+  state.searchEnabled = undefined;
+  state.items = [];
+  state.authorizedImagePaths = new Set();
+  state.imageToolResults = createImageToolResults();
+  state.contextProjection = createContextProjection();
+  state.compactedSurface = null;
+  state.compactedItems = [];
+  state.pendingCheckpoint = null;
+  state.occupancyAnchor = null;
+  state.lastPrice = null;
+  state.lastOccupancy = null;
+  state.committedPriceCache = null;
+  state.lastResponseId = null;
+  state.turn = null;
+  for (const record of records) {
+    applyRecord(state, record);
+  }
+  state.roleDisplayProfile = legacyRoleProfile(state.config, quickAskSettings);
+  if (state.turn?.processVersion === PROCESS_VERSION) {
+    const turnRecords = records.filter(record => record.payload?.turnId === state.turn.turnId);
+    state.turn.process = createTurnProcess(restoreProcess(turnRecords));
+  }
+  state.sessionUsage = replaySessionUsage(rawRecords);
+  state.restoredDraft = restoredDraft(rawRecords);
+  state.editableTurn = latestTurn(rawRecords);
+  state.toolGroups = toolHistory(records);
+  if (draftSearch !== undefined) state.searchEnabled = draftSearch;
+  if (draftEffort !== undefined) state.reasoningEffort = draftEffort;
+  return state;
+}
+
+module.exports = { replayHistory, applyRecord, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage };

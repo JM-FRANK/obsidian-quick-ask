@@ -11,6 +11,7 @@ const { createContextTracker } = require("./tracking");
 const { createPreservedCopy, buildExport, parseExport, planImport, clearQuickAskData } = require("./portability");
 const { requestResponseDeletion, requestResponseRetrieval } = require("./compaction");
 const { createQuickAskDragExtension, createCaptureHolder } = require("./drag-source");
+const { registerSelectionExploration } = require("./selection-entry");
 const { derivePendingView } = require("./pending-context");
 const { t } = require("./i18n");
 const { createSessionActionQueue } = require("./session-navigation");
@@ -38,7 +39,7 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions = {}, composerFactory = null }) {
+function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowDocuments, moduleVersions = {}, composerFactory = null }) {
   const settings = () => getSettings() ?? {};
   const viewType = quickAskViewType(plugin.manifest?.id);
   let storageSummary = { text: "" };
@@ -163,6 +164,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
   });
   let dragExtension = null;
   let registrations = null;
+  let selectionExploration = null;
 
   let registered = false;
   let registeredCreator = null;
@@ -208,11 +210,14 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
     registrations = plugin.addChild(new Plugin(plugin.app, plugin.manifest));
     registrations.registerView(viewType, registeredCreator);
     registrations.registerHoverLinkSource(viewType, { display: `${plugin.manifest?.name ?? "Scholar Workbench"}: Quick Ask`, defaultMod: true });
+    const editorModules = loadEditorModules ? loadEditorModules() : moduleVersions;
     dragExtension = createQuickAskDragExtension({
-      ...(loadEditorModules ? loadEditorModules() : moduleVersions), captureHolder,
+      ...editorModules, captureHolder,
       isEnabled: () => registered,
     });
     registrations.registerEditorExtension(dragExtension.extension);
+    selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
+      observeWindowDocuments, isEnabled: () => registered });
     registerVaultTracking(registrations);
     registrations.addRibbonIcon("message-circle-question", t(settings(), "command.openSidebar"), () => {
       if (registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() })) {
@@ -240,7 +245,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
       name: t(settings(), "command.reasoningEffort"),
       checkCallback: checking => {
         const sessionId = sessionStore.index?.activeSessionId;
-        if (!registered || !sessionId) return false;
+        if (!registered || !sessionId || !conversation.canEdit(sessionId)) return false;
         if (!checking) {
           class EffortPicker extends SuggestModal {
             getSuggestions(query) { return conversation.availableReasoningEfforts(sessionId).filter(value => REASONING_LEVELS[value].toLowerCase().includes(query.toLowerCase())); }
@@ -260,16 +265,28 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
     registrations.addCommand({
       id: 'switch-system-profile', name: t(settings(), 'command.switchProfile'),
       checkCallback: checking => {
-        if (!registered) return false;
+        const sessionId = sessionStore.index?.activeSessionId;
+        if (!registered || (sessionId && !conversation.canEdit(sessionId))) return false;
         if (!checking) {
           class ProfilePicker extends SuggestModal {
             getSuggestions(query) { return normalizeProfiles(settings().quickAsk).systemProfiles.filter(profile => profileName(profile, settings()).toLocaleLowerCase().includes(query.toLocaleLowerCase())); }
-            renderSuggestion(profile, element) { element.setText(`${profileName(profile, settings())}${activeProfile(settings().quickAsk).id === profile.id ? ' ✓' : ''}`); }
-            onChooseSuggestion(profile) { if (registered) void profiles.run({ type: 'select', id: profile.id }); }
+            renderSuggestion(profile, element) {
+              const config = sessionId ? conversation.snapshot(sessionId)?.config : null;
+              const selected = config ? config.systemProfileId === profile.id && config.systemPrompt === profile.prompt : activeProfile(settings().quickAsk).id === profile.id;
+              element.setText(`${profileName(profile, settings())}${selected ? ' ✓' : ''}`);
+            }
+            onChooseSuggestion(profile) {
+              if (!registered) return;
+              if (sessionId) void conversation.configure(sessionId, { systemProfileId: profile.id,
+                systemProfileName: profileName(profile, settings()), systemPrompt: profile.prompt }).then(result => {
+                  if (result.status !== 'committed') environment.ui.notice(t(settings(), 'sidebar.actionFailed'));
+                });
+              else void profiles.run({ type: 'select', id: profile.id });
+            }
           }
           profilePicker?.close();
           profilePicker = new ProfilePicker(plugin.app);
-          profilePicker.setPlaceholder(t(settings(), 'profiles.newSessionsOnly'));
+          profilePicker.setPlaceholder(t(settings(), 'editing.chooseRole'));
           profilePicker.open();
         }
         return true;
@@ -284,6 +301,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
   function sync() {
     if (shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() })) {
       register();
+      selectionExploration?.refresh();
     } else if (registered) {
       deactivate();
     }
@@ -299,6 +317,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
     plugin.app.workspace.detachLeavesOfType(viewType);
     if (registrations) plugin.removeChild(registrations);
     registrations = null;
+    selectionExploration = null;
     registeredCreator = null;
   }
 
@@ -326,6 +345,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, moduleVersions
     syncEnabled: sync,
     refreshToolConcurrency: () => conversation.refreshToolConcurrency(),
     refreshAppearance: () => {
+      selectionExploration?.refresh();
       const { openViews } = require("./view");
       for (const view of openViews) view.applyAppearance();
     },

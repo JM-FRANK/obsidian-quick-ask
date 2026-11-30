@@ -16,7 +16,7 @@ const releaseTag = releaseTagFor(manifestVersion, process.env.QUICK_ASK_RELEASE_
 // its raw factory duplicates it and exposes imports the outer loader cannot use.
 const names = fs.readdirSync(path.join(root, 'src/quick-ask')).filter(name => name.endsWith('.js') && !['composer-view.js', 'composer-state.js'].includes(name))
   .sort().map(name => `src/quick-ask/${name}`);
-names.push('release/quick-ask/settings-store.js', 'release/quick-ask/release-notes-ui.js', 'release/quick-ask/main.js');
+names.push('src/window-events.js', 'release/quick-ask/settings-store.js', 'release/quick-ask/release-notes-ui.js', 'release/quick-ask/main.js');
 const factories = names.map(name => {
   let source = fs.readFileSync(path.join(root, name), 'utf8');
   if (name === 'src/quick-ask/release-notes.js') source = source.replace('const RELEASE_TAG = null;', `const RELEASE_TAG = ${JSON.stringify(releaseTag)};`);

@@ -4,18 +4,16 @@ Quick Ask is maintained in Scholar Workbench. The standalone repository is a gen
 
 ## Release lines
 
-Upstream `main` maintains stable 1.0.x code and exports only to downstream `main`. Upstream `next/1.1` owns session editing and other preview features, and exports only to downstream `preview/1.1.0`. Shared fixes land on the stable source line first and are then integrated into the preview source line; preserve each line’s version metadata. Never develop feature implementations downstream.
+Upstream `main` is the stable source line and exports to downstream `main`. Each active upstream `next/<line>` branch exports to its corresponding downstream preview branch. Land shared fixes on the stable source line first, then integrate them into the preview line while keeping each line's version metadata. Develop features upstream.
 
-Stable sessions use schema 1/2. Preview session editing can upgrade an affected session to schema 3/4, which stable builds cannot open. QA-045 does not change these formats. Keep backups before trying preview edits if downgrade is intended.
-
-The existing `release/quick-ask-1.1.0-beta.1` upstream branch is a historical candidate; ongoing preview work uses `next/1.1`. Released tags are not moved.
+Quick Ask 1.1 reads and writes schema 1/2 sessions in their original format. The first successful withdrawal or switch of the saved role or model upgrades that session to schema 3/4. Quick Ask 1.0.x cannot open sessions in the upgraded format. Keep backups of sessions you may need to reopen in 1.0.x.
 
 ## Update and synchronize
 
 In the main Scholar Workbench checkout, update the feature and release notes. To update all version files together:
 
 ```sh
-npm run version:quick-ask -- 1.0.3
+npm run version:quick-ask -- 1.1.1
 ```
 
 This updates the independent manifest, package metadata, lockfile and version compatibility map, preserving older entries. Add that version's notes to `release/quick-ask/CHANGELOG.md`, test and commit upstream. Do not bump the downstream package directly or reuse a published version.
@@ -33,6 +31,14 @@ npm run check
 Review, commit and push the synchronized source, metadata and provenance. Generated `main.js`, `styles.css` and `THIRD_PARTY_NOTICES.md` remain ignored local outputs; retain root `manifest.json` as release metadata. Managed-file drift is rejected; removed managed files are removed during synchronization. `upstream.json` records the source SHA and checksums. No application session data is exported by the source synchronizer.
 
 For GitHub-based synchronization, configure `UPSTREAM_REPOSITORY` and read credentials if the upstream is private. Run **Pull Quick Ask from upstream** with a full commit SHA; it verifies the generated tree before creating a PR. Until the upstream has a remote repository, use local synchronization. A PR generated with GITHUB_TOKEN may not trigger another workflow, so the sync job performs its own tests.
+
+## Preview releases
+
+Use tags such as `1.1.0-beta.1`, `1.1.0-beta.2`, then `1.1.0-rc.1` before the stable `1.1.0`. The [Obsidian manifest](https://docs.obsidian.md/Reference/Manifest) keeps numeric version `1.1.0`; Git tags and GitHub's pre-release flag distinguish candidates.
+
+Prepare preview metadata on the corresponding upstream `next/<line>` branch and synchronize it to the downstream preview branch. Keep downstream `main` at the published stable manifest version until the next numeric release and its installation assets are ready. The community installer matches that version to the release tag.
+
+Dispatch **Prepare Quick Ask release** on that preview branch with `release_tag=1.1.0-beta.1` and `prerelease=true`. The workflow validates/builds/tests/attests the exact snapshot, then prepares a draft with the pre-release flag and `latest=false`. After reviewing its three installation assets and checksums, publish that draft while retaining both flags. Published candidates are never overwritten; use the next candidate tag. Local preparation supports `QUICK_ASK_RELEASE_TAG=1.1.0-beta.1 npm run release:draft -- --tag 1.1.0-beta.1 --prerelease`, but still requires the public workflow for attestations.
 
 ## Update notice and release notes
 

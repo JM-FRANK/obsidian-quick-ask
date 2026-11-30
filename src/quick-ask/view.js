@@ -1,18 +1,16 @@
+const { modelChoices, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft } = require("./session-editing");
 const { imageMime, imagePaths, imageError, IMAGE_MAX_COUNT } = require("./images");
 const { appendImageDraft, imageDraftPaths } = require("./image-drafts");
 const { renderImages } = require("./image-ui");
-const { activeProfile, profileName } = require("./profiles");
+const { activeProfile, profileName, normalizeProfiles } = require("./profiles");
 const { RENDERER_VERSION } = require("./prompt-renderer");
-const { REASONING_LEVELS, nextReasoningEffort } = require("./reasoning");
-const { safeSourceUrl } = require("./web-search");
+const { REASONING_LEVELS } = require("./reasoning");
 const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft } = require("./session-navigation");
 const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state");
 const { createScrollFollow } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
-const { createProcessView } = require("./process-view");
-const { createReasoningView } = require("./reasoning-view");
-const { createToolHistoryView } = require('./tool-history-view');
 const { normalizeDisplaySettings } = require("./settings");
+const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, questionFromInput } = require("./conversation-messages");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
@@ -37,7 +35,6 @@ const { formatTokens, formatPercent, occupancyColor } = require("./tokens");
 // still update the view that is showing it. The plugin may open more than one
 // Quick Ask leaf in a pop-out window.
 const openViews = new Set();
-let messageLabelId = 0;
 
 class QuickAskView {
   constructor(leaf, {
@@ -61,9 +58,25 @@ class QuickAskView {
     // changes what is displayed, never what keeps running.
     this.trackedSessionId = null;
     this.messages = [];
-    this.toolHistoryViews = new Map();
-    this.processViews = new Map();
-    this.reasoningViews = new Set();
+    this.conversationRenderer = createConversationRenderer({
+      environment,
+      translate: (key, values) => this.t(this.getSettings(), key, values),
+      onLayout: () => this.historyLayoutChanged(),
+      onToggle: () => {
+        this.scrollFollow.pause();
+        this.captureHistoryAnchor();
+      },
+      onUserContextMenu: (event, bubble, entry) => {
+        if (entry.turnId !== this.runtime?.snapshot?.(this.activeSessionId)?.editableTurn?.payload?.turnId) return;
+        event.preventDefault();
+        this.closeChoiceMenu?.();
+        this.closeChoiceMenu = this.ui.choiceMenu(bubble, [{ entries: [{ label: this.t(this.getSettings(), "editing.withdraw"),
+          disabled: !this.canWithdraw(), choose: () => { void this.withdrawLastTurn(); } }] }]);
+      },
+      onRetry: submission => this.send(submission),
+      onRetryFailed: () => this.retryFailedSubmission(),
+      registerTokenPanel: panel => this.registerTokenPanel(panel),
+    });
     this.createComposer = createComposer;
     this.runtime = conversation;
     this.trackerFor = trackerFor;
@@ -82,7 +95,6 @@ class QuickAskView {
     this.scrollFollow = createScrollFollow();
     this.paintFrame = null;
     this.followFrame = null;
-    this.historyGeneration = 0;
     this.historyFrame = null;
     this.historyStart = 0;
     this.historyLoading = false;
@@ -112,7 +124,7 @@ class QuickAskView {
     this.saveDraft();
     this.activationGeneration += 1;
     this.resetHistoryWindow();
-    this.resetLive();
+    this.conversationRenderer.resetLive(this.roots.live);
     this.cancelConversationPaint();
     if (this.followFrame !== null) this.followWindow.cancelAnimationFrame(this.followFrame);
     this.followFrame = null;
@@ -123,6 +135,8 @@ class QuickAskView {
     if (this.roots.pending) this.ui.clear(this.roots.pending);
     if (this.roots.history) this.ui.clear(this.roots.history);
     if (this.roots.conversation) this.ui.clear(this.roots.conversation);
+    this.closeChoiceMenu?.();
+    this.closeChoiceMenu = null;
     this.closeSessionMenu?.();
     this.composer?.destroy?.();
     this.mounted = false;
@@ -172,6 +186,8 @@ class QuickAskView {
   }
 
   renderHeader() {
+    this.closeChoiceMenu?.();
+    this.closeChoiceMenu = null;
     this.closeSessionMenu?.();
     this.closeSessionMenu = null;
     const ui = this.ui;
@@ -200,9 +216,13 @@ class QuickAskView {
     });
     const profile = ui.createEl(header, 'span', {
       cls: 'scholar-quick-ask-profile',
-      text: profileName(activeProfile(this.getSettings()?.quickAsk), this.getSettings()),
+      text: this.sessionRoleName(),
+      attributes: { role: 'button', tabindex: '0' },
     });
-    ui.setTooltip(profile, `${profile.textContent} — ${this.t(this.getSettings(), 'profiles.newSessionsOnly')}`);
+    ui.setTooltip(profile, this.t(this.getSettings(), 'editing.chooseRole'));
+    const chooseRole = () => this.openRoleMenu(profile);
+    profile.addEventListener('click', chooseRole);
+    profile.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); chooseRole(); } });
     const create = ui.createEl(header, "button", {
       cls: "scholar-quick-ask-new-session",
       attributes: { "aria-label": this.t(this.getSettings(), "sidebar.newSession"), type: "button" },
@@ -227,76 +247,20 @@ class QuickAskView {
       ui.clear(area);
       this.historyStart = historyPageStart(this.messages);
     }
-    this.renderHistoryEntries(area, this.messages.slice(appendOnly && rendered.length ? rendered.length : this.historyStart));
+    this.conversationRenderer.renderHistoryEntries(area, this.messages.slice(appendOnly && rendered.length ? rendered.length : this.historyStart));
     this.renderedMessages = [...this.messages];
-    this.renderLive();
+    const stream = this.compacting ? null : this.streaming;
+    this.conversationRenderer.renderLive(this.roots.live, {
+      stream,
+      compacting: this.compacting,
+      showReasoning: Boolean(stream) && !this.roots.container.classList.contains("hide-reasoning"),
+      hasRetry: Boolean(stream) && this.messages.some(entry => entry.retry && entry.retry === this.lastSubmission),
+    });
     if (this.scrollFollow.following) this.scrollToBottom();
   }
 
-  renderHistoryEntries(area, entries) {
-    const ui = this.ui;
-    const generation = this.historyGeneration;
-    const paints = [];
-    for (const entry of entries) {
-      if (entry.kind === 'process') {
-        const view = createProcessView(area, { ui, translate: (key, values) => this.t(this.getSettings(), key, values),
-          onLayout: () => this.historyLayoutChanged(), onToggle: () => { this.scrollFollow.pause(); this.captureHistoryAnchor(); } });
-        this.processViews.set(entry.id, view); view.update(entry); continue;
-      }
-      if (entry.kind === "compaction") { this.renderCompactionDivider(area, entry); continue; }
-      if (entry.kind === 'tools') {
-        const view = createToolHistoryView(area, { ui, translate: (key, values) => this.t(this.getSettings(), key, values),
-          onLayout: () => this.historyLayoutChanged(),
-          onToggle: () => { this.scrollFollow.pause(); this.captureHistoryAnchor(); } });
-        this.toolHistoryViews.set(entry.id, view);
-        view.update(entry);
-        continue;
-      }
-      let parent = area;
-      if (entry.role === "user" && entry.selections?.length) {
-        parent = ui.createEl(area, "div", { cls: "scholar-quick-ask-user-turn" });
-        this.renderHistorySelections(parent, entry.selections);
-      }
-      const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.role}` });
-      this.labelMessageRole(bubble, entry.role);
-      if (entry.role === "assistant" && entry.reasoning) {
-        const reasoning = this.settlingReasoning ?? this.makeReasoning(bubble);
-        this.settlingReasoning = null;
-        bubble.appendChild(reasoning.element);
-        reasoning.update(entry.reasoning, false);
-      }
-      const body = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-body" });
-      if (entry.role === "assistant" && entry.settled !== false) {
-        paints.push(ui.renderMarkdown(body, entry.displayText ?? entry.text, entry.sourcePath ?? "", { previewImages: true }).catch(() => {
-          if (generation !== this.historyGeneration) return;
-          body.style.whiteSpace = "pre-wrap"; ui.setText(body, entry.text);
-        }).then(() => {
-          if (generation === this.historyGeneration) this.historyLayoutChanged();
-        }));
-        if (entry.text) this.renderCopyButton(bubble, entry.text);
-      } else ui.setText(body, entry.text);
-      if (entry.images?.length) renderImages({ parent: body, paths: entry.images, environment: this.environment,
-        translate: key => this.t(this.getSettings(), key) });
-      if (entry.retry) {
-        const retry = ui.createEl(bubble, "button", { text: this.t(this.getSettings(), "submission.retry"), attributes: { type: "button" } });
-        retry.addEventListener("click", () => { void this.send(entry.retry); });
-      }
-      if (entry.role === "assistant") for (const html of entry.searchSuggestions ?? []) this.ui.renderSearchSuggestions?.(bubble, html);
-      if (entry.role === "assistant" && entry.sources?.length) this.renderSearchSources(bubble, entry.sources);
-      if (entry.role === "assistant" && entry.searchStatuses?.some(status => status.status === "failed"))
-        ui.createEl(bubble, "small", { cls: "scholar-quick-ask-search-status", text: this.t(this.getSettings(), "search.failed") });
-      if (entry.role === "assistant" && entry.usage?.total) this.renderUsagePill(area, entry);
-    }
-    return paints;
-  }
-
   resetHistoryWindow() {
-    for (const view of this.processViews.values()) view.destroy();
-    this.processViews.clear();
-    for (const view of this.reasoningViews) view.destroy();
-    this.reasoningViews.clear();
-    this.toolHistoryViews.clear();
-    this.historyGeneration += 1;
+    this.conversationRenderer.resetHistory();
     this.finishHistoryPaint?.();
     if (this.historyFrame !== null) this.historyWindow.cancelAnimationFrame(this.historyFrame);
     this.historyFrame = null;
@@ -338,7 +302,7 @@ class QuickAskView {
   async loadEarlierHistory() {
     if (!this.mounted || this.loadingSessions || this.historyLoading || this.historyStart === 0
       || this.scrollFollow.following || this.roots.conversation.scrollTop > 160) return;
-    const generation = this.historyGeneration;
+    const generation = this.conversationRenderer.historyGeneration;
     this.historyLoading = true;
     this.scrollFollow.pause();
     this.captureHistoryAnchor();
@@ -346,7 +310,7 @@ class QuickAskView {
     const first = area.firstChild;
     const previousLast = area.lastChild;
     const start = historyPageStart(this.messages, this.historyStart);
-    const paints = this.renderHistoryEntries(area, this.messages.slice(start, this.historyStart));
+    const paints = this.conversationRenderer.renderHistoryEntries(area, this.messages.slice(start, this.historyStart));
     // The host createEl adapter owns resource lifecycles. Move only the newly
     // created nodes before the existing history; keep every old node intact.
     const added = [];
@@ -355,32 +319,10 @@ class QuickAskView {
     this.historyStart = start;
     this.historyLayoutChanged();
     await Promise.allSettled(paints);
-    if (generation !== this.historyGeneration) return;
+    if (generation !== this.conversationRenderer.historyGeneration) return;
     this.historyLoading = false;
     this.historyLayoutChanged();
     this.scheduleEarlierHistory();
-  }
-
-  renderHistorySelections(parent, selections) {
-    const group = this.ui.createEl(parent, "div", { cls: "scholar-quick-ask-history-selections" });
-    for (const selection of selections) {
-      const row = this.ui.createEl(group, "div", { cls: "scholar-quick-ask-history-selection", attributes: { tabindex: "0" } });
-      const icon = this.ui.createEl(row, "span", { cls: "scholar-quick-ask-history-selection-icon", attributes: { "aria-hidden": "true" } });
-      this.ui.setIcon(icon, "quote");
-      this.ui.createEl(row, "span", { cls: "scholar-quick-ask-history-selection-preview", text: selection.text.replace(/\s+/g, " ").trim() });
-      this.ui.selectionPreview(row, selection, this.roots.history);
-    }
-  }
-
-  renderSearchSources(parent, sources) {
-    const details = this.ui.createEl(parent, "details", { cls: "scholar-quick-ask-search-sources" });
-    this.ui.createEl(details, "summary", { text: this.t(this.getSettings(), "search.sources") });
-    for (const source of sources) {
-      const url = safeSourceUrl(source.url);
-      if (!url) continue;
-      this.ui.createEl(details, "a", { text: source.title || url,
-        attributes: { href: url, target: "_blank", rel: "noopener noreferrer", title: url } });
-    }
   }
 
   renderSearchButton(controls) {
@@ -400,91 +342,6 @@ class QuickAskView {
     try { await this.runtime.setSearchEnabled(this.activeSessionId, enabled); }
     catch { this.ui.notice(this.t(this.getSettings(), "search.saveFailed")); }
     if (this.mounted) this.renderSendButton();
-  }
-
-  makeReasoning(parent) {
-    const tr = key => this.t(this.getSettings(), key);
-    const view = createReasoningView(parent, {
-      ui: this.ui, label: tr("composer.reasoning"), onLayout: () => this.historyLayoutChanged(),
-      labels: { copy: tr("reasoning.copy"), copyFailed: tr("composer.copyFailed") },
-      onToggle: () => { this.scrollFollow.pause(); this.captureHistoryAnchor(); },
-    });
-    this.reasoningViews.add(view);
-    return view;
-  }
-
-  labelMessageRole(parent, role) {
-    if (role === "assistant" || role === "user") {
-      const id = `scholar-quick-ask-role-${++messageLabelId}`;
-      this.ui.createEl(parent, "span", {
-        cls: "scholar-quick-ask-sr-only", text: this.t(this.getSettings(), `message.${role}`),
-        attributes: { id },
-      });
-      parent.setAttribute("role", "group");
-      // Obsidian turns aria-label into a tooltip on pointerover. A group name
-      // labels the whole message for assistive technology, not a hover target.
-      parent.removeAttribute("aria-label");
-      parent.setAttribute("aria-labelledby", id);
-    }
-  }
-
-  resetLive() {
-    const reasoning = this.liveParts?.reasoning;
-    if (reasoning && this.roots.live.contains(reasoning.element)) {
-      reasoning.destroy(); this.reasoningViews.delete(reasoning);
-    }
-    this.ui.clear(this.roots.live);
-    this.liveParts = null;
-  }
-
-  renderLive() {
-    const live = this.roots.live;
-    const stream = this.streaming;
-    if (this.compacting) {
-      this.resetLive(); live.hidden = false;
-      this.ui.createEl(live, "div", { cls: "scholar-quick-ask-compaction-running", text: this.t(this.getSettings(), "compaction.running") });
-      return;
-    }
-    live.hidden = !stream;
-    if (!stream) { this.resetLive(); return; }
-    const ui = this.ui;
-    if (!this.liveParts) {
-      const bubble = ui.createEl(live, "div", { cls: "scholar-quick-ask-message scholar-quick-ask-message-assistant is-streaming" });
-      this.labelMessageRole(bubble, "assistant");
-      const reasoning = this.makeReasoning(bubble);
-      const answer = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-stream-text" });
-      const textNode = answer.ownerDocument.createTextNode("");
-      answer.appendChild(textNode);
-      const thinking = ui.createEl(bubble, "div", { text: this.t(this.getSettings(), "composer.thinking") });
-      const error = ui.createEl(live, "div", { cls: "scholar-quick-ask-error" });
-      const errorText = ui.createEl(error, "span");
-      const retry = ui.createEl(error, "button", { text: this.t(this.getSettings(), "common.retry"), attributes: { type: "button" } });
-      retry.addEventListener("click", () => { void this.retryFailedSubmission(); });
-      this.liveParts = { bubble, reasoning, textNode, thinking, error, errorText, retry, length: 0, errorLabel: null };
-    }
-    const parts = this.liveParts;
-    const ordered = stream.processVersion === 1;
-    const visibleProcess = ordered && processParts(stream.process).steps.some(step => step.kind !== "reasoning" || !this.roots.container.classList.contains("hide-reasoning"));
-    parts.reasoning.update(ordered ? "" : stream.reasoning ?? "", stream.status === "running" && !stream.text);
-    const text = stream.text ?? "";
-    // Stream deltas are append-only within a turn. Only the new suffix touches
-    // the Text node, so old text and its selection stay in place.
-    const textId = ordered ? stream.process?.at(-1)?.id : null;
-    if (parts.textId !== textId || text.length < parts.length) parts.textNode.data = text;
-    else if (text.length > parts.length) parts.textNode.appendData(text.slice(parts.length));
-    parts.length = text.length; parts.textId = textId;
-    parts.thinking.hidden = Boolean(visibleProcess || text || (stream.reasoning && !this.roots.container.classList.contains("hide-reasoning")) || stream.status !== "running");
-    parts.bubble.classList.toggle("is-streaming", stream.status === "running");
-    parts.bubble.hidden = !text && (ordered ? visibleProcess || stream.status !== "running" : stream.status !== "running" && !stream.reasoning);
-    parts.retry.hidden = this.messages.some(entry => entry.retry && entry.retry === this.lastSubmission);
-    parts.error.hidden = !["failed", "interrupted"].includes(stream.status);
-    if (!parts.error.hidden) {
-      const message = stream.error?.code === "CAPACITY" ? this.t(this.getSettings(), "composer.capacityFailed")
-        : stream.error?.code === "COMPACTION" ? this.t(this.getSettings(), "compaction.failed")
-          : stream.error?.message ?? this.t(this.getSettings(), "composer.failed");
-      const display = stream.error?.hint === 'search.switchIndependent' ? `${message} ${this.t(this.getSettings(), 'search.switchIndependent')}` : message;
-      if (parts.errorLabel !== display) { ui.setText(parts.errorText, display); parts.errorLabel = display; }
-    }
   }
 
   scheduleConversationPaint() {
@@ -547,72 +404,6 @@ class QuickAskView {
     root.classList.toggle("hide-usage", !display.showUsage);
     this.renderSendButton();
     this.scheduleConversationPaint();
-  }
-
-  renderCopyButton(parent, text) {
-    const button = this.ui.createEl(parent, "button", {
-      cls: "scholar-quick-ask-copy", attributes: { type: "button", "aria-label": this.t(this.getSettings(), "composer.copySource") },
-    });
-    this.ui.setIcon(button, "copy");
-    this.ui.setTooltip(button, this.t(this.getSettings(), "composer.copySource"));
-    button.addEventListener("click", async () => {
-      try {
-        await this.ui.writeClipboard(text, button);
-        this.ui.notice(this.t(this.getSettings(), "composer.copied"));
-      } catch { this.ui.notice(this.t(this.getSettings(), "composer.copyFailed")); }
-    });
-  }
-
-  // A small `database` icon pill showing compact total text; clicking opens the
-  // anchored detail panel.
-  renderUsagePill(area, entry) {
-    const ui = this.ui;
-    const pill = ui.createEl(area, "button", {
-      cls: "scholar-quick-ask-token-pill",
-      attributes: { type: "button", "aria-label": this.t(this.getSettings(), "token.turnUsage") },
-    });
-    ui.setIcon(pill, "database");
-    ui.createEl(pill, "span", { text: formatTokens(entry.usage.total) });
-    const panel = ui.createEl(area, "div", { cls: "scholar-quick-ask-token-panel" });
-    panel.hidden = true;
-    panel.appendChild(this.buildUsageDetail(panel, entry.usage, entry.model));
-    pill.addEventListener("click", () => {
-      panel.hidden = !panel.hidden;
-    });
-    this.registerTokenPanel(panel);
-  }
-
-  buildUsageDetail(parent, usage, model) {
-    const ui = this.ui;
-    const list = ui.createEl(parent, "dl", { cls: "scholar-quick-ask-token-detail" });
-    const rows = [
-      ["token.model", model ?? this.t(this.getSettings(), "token.unknownModel")],
-      ["token.input", usage.input],
-      ["token.cachedInput", usage.cachedInput],
-      ["token.output", usage.output],
-      ["token.reasoning", usage.reasoning],
-      ["token.total", usage.total],
-    ];
-    for (const [key, value] of rows) {
-      // A missing fact is omitted rather than rendered as zero.
-      if (value === undefined || value === null) continue;
-      ui.createEl(list, "dt", { text: this.t(this.getSettings(), key) });
-      ui.createEl(list, "dd", { text: typeof value === "number" ? String(value) : value });
-    }
-    return list;
-  }
-
-  // The compaction divider is a UI projection of the durable bracket, never a
-  // persisted chat message, and has no click-to-expand interaction.
-  renderCompactionDivider(area, entry) {
-    const ui = this.ui;
-    const divider = ui.createEl(area, "div", { cls: "scholar-quick-ask-compaction-divider" });
-    ui.setIcon(divider, "minimize-2");
-    ui.createEl(divider, "span", { text: this.t(this.getSettings(), entry.manual ? "compaction.manualDivider" : "compaction.divider") });
-    const freed = Math.max(0, (entry.before ?? 0) - (entry.after ?? 0));
-    ui.setTooltip(divider, this.t(this.getSettings(), "compaction.tooltip", {
-      items: entry.items ?? 0, freed: `~${formatTokens(freed)}`,
-    }));
   }
 
   registerTokenPanel(panel) {
@@ -682,19 +473,13 @@ class QuickAskView {
     }
     if (projection.kind === "compaction-idle") {
       this.compacting = false;
-      this.resetLive(); this.renderConversation();
+      this.conversationRenderer.resetLive(this.roots.live); this.renderConversation();
       this.refreshTokenFacts(); this.renderSendButton();
       return;
     }
     if (projection.kind === "compaction") {
       if (projection.status === "running") {
-        const running = this.roots.live;
-        this.resetLive();
-        running.hidden = false;
-        this.ui.createEl(running, "div", {
-          cls: "scholar-quick-ask-compaction-running",
-          text: this.t(this.getSettings(), "compaction.running"),
-        });
+        this.conversationRenderer.renderCompacting(this.roots.live);
         // Keep the question field editable but disable this session's send.
         this.compacting = true;
         this.renderSendButton();
@@ -702,7 +487,7 @@ class QuickAskView {
       }
       this.compacting = false;
       this.refreshTokenFacts();
-      this.resetLive();
+      this.conversationRenderer.resetLive(this.roots.live);
       if (projection.status === "committed") {
         this.messages.push({ kind: "compaction", manual: projection.reason === "manual", items: projection.items ?? 0, before: projection.before, after: projection.after });
       } else if (projection.status === "failed") {
@@ -755,14 +540,14 @@ class QuickAskView {
     }
     Object.assign(entry, { steps: displaySteps, status,
       activeStepId: status === 'running' && steps.at(-1)?.kind === 'reasoning' ? steps.at(-1).id : null });
-    this.processViews.get(turnId)?.update(entry);
+    this.conversationRenderer.updateProcess(entry);
   }
 
   updateToolHistory(group) {
     const previous = this.messages.find(entry => entry.kind === 'tools' && entry.id === group.id);
     if (previous) {
       previous.calls = group.calls;
-      this.toolHistoryViews.get(group.id)?.update(previous);
+      this.conversationRenderer.updateTools(previous);
       this.historyLayoutChanged();
     } else {
       this.messages.push({ ...group });
@@ -782,7 +567,7 @@ class QuickAskView {
     try {
       if (imageDraftPaths(owner).length + files.length > IMAGE_MAX_COUNT) throw imageError("IMAGE_COUNT");
       const paths = imagePaths(await this.environment.images.importFiles(files));
-      if (!this.mounted) return;
+      if (!this.mounted || this.editingDraftLocked) return;
       const updated = appendImageDraft(this.drafts, id, paths);
       if (!updated || this.activeSessionId !== id) return;
       this.pending = updated.pending;
@@ -804,6 +589,7 @@ class QuickAskView {
     const panel = ui.createEl(area, "div", { cls: "scholar-quick-ask-context-panel" });
     renderImages({ parent: panel, paths: images, environment: this.environment, translate: key => this.t(this.getSettings(), key),
       onRemove: path => {
+        if (this.editingDraftLocked) return;
         this.pending = { ...this.pending, images: (this.pending.images ?? []).filter(entry => entry !== path) };
         this.composer?.removeFile?.(path);
         this.saveDraft(); this.renderPending();
@@ -849,6 +635,7 @@ class QuickAskView {
     });
     ui.setIcon(remove, "x");
     remove.addEventListener("click", () => {
+      if (this.editingDraftLocked) return;
       const tracker = this.currentTracker();
       const sent = tracker?.allowlist?.().includes(row.path) === true;
       tracker?.removedFile?.(row.path);
@@ -875,6 +662,7 @@ class QuickAskView {
     });
     ui.setIcon(remove, "x");
     remove.addEventListener("click", () => {
+      if (this.editingDraftLocked) return;
       this.pending = removeSelection(this.pending, row.index);
       this.saveDraft();
       this.renderPending();
@@ -942,18 +730,13 @@ class QuickAskView {
     }, true);
     const footer = this.ui.createEl(this.roots.shell, "div", { cls: "scholar-quick-ask-composer-footer" });
     const effort = this.ui.createEl(footer, "span", {
-      cls: "scholar-quick-ask-effort", attributes: { role: "button", tabindex: "0" },
+      cls: "scholar-quick-ask-effort", attributes: { role: "button", tabindex: "0", "aria-haspopup": "menu", "aria-expanded": "false" },
     });
     this.roots.effort = effort;
-    const cycle = () => {
-      const sessionId = this.activeSessionId;
-      if (!sessionId || !this.runtime) return;
-      const available = this.runtime.availableReasoningEfforts(sessionId);
-      if (available.length > 1) this.runtime.setReasoningEffort(sessionId, nextReasoningEffort(this.runtime.reasoningEffort(sessionId), available));
-    };
-    effort.addEventListener("click", cycle);
+    const choose = () => this.openModelMenu(effort);
+    effort.addEventListener("click", choose);
     effort.addEventListener("keydown", event => {
-      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); cycle(); }
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); choose(); }
     });
     const controls = this.ui.createEl(footer, "div", { cls: "scholar-quick-ask-composer-controls" });
     this.roots.controls = controls;
@@ -1055,9 +838,9 @@ class QuickAskView {
     if (!controls) return;
     if (this.roots.effort) {
       const level = this.runtime?.reasoningEffort(this.activeSessionId) ?? "high";
-      this.roots.effort.textContent = REASONING_LEVELS[level];
+      this.roots.effort.textContent = selectionLabel(this.getConfig?.(this.activeSessionId)?.model ?? "", REASONING_LEVELS[level]);
       this.roots.effort.setAttribute("aria-label", `${this.t(this.getSettings(), "reasoning.effort")}: ${REASONING_LEVELS[level]}`);
-      this.ui.setTooltip(this.roots.effort, this.t(this.getSettings(), "reasoning.cycle"), { placement: "top" });
+      this.ui.setTooltip(this.roots.effort, this.t(this.getSettings(), "editing.chooseModelEffort"), { placement: "top" });
     }
     // One rebuild of the whole action row keeps the ring and the action from
     // accumulating duplicates across repeated renders.
@@ -1198,7 +981,7 @@ class QuickAskView {
     this.messages = prepared.messages;
     this.lastSubmission = submission;
     this.streaming = { status: "running", reasoning: "", text: "", error: null };
-    this.resetLive();
+    this.conversationRenderer.resetLive(this.roots.live);
     this.scrollFollow.submit();
     this.renderPending();
     this.renderSendButton();
@@ -1217,7 +1000,7 @@ class QuickAskView {
         this.messages[index] = entry;
         if (this.activeSessionId === sessionId && this.mounted) this.renderConversation();
       }
-      result = await this.runtime.send(sessionId, submission.question, { additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [] });
+      result = await this.runtime.send(sessionId, submission.question, { additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
     } catch {
       result = { status: "failed", accepted: false };
       this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
@@ -1225,6 +1008,10 @@ class QuickAskView {
     if (result?.error?.code?.startsWith("IMAGE_")) this.imageError(result.error);
     const accepted = result?.accepted || ["complete", "incomplete"].includes(result?.status);
     const visible = this.activeSessionId === sessionId && this.mounted;
+    if (result?.turnId && visible) {
+      const entry = this.messages.find(entry => entry.submission === submission || entry.retry === submission);
+      if (entry) entry.turnId = result.turnId;
+    }
     if (!accepted && (visible || this.drafts.has(sessionId))) {
       const current = visible ? { ...this.drafts.get(sessionId), ...this.captureDraft() }
         : this.drafts.get(sessionId) ?? { composer: "", pending: createPendingContext() };
@@ -1242,7 +1029,7 @@ class QuickAskView {
     if (!visible) return result;
     this.sending = false;
     if (result?.status === "complete" || result?.status === "incomplete" || (result?.status === "stopped" && accepted)) {
-      this.settlingReasoning = result.processVersion === 1 ? null : this.liveParts?.reasoning ?? null;
+      this.conversationRenderer.settleReasoning(result.processVersion !== 1);
       if (result.processVersion === 1) this.updateProcess(result.turnId, result.process, result.status, result.text);
       if (result.text || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
         role: "assistant", text: result.text ?? "", reasoning: result.processVersion === 1 ? "" : result.reasoning ?? "", settled: true, turnId: result.turnId,
@@ -1272,8 +1059,10 @@ class QuickAskView {
     const failed = this.drafts.get(this.activeSessionId)?.failedSubmission;
     if (failed?.submission || this.lastSubmission) return this.send(failed?.submission ?? this.lastSubmission);
     const turn = this.runtime.stateFor(this.activeSessionId)?.turn;
-    if (turn?.question || turn?.imagePaths?.length) return this.send({ question: turn.question, draft: turn.question, references: [],
-      images: turn.imagePaths ?? [], pending: { files: [], selections: [], images: turn.imagePaths ?? [] }, additions: turn.additions ?? [], rendererVersion: turn.rendererVersion });
+    const original = recoverableDraft(turn?.editDraft) ? turn.editDraft : null;
+    if (turn?.question || turn?.imagePaths?.length) return this.send({ question: turn.question, draft: original?.composer ?? turn.question, references: [],
+      images: turn.imagePaths ?? [], pending: original?.pending ?? { files: [], selections: [], images: turn.imagePaths ?? [] },
+      originalDraftUnavailable: !original, additions: turn.additions ?? [], rendererVersion: turn.rendererVersion });
     return null;
   }
 
@@ -1350,6 +1139,7 @@ class QuickAskView {
   // File explorer URIs stage Composer chips. Editor-selection captures keep
   // their existing exact-text validation and restricted pending/composer targets.
   async handleDrop(event, region) {
+    if (this.editingDraftLocked) { event.preventDefault(); return; }
     this.roots.composer.classList.remove("is-drag-over");
     const files = this.ui.droppedImages(event);
     if (files.length) {
@@ -1423,9 +1213,9 @@ class QuickAskView {
     const generation = ++this.activationGeneration;
     this.roots.searchStatus?.remove(); this.roots.searchStatus = null;
     this.lastSubmission = null;
-    this.settlingReasoning = null;
+    this.conversationRenderer.settleReasoning(false);
     this.cancelConversationPaint();
-    this.resetLive();
+    this.conversationRenderer.resetLive(this.roots.live);
     this.scrollFollow.submit();
     this.messages = [];
     this.hasSessionHistory = false;
@@ -1464,6 +1254,11 @@ class QuickAskView {
       return null;
     }
     if (generation !== this.activationGeneration) return null;
+    const recoveredDraft = this.runtime.snapshot?.(id)?.restoredDraft;
+    if (recoveredDraft && !this.drafts.get(id)?.restoreHandled && !this.hasUnsentDraft()) {
+      this.drafts.set(id, { ...recoveredDraft, restoreHandled: true });
+      this.restoreDraft();
+    }
     this.hasSessionHistory = (loaded?.parsed?.records ?? []).some(record => ["turn/started", "item/input", "item/output"].includes(record.kind));
     if (recover && this.runtime.recover) {
       // A pending turn with a recoverable stored Response is retrieved; the
@@ -1564,7 +1359,9 @@ class QuickAskView {
     return this.runSessionAction(async () => {
       const { sessionConfigSnapshot } = require("./settings");
       this.saveDraft();
-      const created = await this.sessionStore.createSession({ config: sessionConfigSnapshot(this.getSettings()?.quickAsk) });
+      const config = inheritSessionRole(sessionConfigSnapshot(this.getSettings()?.quickAsk),
+        this.runtime?.snapshot?.(this.activeSessionId)?.config);
+      const created = await this.sessionStore.createSession({ config });
       await this.reloadSessions();
       this.sending = false;
       this.renderPending();
@@ -1601,6 +1398,15 @@ class QuickAskView {
   // A projection from the owning session's run. Projections for another
   // session are ignored here; that session's own view, if open, receives them.
   applySessionProjection(sessionId, projection) {
+    if (projection.kind === "session-edited" && sessionId === this.activeSessionId) {
+      if (projection.action === "session/withdrawn" && !this.sessionActions.busy) {
+        const draft = this.runtime.snapshot(sessionId)?.restoredDraft;
+        if (draft) this.drafts.set(sessionId, { ...draft, restoreHandled: true });
+        this.restoreDraft();
+        void this.activateSession(sessionId).then(() => { if (this.mounted) { this.renderHeader(); this.renderConversation(); this.renderSendButton(); } });
+      } else { this.refreshTokenFacts(); this.renderHeader(); this.renderSendButton(); }
+      return;
+    }
     const summary = this.sessions.find(session => session.id === sessionId);
     if (summary && projection.kind === "title") {
       summary.title = projection.title;
@@ -1646,6 +1452,100 @@ class QuickAskView {
       this.renderSendButton();
       return true;
     });
+  }
+
+  sessionRoleName() {
+    const snapshot = this.runtime?.snapshot?.(this.activeSessionId);
+    const config = snapshot?.config;
+    if (!config) return profileName(activeProfile(this.getSettings()?.quickAsk), this.getSettings());
+    if (config.systemProfileName) return config.systemProfileName;
+    if (config.systemProfileId) return profileName({ id: config.systemProfileId, name: null }, this.getSettings());
+    if (snapshot.roleDisplayProfile) return profileName(snapshot.roleDisplayProfile, this.getSettings());
+    return this.t(this.getSettings(), "editing.savedRole");
+  }
+
+  canConfigure() {
+    return !this.loadingSessions && !this.sending && !this.sessionActions.busy && this.runtime?.canEdit?.(this.activeSessionId);
+  }
+
+  openRoleMenu(anchor) {
+    if (!this.canConfigure()) return;
+    const sessionId = this.activeSessionId;
+    const config = this.runtime.snapshot(sessionId).config;
+    this.closeChoiceMenu?.();
+    this.closeChoiceMenu = this.ui.choiceMenu(anchor, [{ entries: normalizeProfiles(this.getSettings()?.quickAsk).systemProfiles.map(profile => ({
+      label: profileName(profile, this.getSettings()),
+      current: profile.id === config.systemProfileId && profile.prompt === config.systemPrompt,
+      choose: () => { if (sessionId === this.activeSessionId) void this.configureSession({
+        systemProfileId: profile.id, systemProfileName: profileName(profile, this.getSettings()), systemPrompt: profile.prompt,
+      }); },
+    })) }]);
+  }
+
+  openModelMenu(anchor) {
+    if (!this.canConfigure()) return;
+    const sessionId = this.activeSessionId, config = this.runtime.snapshot(sessionId).config;
+    const choices = modelChoices(this.getSettings()?.quickAsk, config.protocol ?? "responses", this.t(this.getSettings(), "providers.default"));
+    this.closeChoiceMenu?.();
+    this.closeChoiceMenu = this.ui.modelMenu(anchor, [
+      { label: this.t(this.getSettings(), "providers.chooseModel"), entries: choices.map(choice => ({
+        label: choice.label, current: choice.config.baseUrl === config.baseUrl && choice.model === config.model && choice.config.secretId === config.secretId,
+        choose: () => { if (sessionId === this.activeSessionId) void this.configureSession(choice.config); },
+      })) },
+      { label: this.t(this.getSettings(), "reasoning.effort"), entries: this.runtime.availableReasoningEfforts(sessionId).map(value => ({
+        label: REASONING_LEVELS[value], current: value === this.runtime.reasoningEffort(sessionId),
+        choose: () => { if (sessionId === this.activeSessionId && this.canConfigure()) this.runtime.setReasoningEffort(sessionId, value); },
+      })) },
+    ], this.t(this.getSettings(), "editing.chooseModelEffort"));
+  }
+
+  async configureSession(patch) {
+    if (!this.canConfigure()) return null;
+    return this.runSessionAction(async () => {
+      const result = await this.runtime.configure(this.activeSessionId, patch);
+      if (result.status !== "committed") this.ui.notice(this.t(this.getSettings(), result.error?.code === "HISTORY_INCOMPATIBLE" ? "editing.incompatible" : "sidebar.actionFailed"));
+      this.refreshTokenFacts();
+      return result;
+    });
+  }
+
+  hasUnsentDraft() {
+    return hasPendingDraft(this.captureDraft(), this.currentTracker()?.trackedFiles?.() ?? []);
+  }
+
+  canWithdraw() {
+    const turn = this.runtime?.snapshot?.(this.activeSessionId)?.editableTurn;
+    return this.canConfigure() && recoverableDraft(turn?.payload?.editDraft) &&
+      ![...openViews].some(view => view.activeSessionId === this.activeSessionId && view.getSettings === this.getSettings && view.hasUnsentDraft());
+  }
+
+  async withdrawLastTurn() {
+    if (!this.canWithdraw()) return null;
+    const sessionId = this.activeSessionId;
+    const owners = [...openViews].filter(view => view.activeSessionId === sessionId && view.getSettings === this.getSettings);
+    for (const view of owners) { view.editingDraftLocked = true; view.composer?.setReadOnly?.(true); }
+    let committed = false;
+    try { return await this.runSessionAction(async () => {
+      const result = await this.runtime.withdraw(sessionId, { hasDraft: this.hasUnsentDraft() });
+      if (result.status !== "committed") { this.ui.notice(this.t(this.getSettings(), "sidebar.actionFailed")); return result; }
+      committed = true;
+      this.drafts.set(sessionId, { ...result.draft, restoreHandled: true });
+      this.restoreDraft();
+      await this.activateSession(sessionId);
+      this.restoreDraft();
+      this.composer?.focus?.();
+      return result;
+    }); } finally {
+      for (const view of owners) {
+        if (committed && view !== this && view.mounted && view.activeSessionId === sessionId) {
+          view.restoreDraft();
+          await view.activateSession(sessionId);
+          view.renderHeader(); view.renderConversation(); view.renderSendButton();
+        }
+        view.editingDraftLocked = false;
+        if (view.mounted) view.composer?.setReadOnly?.(false);
+      }
+    }
   }
 
   saveDraft() {

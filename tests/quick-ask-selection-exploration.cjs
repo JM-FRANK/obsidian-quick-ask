@@ -1,0 +1,520 @@
+// quick-ask-suite: portable
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { EditorState } = require("@codemirror/state");
+const { captureFromState } = require("../src/quick-ask/drag-source");
+const { createSelectionExploration } = require("../src/quick-ask/selection-exploration");
+const { createSelectionStore, createSelectionHistory, measureBytes, createByteMeter, utf8Length, countUtf8Bytes, SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES } = require("../src/quick-ask/selection-state");
+const { highlightSlot } = require("../src/quick-ask/selection-popup");
+const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS } = require("../src/quick-ask/selection-prompts");
+const { applyQuickAskPatch, normalizeQuickAskSettings } = require("../src/quick-ask/settings");
+const { MAX_ATTEMPTS } = require("../src/quick-ask/transport");
+
+const BASE = "https://example.invalid/v1";
+const PATH = "Notes/脉冲.md";
+const NOTE = "# A note\n\nFull note with the original selection.\n";
+const PRIVATE = "private reasoning content";
+const MARKER = "<!--QA_SUGGESTIONS-->";
+const QUESTIONS = ["What sets the width?", "What is measured?", "What changes with time?"];
+const ROOT = { kind: "selection", text: "original selection" };
+const scheduler = { delay: () => 1, cancelDelay() {} };
+const sse = value => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`;
+
+function stream(protocol, parts) {
+  if (protocol === "responses") {
+    return [
+      sse({ type: "response.reasoning_text.delta", delta: PRIVATE }),
+      ...parts.map(delta => sse({ type: "response.output_text.delta", delta })),
+      sse({ type: "response.completed", response: { id: "test", output: [] } }),
+    ];
+  }
+  const choice = (delta, finish_reason = null) => sse({ choices: [{ index: 0, delta, finish_reason }] });
+  return [choice({ reasoning_content: PRIVATE }), ...parts.map(content => choice({ content })), choice({}, "stop"), sse("[DONE]")];
+}
+
+function setup(protocol, fetch, readNote, snapshot, request = () => assert.fail("Unexpected resubmission via requestUrl"),
+  timers = scheduler) {
+  return createSelectionExploration({
+    path: PATH,
+    readNote,
+    settings: { protocol, baseUrl: BASE, model: "preview-model", secretId: "saved-key" },
+    secrets: { resolve(id) { assert.equal(id, "saved-key"); return "secret-value"; } },
+    network: { fetch, request },
+    scheduler: timers, snapshot,
+  });
+}
+
+function messages(protocol, body, instructions) {
+  if (protocol === "responses") {
+    assert.equal(body.instructions, instructions);
+    assert.equal(body.store, false);
+    assert.equal(body.previous_response_id, undefined);
+    return body.input.map(item => [item.role, item.content.map(block => block.text).join("")]);
+  }
+  assert.deepEqual(body.messages[0], { role: "system", content: instructions });
+  return body.messages.slice(1).map(item => [item.role, item.content]);
+}
+
+for (const protocol of ["responses", "chat-completions"]) {
+  test(`selection exploration sends the note and only the selected branch with ${protocol}`, async () => {
+    const captured = [];
+    const streams = [
+      stream(protocol, ["<thi", `nk>${PRIVATE}</think>\n\n# Root`, "\n<!--QA", "_SUGGESTIONS-->", JSON.stringify(QUESTIONS)]),
+      stream(protocol, ["First branch"]),
+      stream(protocol, [JSON.stringify(QUESTIONS)]),
+      stream(protocol, ["Second branch"]),
+      stream(protocol, ["Nested answer"]),
+    ];
+    // The normal request entry has no session store or draft capabilities.
+    // Keep the originating source and an existing sidebar state in the fixture.
+    const files = new Map([[PATH, NOTE], ["sessions/index.json", '{"activeSessionId":"sidebar"}'],
+      ["sessions/sidebar.jsonl", '{"kind":"session"}\n']]);
+    const original = [...files];
+    let reads = 0;
+    const exploration = setup(protocol, async (url, request) => {
+      const body = JSON.parse(request.body);
+      assert.equal(url, `${BASE}/${protocol === "responses" ? "responses" : "chat/completions"}`);
+      assert.equal(request.headers.Authorization, "Bearer secret-value");
+      assert.equal(body.model, "preview-model");
+      assert.equal(body.stream, true);
+      assert.equal(body.tools, undefined);
+      assert.equal(body.web_search_options, undefined);
+      captured.push(body);
+      return { status: 200, body: streams.shift() };
+    }, () => { reads += 1; return files.get(PATH); });
+
+    const from = NOTE.indexOf(ROOT.text);
+    const state = EditorState.create({ doc: NOTE }).update({
+      selection: { anchor: from + ROOT.text.length, head: from },
+    }).state;
+    const selection = captureFromState({ state, info: { file: { path: PATH } } });
+    assert.equal(selection.text, ROOT.text);
+    assert.equal(selection.path, PATH);
+    const deltas = [];
+    const reasoning = [];
+    const root = await exploration.answer({ kind: "selection", text: selection.text }, null, text => deltas.push(text),
+      text => reasoning.push(text));
+    assert.equal(root.status, "completed");
+    assert.equal(root.text, "# Root");
+    assert.equal(root.reasoning, PRIVATE);
+    assert.deepEqual(reasoning, [PRIVATE]);
+    assert.deepEqual(root.suggestions, QUESTIONS);
+    assert.ok(deltas.includes("# Root"));
+    assert.ok(deltas.every(text => !text.includes(PRIVATE) && !text.includes("<!--")));
+    const rootTurn = { ...ROOT, answer: root.text, reasoning: root.reasoning };
+    const first = { kind: "question", text: "First branch question" };
+    const sibling = { kind: "question", text: "Second branch question", quote: { text: "Root", offset: 0 } };
+    const firstAnswer = await exploration.answer(first, rootTurn);
+    assert.deepEqual(firstAnswer.suggestions, []);
+    assert.deepEqual(await exploration.suggest({ ...first, answer: firstAnswer.text }), QUESTIONS);
+    await exploration.answer(sibling, rootTurn);
+    await exploration.answer({ kind: "selection", text: "selected answer passage" }, { ...first, answer: firstAnswer.text });
+    exploration.close();
+
+    const note = ["user", `Markdown note (${PATH}):\n\n${NOTE}`];
+    const rootQuestion = ["user", "Explain the selected text:\n\noriginal selection"];
+    assert.deepEqual(messages(protocol, captured[0], ANSWER_INSTRUCTIONS), [note, rootQuestion]);
+    assert.deepEqual(messages(protocol, captured[1], ANSWER_INSTRUCTIONS), [
+      note, rootQuestion, ["assistant", "# Root"], ["user", "Answer this follow-up question:\n\nFirst branch question"],
+    ]);
+    assert.deepEqual(messages(protocol, captured[2], SUGGESTION_INSTRUCTIONS), [
+      ["user", first.text], ["assistant", "First branch"],
+    ]);
+    assert.deepEqual(messages(protocol, captured[3], ANSWER_INSTRUCTIONS), [
+      note, rootQuestion, ["assistant", "# Root"], ["user", "Answer this follow-up question:\n\nSecond branch question\n\nQuoted passage from the preceding answer:\n\nRoot"],
+    ]);
+    assert.deepEqual(messages(protocol, captured[4], ANSWER_INSTRUCTIONS), [
+      note, ["user", "Answer this follow-up question:\n\nFirst branch question"], ["assistant", "First branch"],
+      ["user", "Explain the selected text:\n\nselected answer passage"],
+    ]);
+    assert.equal(reads, 1);
+    assert.deepEqual([...files], original);
+  });
+}
+
+test("closing aborts every active answer and suggestion request and blocks further sends", async () => {
+  const signals = [];
+  let resolveStarted;
+  const started = new Promise(resolve => { resolveStarted = resolve; });
+  const exploration = setup("responses", (_url, { signal }) => {
+    signals.push(signal);
+    if (signals.length === 2) resolveStarted();
+    return new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  }, () => NOTE);
+  const turn = exploration.answer(ROOT, null, () => assert.fail("Unexpected text"));
+  const suggestions = exploration.suggest({ ...ROOT, answer: "An answer" });
+  await started;
+  exploration.close();
+  assert.equal((await turn).status, "aborted");
+  assert.deepEqual(await suggestions, []);
+  assert.ok(signals.every(signal => signal.aborted));
+  assert.equal((await exploration.answer(ROOT)).status, "aborted");
+  assert.equal(signals.length, 2);
+});
+
+test("suspending cancels the old stream and restoring keeps its note snapshot", async () => {
+  const requests = [];
+  const painted = [];
+  let signalPartial;
+  const hasPartial = new Promise(resolve => { signalPartial = resolve; });
+  let releaseLate;
+  const late = new Promise(resolve => { releaseLate = resolve; });
+  let reads = 0;
+  let source = NOTE;
+
+  const fetch = (_url, { body, signal }) => {
+    requests.push({ body: JSON.parse(body), signal });
+    if (requests.length === 2) {
+      return { status: 200, body: (async function* () {
+        yield sse({ type: "response.output_text.delta", delta: "A partial answer" });
+        signalPartial();
+        await late;
+        yield sse({ type: "response.output_text.delta", delta: " that arrived after the old panel closed" });
+      })() };
+    }
+    return { status: 200, body: stream("responses", [requests.length === 1 ? "Root answer" : "New answer"]) };
+  };
+  const read = () => { reads += 1; return source; };
+  const exploration = setup("responses", fetch, read);
+
+  const root = await exploration.answer(ROOT);
+  const parent = { ...ROOT, answer: root.text };
+  const old = exploration.answer({ kind: "question", text: "Old follow-up" }, parent, text => painted.push(text));
+  await hasPartial;
+
+  source = "Edited after opening the popup";
+  const store = createSelectionStore();
+  store.save(1, PATH, "Root", exploration.snapshot());
+  exploration.close();
+  assert.equal(requests[1].signal.aborted, true);
+  const { snapshot } = store.take(1);
+  assert.equal(Object.hasOwn(snapshot.connection, "apiKey"), false);
+  const resumed = setup("chat-completions", fetch, read, snapshot);
+  const current = await resumed.answer({ kind: "question", text: "New follow-up" }, parent);
+  releaseLate();
+  assert.deepEqual(await old, { status: "aborted" });
+  assert.deepEqual(painted, ["A partial answer"]);
+  assert.equal(current.text, "New answer");
+  assert.equal(requests[2].signal.aborted, false);
+  assert.equal(reads, 1);
+  assert.deepEqual(messages("responses", requests[2].body, ANSWER_INSTRUCTIONS), [
+    ["user", `Markdown note (${PATH}):\n\n${NOTE}`],
+    ["user", "Explain the selected text:\n\noriginal selection"],
+    ["assistant", "Root answer"],
+    ["user", "Answer this follow-up question:\n\nNew follow-up"],
+  ]);
+  resumed.close();
+});
+
+test("stopping one answer keeps its text and leaves the exploration usable", async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let signalPartial;
+  const hasPartial = new Promise(resolve => { signalPartial = resolve; });
+  const signals = [];
+  const exploration = setup("responses", (_url, { signal }) => {
+    signals.push(signal);
+    if (signals.length === 1) {
+      return { status: 200, body: (async function* () {
+        yield sse({ type: "response.output_text.delta", delta: "Partial" });
+        signalPartial();
+        await held;
+        yield sse({ type: "response.output_text.delta", delta: " late text" });
+      })() };
+    }
+    if (signals.length === 2) return { status: 200, body: stream("responses", ["Next answer"]) };
+    return new Promise((_, reject) => { signal.addEventListener("abort", () => reject(signal.reason), { once: true }); });
+  }, () => NOTE);
+  const stop = new AbortController();
+  const painted = [];
+  const stopped = exploration.answer(ROOT, null, text => painted.push(text), null, stop.signal);
+  await hasPartial;
+  stop.abort();
+  release();
+  assert.deepEqual(await stopped, { status: "aborted" });
+  assert.equal(signals[0].aborted, true);
+  assert.deepEqual(painted, ["Partial"]);
+  const next = await exploration.answer(ROOT, null, null, null, new AbortController().signal);
+  assert.equal(next.status, "completed");
+  assert.equal(next.text, "Next answer");
+  assert.equal(signals[1].aborted, false);
+  // Closing still reaches a request that has its own stop signal.
+  const pending = exploration.answer(ROOT, null, null, null, new AbortController().signal);
+  while (signals.length < 3) await new Promise(resolve => setImmediate(resolve));
+  exploration.close();
+  assert.deepEqual(await pending, { status: "aborted" });
+  assert.equal(signals[2].aborted, true);
+});
+
+test("closing while the first note read is pending prevents the request", async () => {
+  let finishRead;
+  const exploration = setup("responses", () => assert.fail("Unexpected request"), () =>
+    new Promise(resolve => { finishRead = resolve; }));
+  const answer = exploration.answer(ROOT);
+  await Promise.resolve();
+  exploration.close();
+  finishRead(NOTE);
+  assert.equal((await answer).status, "aborted");
+});
+
+// Fires the short pre-retry backoff at once; stream idle timers never fire.
+function retryTimers() {
+  const delays = [];
+  return { delays, cancelDelay() {}, delay(milliseconds, callback) {
+    if (milliseconds <= 10_000) { delays.push(milliseconds); queueMicrotask(callback); }
+    return delays.length;
+  } };
+}
+
+// A complete non-streaming payload for one answer with its suggestions.
+function completed(protocol, text) {
+  if (protocol === "responses") {
+    return { id: "plain", status: "completed",
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] };
+  }
+  return { choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }] };
+}
+
+const failedFetch = counter => () => {
+  counter.streams += 1;
+  throw new TypeError("Failed to fetch");
+};
+
+for (const protocol of ["responses", "chat-completions"]) {
+  test(`a pre-event transport failure switches the exploration to non-streaming with ${protocol}`, async () => {
+    const count = { streams: 0 };
+    const requests = [];
+    const timers = retryTimers();
+    const exploration = setup(protocol, failedFetch(count), () => NOTE, undefined, async options => {
+      requests.push(JSON.parse(options.body));
+      const text = requests.length === 3 ? JSON.stringify(QUESTIONS) : `Plain answer ${requests.length}\n${MARKER}${JSON.stringify(QUESTIONS)}`;
+      return { status: 200, json: completed(protocol, text) };
+    }, timers);
+    const first = await exploration.answer(ROOT);
+    assert.equal(first.status, "completed");
+    assert.equal(first.text, "Plain answer 1");
+    assert.deepEqual(first.suggestions, QUESTIONS);
+    assert.deepEqual([count.streams, requests.length, timers.delays.length], [1, 1, 1]);
+    assert.equal(requests[0].stream, undefined);
+    assert.deepEqual(messages(protocol, requests[0], ANSWER_INSTRUCTIONS),
+      [["user", `Markdown note (${PATH}):\n\n${NOTE}`], ["user", "Explain the selected text:\n\noriginal selection"]]);
+    assert.equal(exploration.snapshot().nonStreaming, true);
+    // Later answers and suggestion requests skip the failing stream.
+    const followUp = { kind: "question", text: "Why?" };
+    const second = await exploration.answer(followUp, { ...ROOT, answer: first.text });
+    assert.equal(second.text, "Plain answer 2");
+    assert.deepEqual(await exploration.suggest({ ...followUp, answer: second.text }), QUESTIONS);
+    assert.deepEqual(messages(protocol, requests[2], SUGGESTION_INSTRUCTIONS), [["user", "Why?"], ["assistant", "Plain answer 2"]]);
+    assert.deepEqual([count.streams, requests.length, timers.delays.length], [1, 3, 1]);
+  });
+}
+
+test("restoring an exploration keeps non-streaming mode; a new exploration streams again", async () => {
+  const count = { streams: 0 };
+  let requests = 0;
+  const plain = async () => { requests += 1; return { status: 200, json: completed("responses", "Plain") }; };
+  const switched = setup("responses", failedFetch(count), () => NOTE, undefined, plain, retryTimers());
+  assert.equal((await switched.answer(ROOT)).status, "completed");
+  const saved = JSON.parse(JSON.stringify(switched.snapshot()));
+  switched.close();
+  assert.equal(saved.nonStreaming, true);
+  // A stream attempt here would fail and fall back, so the count catches it.
+  const restored = setup("responses", failedFetch(count), () => assert.fail("The snapshot keeps the note"), saved, plain,
+    retryTimers());
+  assert.equal((await restored.answer({ kind: "question", text: "Again?" }, { ...ROOT, answer: "Plain" })).status, "completed");
+  assert.deepEqual([count.streams, requests], [1, 2]);
+  const fresh = setup("responses", async () => ({ status: 200, body: stream("responses", ["Streamed"]) }), () => NOTE);
+  assert.equal((await fresh.answer(ROOT)).text, "Streamed");
+  assert.equal(fresh.snapshot().nonStreaming, false);
+});
+
+test("a pre-event 503 follows the sidebar retry budget on the streaming transport", async () => {
+  const unavailable = { status: 503, headers: {}, text: async () => "Service Unavailable" };
+  let attempts = 0;
+  const timers = retryTimers();
+  const recovered = setup("chat-completions", async () => (++attempts === 1 ? unavailable
+    : { status: 200, body: stream("chat-completions", ["Recovered"]) }), () => NOTE, undefined, undefined, timers);
+  const answer = await recovered.answer(ROOT);
+  assert.equal(answer.text, "Recovered");
+  assert.deepEqual([attempts, timers.delays.length], [2, 1]);
+  assert.equal(recovered.snapshot().nonStreaming, false);
+
+  attempts = 0;
+  const exhausted = setup("chat-completions", async () => { attempts += 1; return unavailable; },
+    () => NOTE, undefined, undefined, retryTimers());
+  assert.equal((await exhausted.answer(ROOT)).error, "request");
+  assert.equal(attempts, MAX_ATTEMPTS);
+});
+
+test("a stream interrupted after its first SSE event is never resent", async () => {
+  let attempts = 0;
+  const timers = retryTimers();
+  const exploration = setup("responses", async () => {
+    attempts += 1;
+    return { status: 200, body: (async function* () {
+      yield sse({ type: "response.output_text.delta", delta: "Partial" });
+      throw new TypeError("network error");
+    })() };
+  }, () => NOTE, undefined, undefined, timers);
+  const answer = await exploration.answer(ROOT);
+  assert.equal(answer.status, "failed");
+  assert.deepEqual([attempts, timers.delays.length], [1, 0]);
+  assert.equal(exploration.snapshot().nonStreaming, false);
+});
+
+test("the note selection button is opt-in and can be toggled back off", () => {
+  const settings = normalizeQuickAskSettings({});
+  assert.equal(settings.selectionAskButton, false);
+  applyQuickAskPatch(settings, { selectionAskButton: true });
+  assert.equal(normalizeQuickAskSettings(settings).selectionAskButton, true);
+  applyQuickAskPatch(settings, { selectionAskButton: false });
+  assert.equal(normalizeQuickAskSettings(settings).selectionAskButton, false);
+});
+
+test("closing an exploration stays in place unless return-to-note is turned on", () => {
+  const settings = normalizeQuickAskSettings({});
+  assert.equal(settings.selectionCloseReturnsToNote, false);
+  assert.equal(normalizeQuickAskSettings({ selectionCloseReturnsToNote: "yes" }).selectionCloseReturnsToNote, false);
+  assert.equal(applyQuickAskPatch(settings, { selectionCloseReturnsToNote: true }), 1);
+  assert.equal(normalizeQuickAskSettings(settings).selectionCloseReturnsToNote, true);
+  applyQuickAskPatch(settings, { selectionCloseReturnsToNote: false });
+  assert.equal(normalizeQuickAskSettings(settings).selectionCloseReturnsToNote, false);
+});
+
+
+test("branch navigation restores the active answer, parent lineage, draft and stopped turn", () => {
+  const history = createSelectionHistory("Original passage");
+  const root = history.active;
+  assert.equal(history.followUp(root.id, "question", "Too early"), null);
+  Object.assign(root, { status: "completed", answer: "The same passage", reasoning: PRIVATE });
+  const quote = { text: "same passage", offset: 4 };
+
+  const first = history.followUp(root.id, "question", "First question", quote);
+  Object.assign(first, { status: "completed", answer: "First answer", draft: "Draft", draftQuote: quote });
+  const second = history.followUp(root.id, "question", "Second question", quote);
+  Object.assign(second, { status: "running", answer: "Partial" });
+  history.select(first.id);
+  const nested = history.followUp(first.id, "selection", "First answer");
+  nested.status = "completed";
+  assert.deepEqual(history.ancestors(nested.id).map(turn => turn.id), [root.id, first.id, nested.id]);
+  assert.deepEqual(history.children(root.id).map(turn => turn.id), [first.id, second.id]);
+  const typed = history.followUp(root.id, "question", "Typed without a quote");
+  const other = history.followUp(root.id, "selection", "The", { text: "The", offset: 0 });
+  assert.deepEqual(history.groups(root.id).map(group => [group.quote, group.turns.map(turn => turn.id)]), [
+    [quote, [first.id, second.id]], [null, [typed.id]], [other.quote, [other.id]],
+  ]);
+  history.select(nested.id);
+
+  const store = createSelectionStore();
+  store.save(1, PATH, "Root", history.suspend());
+  const restored = createSelectionHistory(null, store.take(1).snapshot);
+  assert.equal(restored.active.id, nested.id);
+  assert.equal(restored.select(root.id).reasoning, PRIVATE);
+  assert.equal(restored.select(second.id).status, "stopped");
+  assert.equal(restored.active.answer, "Partial");
+  assert.equal(restored.select(first.id).draft, "Draft");
+  assert.deepEqual(restored.active.draftQuote, quote);
+});
+
+test("exploration sizes count UTF-8 bytes of every kept string", () => {
+  assert.equal(SELECTION_TREE_BYTES, 8 * 1024 * 1024);
+  assert.equal(SELECTION_TOTAL_BYTES, 32 * 1024 * 1024);
+  for (const text of ["a", "é", "选区", "😀", "\ud800x", "x\udc00", "mixed 选区 😀"]) {
+    assert.equal(utf8Length(text), Buffer.byteLength(text, "utf8"));
+    assert.equal(countUtf8Bytes(text), Buffer.byteLength(text, "utf8"));
+  }
+  assert.equal(measureBytes({ note: "选区", turns: [{ answer: "ab", status: "done", scroll: 4 }, null] }), 6 + 2 + 4);
+});
+
+test("a tree meter reuses sizes of unchanged strings and follows changes", () => {
+  const meter = createByteMeter();
+  const turns = [{ answer: "选区", draft: "" }];
+  const tree = { request: { noteText: "x".repeat(1000) }, history: { turns } };
+  assert.equal(meter(tree), 1000 + 6);
+  assert.equal(meter(tree), 1006);
+  turns[0].answer = "选区 more";
+  assert.equal(meter(tree), 1000 + 11);
+  turns.push({ answer: "ab" });
+  assert.equal(meter(tree), 1013);
+  turns.pop();
+  assert.equal(meter(tree), 1011);
+});
+
+test("a tree meter measures drafts fresh on every check", () => {
+  const meter = createByteMeter();
+  const turn = { answer: "a", draft: "é".repeat(4), draftQuote: { text: "选", offset: 0 } };
+  const tree = { history: { turns: [turn] } };
+  assert.equal(meter(tree), 1 + 8 + 3);
+  turn.draft = "";
+  turn.draftQuote = null;
+  assert.equal(meter(tree), 1);
+  turn.draft = "ab";
+  assert.equal(meter(tree), 3);
+});
+
+test("popups share each highlight and remove only their own ranges", () => {
+  class FakeHighlight extends Set {}
+  const registry = new Map();
+  const win = { CSS: { highlights: registry }, Highlight: FakeHighlight };
+  const first = highlightSlot(win, "branch");
+  const second = highlightSlot(win, "branch");
+  first(["a", "b"]);
+  second(["c"]);
+  assert.deepEqual([...registry.get("branch")], ["a", "b", "c"]);
+  first(["d"]);
+  assert.deepEqual([...registry.get("branch")].sort(), ["c", "d"]);
+  first([]);
+  assert.deepEqual([...registry.get("branch")], ["c"]);
+  second([]);
+  assert.equal(registry.has("branch"), false);
+  second([]);
+  assert.equal(registry.has("branch"), false);
+});
+
+test("one note keeps several explorations, and saving never drops a tree", () => {
+  const store = createSelectionStore({ treeLimit: 10, totalLimit: 30 });
+  store.save(1, "note.md", "First", { text: "x".repeat(40) });
+  store.save(2, "note.md", "Second", { text: "y" });
+  store.save(3, "other.md", "Other", { text: "z" });
+  assert.deepEqual(store.savedFor("note.md"), [{ id: 1, title: "First" }, { id: 2, title: "Second" }]);
+  assert.equal(store.take(1).snapshot.text.length, 40);
+  assert.deepEqual(store.savedFor("note.md"), [{ id: 2, title: "Second" }]);
+  store.delete(2);
+  assert.deepEqual(store.savedFor("note.md"), []);
+  store.clear();
+  assert.equal(store.totalBytes(), 0);
+});
+
+test("limits gate only new requests: a tree under its limit may grow past it", () => {
+  const store = createSelectionStore({ treeLimit: 64, totalLimit: 256 });
+  let size = 63;
+  const untrack = store.track(1, () => size);
+  assert.equal(store.admit(1), null);
+  size = 90;
+  assert.equal(store.treeBytes(1), 90);
+  assert.equal(store.admit(1), "tree");
+  assert.equal(store.admit(2), null);
+  assert.equal(store.full(), false);
+  store.save(2, "note.md", "Saved", { text: "s".repeat(170) });
+  assert.equal(store.totalBytes(), 90 + JSON.stringify({ text: "s".repeat(170) }).length);
+  assert.equal(store.full(), true);
+  assert.equal(store.admit(), "total");
+  assert.equal(store.admit(3), "total");
+  untrack();
+  assert.equal(store.totalBytes(), JSON.stringify({ text: "s".repeat(170) }).length);
+  assert.equal(store.admit(), null);
+});
+
+test("inline reasoning stays separate even if the opening and closing tags are split", async () => {
+  const exploration = setup("responses", () => ({ status: 200,
+    body: stream("responses", ["<thi", "nk>Some", " reasoning</thi", "nk>Answer"]).slice(1),
+  }), () => NOTE);
+  const snippets = [];
+  const result = await exploration.answer(ROOT, null, null, text => snippets.push(text));
+  assert.deepEqual(snippets, ["Some", "Some reasoning"]);
+  assert.equal(result.reasoning, "Some reasoning");
+  assert.equal(result.text, "Answer");
+  exploration.close();
+});

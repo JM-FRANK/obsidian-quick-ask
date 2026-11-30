@@ -139,6 +139,8 @@ test('a session snapshots endpoint, model, credential reference, prompt, and cap
   };
   const snapshot = sessionConfigSnapshot(settings, { createdAt: '2026-09-12T00:00:00.000Z' });
   assert.deepEqual(snapshot, {
+    systemProfileId: 'default',
+    systemProfileName: null,
     providerProfileId: 'default',
     providerSearchMode: 'mixed',
     protocol: 'responses',
@@ -168,7 +170,7 @@ test('settings that leave the machine carry the secret reference only, never a v
   }
   assert.equal(JSON.stringify(redacted).includes('sk-live-secret-value'), false);
   assert.deepEqual(Object.keys(redacted).sort(), [
-    'activeProviderProfileId', 'activeSystemProfileId', 'baseUrl', 'contextWindowTokens', 'display', 'enable', 'initialProfilesVersion', 'keepCachedImages', 'model', 'preservedCopy', 'protocol', 'providerProfiles', 'secretId', 'systemProfiles', 'systemPrompt', 'toolConcurrency', 'webSearch',
+    'activeProviderProfileId', 'activeSystemProfileId', 'baseUrl', 'contextWindowTokens', 'display', 'enable', 'initialProfilesVersion', 'keepCachedImages', 'model', 'preservedCopy', 'protocol', 'providerProfiles', 'secretId', 'selectionAskButton', 'selectionCloseReturnsToNote', 'systemProfiles', 'systemPrompt', 'toolConcurrency', 'webSearch',
   ]);
 });
 

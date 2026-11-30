@@ -38,4 +38,11 @@ function createScrollFollow(threshold = 24) {
   };
 }
 
-module.exports = { createProjectionPublisher, createScrollFollow };
+// Stream deltas append to the existing node so the already painted text and
+// its selection stay in place. A new text segment can reset that node.
+function updateStreamText(node, text, reset = false) {
+  if (reset || text.length < node.length) node.data = text;
+  else if (text.length > node.length) node.appendData(text.slice(node.length));
+}
+
+module.exports = { createProjectionPublisher, createScrollFollow, updateStreamText };

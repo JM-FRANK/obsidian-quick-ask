@@ -116,6 +116,16 @@ function quickAskPage(host, SecretComponent) {
             control: { type: "toggle", key: "quickAsk.enable" },
           },
           {
+            name: tr("settings.quickAsk.selectionAskButton.name"),
+            desc: tr("settings.quickAsk.selectionAskButton.desc"),
+            control: { type: "toggle", key: "quickAsk.selectionAskButton" },
+          },
+          {
+            name: tr("settings.quickAsk.selectionCloseReturnsToNote.name"),
+            desc: tr("settings.quickAsk.selectionCloseReturnsToNote.desc"),
+            control: { type: "toggle", key: "quickAsk.selectionCloseReturnsToNote" },
+          },
+          {
             name: tr("settings.quickAsk.toolConcurrency.name"),
             desc: tr("settings.quickAsk.toolConcurrency.desc"),
             control: {

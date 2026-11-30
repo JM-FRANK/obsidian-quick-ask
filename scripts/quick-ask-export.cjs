@@ -54,7 +54,7 @@ function exportQuickAsk({ source, ref, out, worktree = false }) {
     if (name.startsWith('src/quick-ask/') && /\.(js|css)$/.test(name) ||
         name.startsWith('release/quick-ask/') && (/\.(js|cjs|json|md|yml|png)$/.test(name) || ['release/quick-ask/LICENSE', 'release/quick-ask/NOTICE'].includes(name))) managed.set(name, read(name));
   }
-  for (const name of ['scripts/quick-ask-runtime.cjs', 'scripts/quick-ask-export.cjs', 'scripts/quick-ask-release.cjs', ...tests]) {
+  for (const name of ['scripts/quick-ask-runtime.cjs', 'scripts/quick-ask-export.cjs', 'scripts/quick-ask-release.cjs', 'src/window-events.js', ...tests]) {
     managed.set(name, read(name));
   }
   for (const name of ['package-lock.json', 'manifest.json', 'versions.json', 'README.md', 'README_zh.md', 'ui-showcase.png', 'CHANGELOG.md']) {

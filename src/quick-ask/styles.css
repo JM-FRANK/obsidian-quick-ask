@@ -298,8 +298,12 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-visual.is-table th { background: var(--background-secondary); font-weight: var(--font-semibold); }
 .scholar-quick-ask-visual.is-mermaid .mermaid { margin: 0; }
 .scholar-quick-ask-visual.is-mermaid svg { display: block; max-width: 100%; height: auto; margin-inline: auto; }
-/* Pele sets the inline display as the diagram resizes. Quick Ask has its own preview button. */
-.scholar-quick-ask-visual.is-mermaid .mermaid > .pele-zoom { display: none !important; }
+/* Pele sets display inline and measures the toolbar to avoid covering labels. */
+.scholar-quick-ask-visual.is-mermaid .mermaid > .pele-zoom {
+  visibility: hidden;
+  --pele-zoom-top: auto;
+  --pele-zoom-bottom: 100%;
+}
 .scholar-quick-ask-visual-source {
   display: block;
   max-width: 100%;
@@ -401,10 +405,17 @@ button.scholar-quick-ask-effort-trigger {
   overflow-wrap: anywhere;
 }
 .scholar-quick-ask-selection-quote { white-space: pre-wrap; }
-.scholar-quick-ask-message-assistant {
-  --scholar-bubble-surface: color-mix(in oklch, var(--scholar-assistant-bubble-tint, #39c5bb) 12%, var(--scholar-bubble-base));
+/* Process disclosures share the answer's outer edges; nested tool rows retain
+   the process body's own width instead of receiving the bubble inset again. */
+.scholar-quick-ask-message-assistant,
+:is(.scholar-quick-ask-history, .scholar-quick-ask-live) > :is(.scholar-quick-ask-process, .scholar-quick-ask-tool-history) {
   align-self: flex-start;
   width: calc(100% - 6px);
+  box-sizing: border-box;
+  margin-inline: 0;
+}
+.scholar-quick-ask-message-assistant {
+  --scholar-bubble-surface: color-mix(in oklch, var(--scholar-assistant-bubble-tint, #39c5bb) 12%, var(--scholar-bubble-base));
 }
 .scholar-quick-ask-message-user,
 .scholar-quick-ask-message-assistant {
@@ -878,6 +889,70 @@ button.scholar-quick-ask-effort-trigger {
 }
 .scholar-quick-ask-view button.scholar-quick-ask-session-select:hover,
 .scholar-quick-ask-view button.scholar-quick-ask-new-session:hover { background: var(--background-modifier-hover); }
+.scholar-quick-ask-model-menu {
+  position: fixed;
+  inset: auto;
+  box-sizing: border-box;
+  width: min(20rem, calc(100vw - 16px));
+  margin: 0;
+  padding: 5px;
+  overflow: hidden;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  box-shadow: var(--shadow-s);
+}
+.scholar-quick-ask-model-menu:popover-open,
+.scholar-quick-ask-model-menu-section { display: flex; flex-direction: column; }
+.scholar-quick-ask-model-menu-section { min-height: 0; }
+.scholar-quick-ask-model-menu-section.is-model-section { flex-shrink: 2; }
+.scholar-quick-ask-model-menu-section + .scholar-quick-ask-model-menu-section {
+  border-top: 1px solid var(--background-modifier-border);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+.scholar-quick-ask-model-menu-heading {
+  padding: 4px 8px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.scholar-quick-ask-model-menu-list {
+  position: relative;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent);
+}
+.is-model-section > .scholar-quick-ask-model-menu-list { max-height: min(280px, 40dvh); }
+.scholar-quick-ask-model-menu-list.has-more-above { --fade-top: 12px; }
+.scholar-quick-ask-model-menu-list.has-more-below { --fade-bottom: 12px; }
+.scholar-quick-ask-model-menu-list button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  cursor: pointer;
+}
+.scholar-quick-ask-model-menu-list button:hover,
+.scholar-quick-ask-model-menu-list button:focus-visible { background: var(--background-modifier-hover); }
+.scholar-quick-ask-model-menu-check { flex: 0 0 1em; color: var(--interactive-accent); }
+.scholar-quick-ask-model-menu-list button[aria-checked="false"] .scholar-quick-ask-model-menu-check { visibility: hidden; }
+.scholar-quick-ask-model-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) {
+  .scholar-quick-ask-model-menu-list button { min-height: 38px; }
+}
+
 .scholar-quick-ask-session-panel {
   position: absolute;
   top: calc(100% - 2px);
@@ -1221,12 +1296,12 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-reasoning-text { white-space: normal; overflow-wrap: anywhere; font-size: var(--font-ui-small); line-height: 1.6; }
 .scholar-quick-ask-reasoning-text :is(h1, h2, h3, h4, h5, h6) { font-size: 1em; line-height: 1.5; }
 .scholar-quick-ask-reasoning-text pre { max-width: 100%; overflow-x: auto; white-space: pre; }
-.scholar-quick-ask-view button.scholar-quick-ask-reasoning-copy {
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) button.scholar-quick-ask-reasoning-copy {
   display: flex; align-items: center; justify-content: center;
   width: 24px; height: 24px; padding: 4px; margin: 0 0 4px auto;
   border: 0; border-radius: 6px; box-shadow: none; background: transparent; color: var(--text-faint);
 }
-.scholar-quick-ask-view button.scholar-quick-ask-reasoning-copy:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) button.scholar-quick-ask-reasoning-copy:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .scholar-quick-ask-process .scholar-quick-ask-tool-history-body {
   margin: 2px 8px 8px 30px; padding: 8px 10px;
   border-radius: 8px; background: var(--background-primary);
@@ -1256,4 +1331,603 @@ button.scholar-quick-ask-effort-trigger {
   margin: 5px 10px 2px; padding-top: 7px;
   border-top: 1px solid var(--background-modifier-border);
   color: var(--text-faint); font-size: var(--font-ui-smaller);
+}
+
+/* Selection exploration is mounted in the document that owns the selection. */
+.scholar-quick-ask-exploration,
+.scholar-quick-ask-explore-button,
+.scholar-quick-ask-explore-tray {
+  position: fixed;
+  z-index: var(--layer-popover, 300);
+  box-shadow: var(--shadow-s);
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-primary);
+  color: var(--text-normal);
+}
+
+.scholar-quick-ask-explore-button,
+.scholar-quick-ask-explore-tray {
+  z-index: calc(var(--layer-popover, 300) + 1);
+  padding: 4px;
+  height: auto;
+  min-height: 26px;
+  font-size: var(--font-ui-small);
+  border-radius: var(--radius-s);
+}
+
+.scholar-quick-ask-explore-button {
+  display: flex;
+  gap: 4px;
+}
+
+.scholar-quick-ask-explore-button button {
+  font-size: var(--font-ui-small);
+  padding-inline: 8px;
+}
+
+/* Minimized explorations stack at the note's lower right as overlapping,
+   equal-width tabs tucked about a third past the note's right edge, which
+   clips them; the newest sits in front at the bottom. At most 3.5 cards show;
+   the rest scroll with the wheel and fade out. The left padding keeps a
+   slid-out card's shadow from being clipped. */
+.scholar-quick-ask-explore-tray {
+  --chip-height: 30px;
+  --chip-overlap: 6px;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  --chip-tuck: calc(33% + 4px);
+  width: 252px;
+  min-height: 0;
+  max-height: calc(3.5 * var(--chip-height) - 2.5 * var(--chip-overlap) + 16px);
+  padding: 8px 4px 8px 16px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent);
+}
+.scholar-quick-ask-explore-tray::-webkit-scrollbar { display: none; }
+.scholar-quick-ask-explore-tray[hidden] { display: none; }
+.scholar-quick-ask-explore-tray.has-more-above { --fade-top: 20px; }
+.scholar-quick-ask-explore-tray.has-more-below { --fade-bottom: 12px; }
+.scholar-quick-ask-explore-chip {
+  position: relative;
+  display: flex;
+  flex: 0 0 var(--chip-height);
+  align-items: center;
+  min-width: 0;
+  height: var(--chip-height);
+  box-sizing: border-box;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  /* Tucked at rest; the vertical shift comes from the active card (see
+     applyFocus()). The percentage is of the card's own width. */
+  transform: translate(var(--chip-tuck), var(--chip-shift, 0px));
+  transition: transform 300ms cubic-bezier(.2, .8, .2, 1), opacity 200ms ease,
+    border-color 200ms ease, box-shadow 200ms ease;
+}
+.scholar-quick-ask-explore-chip + .scholar-quick-ask-explore-chip { margin-top: calc(-1 * var(--chip-overlap)); }
+.scholar-quick-ask-explore-chip.is-focal {
+  border-color: var(--background-modifier-border-focus);
+  box-shadow: var(--shadow-s);
+  transform: translate(0, 0);
+}
+.scholar-quick-ask-explore-chip.is-dimmed { opacity: .7; }
+.scholar-quick-ask-explore-chip.is-entering { animation: scholar-quick-ask-chip-in 260ms cubic-bezier(.2, .8, .2, 1); }
+.scholar-quick-ask-explore-chip.is-leaving {
+  pointer-events: none;
+  animation: scholar-quick-ask-chip-out 180ms ease-in forwards;
+}
+@keyframes scholar-quick-ask-chip-in {
+  from { opacity: 0; transform: translate(100%, var(--chip-shift, 0px)); }
+}
+@keyframes scholar-quick-ask-chip-out {
+  to { opacity: 0; transform: translate(100%, var(--chip-shift, 0px)); }
+}
+.scholar-quick-ask-explore-tray button.scholar-quick-ask-explore-chip-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border: none;
+  border-radius: var(--radius-m);
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+}
+.scholar-quick-ask-explore-tray button.scholar-quick-ask-explore-chip-main:hover { background: transparent; }
+.scholar-quick-ask-explore-chip-icon { display: flex; flex: 0 0 auto; color: var(--text-muted); }
+.scholar-quick-ask-explore-chip-icon svg { width: 14px; height: 14px; }
+.scholar-quick-ask-explore-chip.is-unread .scholar-quick-ask-explore-chip-icon { color: var(--text-accent); }
+.scholar-quick-ask-explore-chip.is-running .scholar-quick-ask-explore-chip-icon svg {
+  animation: scholar-quick-ask-chip-spin 1.2s linear infinite;
+}
+@keyframes scholar-quick-ask-chip-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .scholar-quick-ask-explore-chip { transition: none; }
+  .scholar-quick-ask-explore-chip:is(.is-entering, .is-leaving),
+  .scholar-quick-ask-explore-chip.is-running .scholar-quick-ask-explore-chip-icon svg { animation: none; }
+}
+/* Same fade as the history selection preview: the title fills its row, so
+   only text that reaches the last 48px fades out. */
+.scholar-quick-ask-explore-chip-title {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-align: start;
+  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 48px)), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 48px)), transparent);
+}
+.scholar-quick-ask-explore-chip-close { flex: 0 0 auto; margin-inline-end: 2px; }
+
+/* One stacking context for every panel; panels order themselves inside it. */
+.scholar-quick-ask-exploration-layer {
+  position: fixed;
+  inset: 0;
+  z-index: var(--layer-popover, 300);
+  pointer-events: none;
+}
+.scholar-quick-ask-exploration-layer > .scholar-quick-ask-exploration { pointer-events: auto; }
+.scholar-quick-ask-exploration-layer > .scholar-quick-ask-exploration.is-minimized { pointer-events: none; }
+
+.scholar-quick-ask-explore-button [hidden] { display: none; }
+
+.scholar-quick-ask-exploration {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-l);
+  overflow: hidden;
+  font-size: var(--font-text-size);
+}
+.scholar-quick-ask-exploration:focus { outline: none; }
+/* Hidden but still laid out, so a streaming answer keeps its scroll metrics. */
+.scholar-quick-ask-exploration.is-minimized {
+  visibility: hidden;
+  pointer-events: none;
+}
+.scholar-quick-ask-exploration [hidden] { display: none; }
+.scholar-quick-ask-exploration-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex: 0 0 auto;
+  padding: 4px 6px 4px 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  cursor: grab;
+  user-select: none;
+}
+.scholar-quick-ask-exploration-header:active { cursor: grabbing; }
+.scholar-quick-ask-exploration-header > strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scholar-quick-ask-exploration-controls {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+/* Exploration path, with the tree toggle fixed at its start */
+.scholar-quick-ask-exploration-nav {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 2px 10px 2px 6px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+.scholar-quick-ask-exploration-nav button.scholar-quick-ask-exploration-tree-toggle {
+  flex: 0 0 auto;
+  padding: 3px;
+}
+.scholar-quick-ask-exploration-nav button.scholar-quick-ask-exploration-tree-toggle.is-active {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-accent);
+}
+.scholar-quick-ask-exploration-crumbs {
+  align-items: center;
+  display: flex;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+  overflow: auto;
+  padding-block: 2px;
+  scrollbar-width: none;
+}
+.scholar-quick-ask-exploration-crumbs > * {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scholar-quick-ask-exploration-crumbs > .scholar-quick-ask-exploration-separator { flex: 0 0 auto; color: var(--text-faint); }
+.scholar-quick-ask-exploration-crumbs button {
+  display: block;
+  height: auto;
+  padding: 3px 6px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+}
+.scholar-quick-ask-exploration-crumbs button:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.scholar-quick-ask-exploration-current { flex-shrink: 0; padding-inline: 6px; color: var(--text-normal); font-weight: var(--font-medium); }
+
+/* The answer and, over it, the tree view */
+.scholar-quick-ask-exploration-stage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  position: relative;
+  isolation: isolate;
+}
+.scholar-quick-ask-exploration-tree {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--background-primary);
+}
+.scholar-quick-ask-exploration-tree { cursor: grab; }
+.scholar-quick-ask-exploration-tree.is-panning,
+.scholar-quick-ask-exploration-tree.is-panning * { cursor: grabbing; user-select: none; }
+.scholar-quick-ask-exploration-tree:focus { outline: none; }
+.scholar-quick-ask-exploration-tree-canvas {
+  position: relative;
+  margin-inline: auto;
+}
+.scholar-quick-ask-exploration-tree-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.scholar-quick-ask-exploration-tree-edges path {
+  fill: none;
+  stroke: var(--background-modifier-border-hover);
+  stroke-width: 1.5;
+}
+.scholar-quick-ask-exploration-tree-edges path.is-path { stroke: var(--interactive-accent); }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node {
+  position: absolute;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.3;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node:hover { background: var(--background-modifier-hover); }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-path { border-color: var(--interactive-accent); }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-current {
+  border-color: var(--interactive-accent);
+  box-shadow: 0 0 0 1px var(--interactive-accent);
+  background: var(--background-secondary);
+}
+.scholar-quick-ask-exploration-tree-title,
+.scholar-quick-ask-exploration-tree-detail {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+}
+.scholar-quick-ask-exploration-tree-title { -webkit-line-clamp: 2; }
+.scholar-quick-ask-exploration-tree-detail { -webkit-line-clamp: 1; color: var(--text-faint); }
+.scholar-quick-ask-exploration-tree-state {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+.is-running > .scholar-quick-ask-exploration-tree-state {
+  background: var(--interactive-accent);
+  animation: scholar-quick-ask-exploration-tree-pulse 1.2s ease-in-out infinite;
+}
+.is-failed > .scholar-quick-ask-exploration-tree-state { background: var(--text-error); }
+@keyframes scholar-quick-ask-exploration-tree-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) {
+  .is-running > .scholar-quick-ask-exploration-tree-state { animation: none; }
+}
+
+/* Its own stacking context: sticky reasoning headers, formula scrollbars and
+   other raised parts of an answer stay below the tree drawn over it. */
+.scholar-quick-ask-exploration-content {
+  isolation: isolate;
+  flex: 1 1 auto;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 20px;
+  min-height: 0;
+}
+
+/* Where this answer came from */
+.scholar-quick-ask-exploration-context { margin-bottom: 12px; }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-source {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  height: auto;
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-s);
+  box-shadow: none;
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-align: start;
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-source:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.scholar-quick-ask-exploration-source-icon { display: flex; flex: 0 0 auto; padding-top: 2px; }
+.scholar-quick-ask-exploration-source-icon svg { width: 14px; height: 14px; }
+.scholar-quick-ask-exploration-source-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.scholar-quick-ask-exploration-heading {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.scholar-quick-ask-exploration-content .scholar-quick-ask-exploration-question {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--interactive-accent);
+  color: var(--text-normal);
+  font-size: var(--font-ui-medium);
+  font-weight: var(--font-semibold);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.scholar-quick-ask-exploration-question:focus { outline: none; }
+.scholar-quick-ask-exploration-pager {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+.scholar-quick-ask-exploration-pager .clickable-icon { padding: 2px; }
+.scholar-quick-ask-exploration-pager .clickable-icon:disabled { opacity: 0.35; cursor: default; }
+.scholar-quick-ask-exploration-siblings:not(:empty) { margin-top: 8px; }
+
+/* Follow-up lists */
+.scholar-quick-ask-exploration-branches > summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+.scholar-quick-ask-exploration-children:not(:empty) {
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+.scholar-quick-ask-exploration-children > h4 {
+  margin: 0 0 4px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+}
+.scholar-quick-ask-exploration-branch {
+  display: grid;
+  gap: 2px;
+  margin-top: 6px;
+}
+.scholar-quick-ask-exploration-branches .scholar-quick-ask-exploration-branch { margin-inline-start: 12px; }
+.scholar-quick-ask-exploration-branch-source,
+.scholar-quick-ask-exploration-draft-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-branch-source {
+  max-width: 100%;
+  height: auto;
+  padding: 0 0 0 8px;
+  border: 0;
+  border-inline-start: 2px solid var(--background-modifier-border-hover);
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+  text-align: start;
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-branch-source:hover { color: var(--text-normal); border-inline-start-color: var(--interactive-accent); }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-branch-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  padding: 4px 8px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  text-align: start;
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-branch-item:hover { background: var(--background-modifier-hover); }
+.scholar-quick-ask-exploration-branch-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scholar-quick-ask-exploration-state {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+.scholar-quick-ask-exploration-state.is-running { color: var(--text-accent); }
+.scholar-quick-ask-exploration-state.is-failed { color: var(--text-error); }
+
+/* Answer */
+.scholar-quick-ask-exploration-status {
+  display: grid;
+  gap: 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+.scholar-quick-ask-exploration-status.is-error > span { color: var(--text-error); }
+.scholar-quick-ask-exploration-detail { color: var(--text-faint); overflow-wrap: anywhere; }
+.scholar-quick-ask-exploration-answer {
+  position: relative;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.scholar-quick-ask-exploration .scholar-quick-ask-stream-text { white-space: pre-wrap; }
+.scholar-quick-ask-exploration .scholar-quick-ask-process * { user-select: none; }
+::highlight(scholar-quick-ask-explore-branch) {
+  background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
+  text-decoration: underline dotted var(--interactive-accent);
+}
+::highlight(scholar-quick-ask-explore-focus) { background-color: var(--text-highlight-bg); }
+.scholar-quick-ask-exploration-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.scholar-quick-ask-exploration-actions:has(button:not([hidden])) { margin-top: 6px; }
+.scholar-quick-ask-exploration-actions .clickable-icon { padding: 4px; color: var(--text-faint); }
+.scholar-quick-ask-exploration-actions .clickable-icon:hover { color: var(--text-normal); }
+
+/* Continue exploring */
+.scholar-quick-ask-exploration-suggestions {
+  display: grid;
+  gap: 4px;
+}
+.scholar-quick-ask-exploration-suggestions:not(:empty) { margin-top: 12px; }
+.scholar-quick-ask-exploration-suggestions small { color: var(--text-muted); font-size: var(--font-ui-small); }
+.scholar-quick-ask-exploration-suggestions button {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  height: auto;
+  min-height: 28px;
+  padding: 5px 10px;
+  border-radius: var(--radius-m);
+  font-size: var(--font-ui-small);
+  text-align: start;
+  justify-content: flex-start;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.scholar-quick-ask-exploration-suggestion-icon { display: flex; flex: 0 0 auto; padding-top: 2px; color: var(--text-faint); }
+.scholar-quick-ask-exploration-suggestion-icon svg { width: 14px; height: 14px; }
+.scholar-quick-ask-exploration-suggestions button.is-asked { color: var(--text-muted); }
+.scholar-quick-ask-exploration-suggestions button.is-asked .scholar-quick-ask-exploration-suggestion-icon { color: var(--text-accent); }
+.scholar-quick-ask-exploration-suggestions button.scholar-quick-ask-exploration-suggestion-retry {
+  justify-self: start;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-muted);
+}
+.scholar-quick-ask-exploration-draft-quote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 2px 2px 2px 8px;
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
+}
+.scholar-quick-ask-exploration-draft-icon { display: flex; flex: 0 0 auto; color: var(--text-faint); }
+.scholar-quick-ask-exploration-draft-icon svg { width: 14px; height: 14px; }
+.scholar-quick-ask-exploration-draft-text { flex: 1 1 auto; }
+.scholar-quick-ask-exploration-draft-quote .clickable-icon { padding: 2px; }
+.scholar-quick-ask-exploration-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  margin-top: 8px;
+}
+.scholar-quick-ask-exploration-form textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  max-height: 120px;
+  padding: 5px 8px;
+  resize: none;
+  font-size: var(--font-ui-small);
+  line-height: 1.4;
+}
+.scholar-quick-ask-exploration-form button { flex: 0 0 auto; height: 30px; font-size: var(--font-ui-small); }
+
+.scholar-quick-ask-exploration-resize {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 16px;
+  height: 16px;
+  color: var(--text-muted);
+  cursor: nwse-resize;
+}
+.scholar-quick-ask-exploration-resize::after {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 8px;
+  height: 8px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  border-bottom-right-radius: 2px;
 }

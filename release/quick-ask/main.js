@@ -1,5 +1,6 @@
 const { Plugin, PluginSettingTab, SecretComponent, Notice, editorInfoField } = require('obsidian');
 const { createQuickAsk } = require('../../src/quick-ask/index');
+const { observeWindowDocuments } = require('../../src/window-events');
 const { quickAskPage } = require('../../src/quick-ask/settings-ui');
 const { quickAskControlValue, quickAskControlPatch } = require('../../src/quick-ask/settings-controls');
 const { QuickAskSettings } = require('./settings-store');
@@ -18,7 +19,7 @@ class QuickAskSettingsTab extends PluginSettingTab {
   async setControlValue(key, value) {
     const patch = key === 'language' ? { language: value } : { quickAsk: quickAskControlPatch(key, value) };
     await this.settings.update(patch);
-    if (key === 'quickAsk.enable') this.quickAskIntegration.syncEnabled();
+    if (key === 'quickAsk.enable' || key === 'quickAsk.selectionAskButton') this.quickAskIntegration.syncEnabled();
     if (key === 'quickAsk.toolConcurrency') this.quickAskIntegration.refreshToolConcurrency();
     if (key.startsWith('quickAsk.display.') || key.startsWith('quickAsk.webSearch.') || key === 'language') this.quickAskIntegration.refreshAppearance();
     // Keep the custom capacity input mounted while the user types.
@@ -44,6 +45,7 @@ module.exports = class QuickAskPlugin extends Plugin {
     this.quickAsk = createQuickAsk({
       plugin: this,
       getSettings: () => this.settings.values(),
+      observeWindowDocuments,
       loadEditorModules: () => ({ EditorView: require.desktop('@codemirror/view').EditorView, editorInfoField }),
     });
     this.quickAsk.sync();

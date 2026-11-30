@@ -1,5 +1,5 @@
 const { DEFAULT_TOOL_CONCURRENCY, normalizeToolConcurrency } = require('./tool-scheduler');
-const { normalizeProfiles, applyProfileAction } = require("./profiles");
+const { normalizeProfiles, applyProfileAction, activeProfile } = require("./profiles");
 const { normalizeSearchSettings } = require("./web-search");
 const { DEFAULT_LANGUAGE, LANGUAGES, t } = require("./i18n");
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, CONNECTION_FIELDS, normalizeProviderProfiles, providerValues, providerPatch, activeProvider } = require('./provider-profiles');
@@ -74,6 +74,8 @@ function defaultQuickAskSettings() {
   return {
     enable: true,
     keepCachedImages: true,
+    selectionAskButton: false,
+    selectionCloseReturnsToNote: false,
     display: normalizeDisplaySettings(),
     webSearch: normalizeSearchSettings(),
     protocol: "responses",
@@ -109,6 +111,8 @@ function normalizeQuickAskSettings(saved) {
   const values = {
     keepCachedImages: typeof saved.keepCachedImages === "boolean" ? saved.keepCachedImages : true,
     enable: typeof saved.enable === "boolean" ? saved.enable : defaults.enable,
+    selectionAskButton: saved.selectionAskButton === true,
+    selectionCloseReturnsToNote: saved.selectionCloseReturnsToNote === true,
     display: normalizeDisplaySettings(saved.display),
     webSearch: normalizeSearchSettings(saved.webSearch),
     protocol: typeof saved.protocol === "string" ? saved.protocol : defaults.protocol,
@@ -174,6 +178,8 @@ function sessionConfigSnapshot(settings, { createdAt } = {}) {
   const values = normalizeQuickAskSettings(settings);
   const provider = activeProvider(values);
   return {
+    systemProfileId: activeProfile(values).id,
+    systemProfileName: activeProfile(values).name,
     providerProfileId: provider.id,
     providerSearchMode: provider.searchMode,
     protocol: values.protocol,
@@ -197,8 +203,13 @@ function redactQuickAskSettings(settings) {
       providerProfileId: settings.providerProfileId,
       providerSearchMode: settings.providerSearchMode === 'independent' ? 'independent' : 'mixed',
     } : {}),
+    ...(Number.isInteger(settings?.configurationVersion) ? { configurationVersion: settings.configurationVersion } : {}),
+    ...(typeof settings?.systemProfileId === "string" ? { systemProfileId: settings.systemProfileId, systemProfileName: settings.systemProfileName ?? null } : {}),
+    ...(Object.hasOwn(settings ?? {}, "providerProfileName") ? { providerProfileName: settings.providerProfileName } : {}),
     enable: values.enable,
     keepCachedImages: values.keepCachedImages,
+    selectionAskButton: values.selectionAskButton,
+    selectionCloseReturnsToNote: values.selectionCloseReturnsToNote,
     display: { ...values.display },
     webSearch: { ...values.webSearch },
     protocol: values.protocol,
@@ -264,7 +275,7 @@ function applyQuickAskPatch(target, patch) {
     Object.assign(target, catalog, { systemPrompt: current.prompt });
     applied++;
   }
-  for (const field of ["enable", "keepCachedImages", "protocol", "baseUrl", "secretId", "model", "contextWindowTokens", "toolConcurrency"]) {
+  for (const field of ["enable", "keepCachedImages", "selectionAskButton", "selectionCloseReturnsToNote", "protocol", "baseUrl", "secretId", "model", "contextWindowTokens", "toolConcurrency"]) {
     if (Object.hasOwn(patch, field) && target[field] !== normalized[field]) {
       target[field] = normalized[field];
       applied += 1;
