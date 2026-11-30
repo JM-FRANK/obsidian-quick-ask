@@ -9,12 +9,13 @@ If you installed a 1.1.0 beta manually, replace `main.js`, `manifest.json`, and 
 ### Added
 
 - Explain selected Markdown in a popup next to the note. Highlight a passage in an answer or type a follow-up, then use the exploration tree to jump back to any branch. The popup sends the full current note to your selected model. Minimize an exploration to revisit it during the same Obsidian session, or close it to clear it. Thanks to MoonL for the interaction design in [obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver).
-- Withdraw the last complete conversation turn, including its answer, reasoning and tools, and restore the original question, selections and image paths for editing and manual resubmission. Failed/stopped turns are eligible; after clearing the recovered draft and attachments, earlier turns can be withdrawn in sequence.
+- Send `/undo` or `/rewind`, or use the last user message’s context menu, to withdraw the last turn and restore the original question, selections and images for editing. Failed and stopped turns are eligible. Clear the recovered draft before withdrawing an earlier turn.
 - Choose an existing saved role for the current conversation from the header. New conversations inherit that role, while their model still uses the global default.
 - Choose another saved model/provider with the same request protocol. Clicking the existing effort label opens model and effort lists; the label continues to show only effort. Duplicate model IDs include the connection name.
 
 ### Changed
 
+- Selecting a slash command completes it in the input. Press Enter or click Send to run it. This also applies to `/compact` and `/web_search`.
 - Persist concrete session configuration and use current selections for manual retries. Automatic retries, tools and compaction retain their in-flight configuration.
 - Validate portable history before switching models/providers; incompatible history rejects the switch. Rebuilding from the complete local prefix may require compaction on the next send.
 - Keep cumulative reported turn and compaction usage when withdrawing history; recalculate only the effective context occupancy and permissions.

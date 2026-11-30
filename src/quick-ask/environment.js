@@ -456,7 +456,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       highlightMatches(element, text, matches) {
         renderMatches(element, text, matches);
       },
-      createFileSuggester({ input, getQuery, getPaths, onChoose, commandAvailable = () => true }) {
+      createFileSuggester({ input, getQuery, getPaths, onChoose, commandAvailable }) {
         let visible = false;
         let disposed = false;
         let paths = null;
@@ -466,8 +466,9 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
           getSuggestions() {
             const query = getQuery();
             if (!query) { paths = null; trigger = null; return []; }
-            if (query.kind === "command") return ["web_search", "compact"].filter(command => command.startsWith(query.query)).map(command => ({ kind: "command", command,
-              path: `/${command}`, label: `/${command}`, matches: [], disabled: !commandAvailable(command) }));
+            if (query.kind === "command") return query.options.map(option => ({
+              ...option, kind: "command", matches: [], disabled: !commandAvailable(option.command),
+            }));
             if (!paths || trigger !== query.from) { paths = getPaths(); trigger = query.from; }
             const search = query.query ? prepareFuzzySearch(query.query) : null;
             return pickerOptions(paths, query.query, text => search?.(text) ?? null);

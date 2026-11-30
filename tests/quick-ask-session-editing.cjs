@@ -429,6 +429,53 @@ test('pending draft protection distinguishes tracked rows from unsent files, sel
   assert.equal(hasPendingDraft({ composer: '', pending: { files: [], selections: [], images: ['image.png'] }, images: [] }), true);
 });
 
+test('withdraw ignores only the current command draft when checking for unsent drafts', () => {
+  const { QuickAskView, openViews } = require('../src/quick-ask/view');
+  const getSettings = () => ({});
+  let pending = draft('/undo');
+  const view = Object.assign(Object.create(QuickAskView.prototype), {
+    activeSessionId: 'session', getSettings, sessionActions: { busy: false },
+    runtime: { canEdit: () => true, snapshot: () => ({ editableTurn: { payload: { editDraft: draft('previous question') } } }) },
+    captureDraft: () => ({ ...pending }), currentTracker: () => null,
+  });
+  assert.equal(view.canWithdraw('/undo'), true);
+  assert.equal(view.canWithdraw(), false, 'the right-click entry still checks the whole draft');
+  pending = draft('/rewind');
+  assert.equal(view.canWithdraw('/rewind'), true);
+  pending = draft('new draft\n/undo');
+  assert.equal(view.canWithdraw('/undo'), false, 'a changed draft stays protected');
+  pending = { ...draft('/undo'), images: ['image.png'] };
+  assert.equal(view.canWithdraw('/undo'), false);
+  pending = draft('/rewind');
+  const other = { activeSessionId: view.activeSessionId, getSettings, hasUnsentDraft: () => true };
+  openViews.add(other);
+  try { assert.equal(view.canWithdraw('/rewind'), false, 'a draft in a second view is still protected'); }
+  finally { openViews.delete(other); }
+  view.sessionActions.busy = true;
+  assert.equal(view.canWithdraw('/rewind'), false);
+});
+
+test('submitting a standalone composer command uses the local action and preserves pending context', async () => {
+  const { QuickAskView } = require('../src/quick-ask/view');
+  let text;
+  const actions = [];
+  const pending = { selections: [{ text: 'quote' }] };
+  const view = Object.assign(Object.create(QuickAskView.prototype), {
+    activeSessionId: 'session', sessionActions: { busy: false }, pending,
+    runtime: { snapshot: () => ({ status: 'idle' }) },
+    composer: { getDraft: () => text, clear: () => { text = ''; } },
+    withdrawLastTurn: command => actions.push(['undo', command]),
+    compactContext: () => actions.push(['compact', text]),
+    setWebSearch: enabled => actions.push(['web_search', enabled, text]),
+  });
+  for (const command of ['/undo', '/rewind', '/compact', '/web_search']) {
+    text = command;
+    await view.send();
+  }
+  assert.deepEqual(actions, [['undo', '/undo'], ['undo', '/rewind'], ['compact', ''], ['web_search', true, '']]);
+  assert.equal(view.pending, pending);
+});
+
 test('legacy role labels require one exact prompt match and never override saved role identities', () => {
   const { legacyRoleProfile } = require('../src/quick-ask/session-editing');
   const saved = { systemPrompt: 'Role A', activeSystemProfileId: 'named', initialProfilesVersion: 1,

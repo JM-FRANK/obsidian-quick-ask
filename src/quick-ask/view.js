@@ -7,6 +7,7 @@ const { RENDERER_VERSION } = require("./prompt-renderer");
 const { REASONING_LEVELS } = require("./reasoning");
 const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft } = require("./session-navigation");
 const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state");
+const { commandFromDraft } = require("./composer-commands");
 const { createScrollFollow } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
 const { normalizeDisplaySettings } = require("./settings");
@@ -690,8 +691,10 @@ class QuickAskView {
       unsupportedLabel: path => this.t(settings, this.environment.vault.resolveReference(path).status === "missing" ? "composer.missingFile" : "composer.unsupportedFile"),
       createFileSuggester: this.environment.ui.createFileSuggester,
       onSubmit: () => { void this.send(); },
-      commandAvailable: command => command !== "compact" || (!this.compacting && !this.sending && this.runtime?.snapshot?.(this.activeSessionId)?.status !== "running"),
-      onCommand: command => { if (command === "web_search") void this.setWebSearch(true); else if (command === "compact") void this.compactContext(); },
+      commandAvailable: command => {
+        if (command === "undo") return this.canWithdraw(this.composer?.getDraft?.());
+        return command !== "compact" || this.canCompactContext();
+      },
       onChange: () => {
         const draft = this.drafts.get(this.activeSessionId);
         if (draft?.failedSubmission) draft.failedSubmission.restored = false;
@@ -927,9 +930,14 @@ class QuickAskView {
     this.registerTokenPanel(panel);
   }
 
+  canCompactContext() {
+    return Boolean(this.activeSessionId) && !this.compacting && !this.sending && !this.loadingSessions &&
+      !this.sessionActions.busy && this.runtime?.snapshot?.(this.activeSessionId)?.status !== "running";
+  }
+
   async compactContext() {
+    if (!this.canCompactContext()) return null;
     const sessionId = this.activeSessionId;
-    if (!sessionId || this.compacting || this.sending || this.loadingSessions || this.sessionActions.busy) return;
     try {
       const result = await this.runtime.compactNow(sessionId);
       if (!this.mounted || this.activeSessionId !== sessionId) return result;
@@ -946,12 +954,24 @@ class QuickAskView {
     }
   }
 
+  submitComposerCommand(command, draft) {
+    if (command === "undo") return this.withdrawLastTurn(draft);
+    if (!this.activeSessionId || (command === "compact" && !this.canCompactContext())) return null;
+    this.composer.clear();
+    return command === "compact" ? this.compactContext() : this.setWebSearch(true);
+  }
+
   // Submitting a question stages the pending context, sends the turn, and keeps
   // the UI a projection of the durable records.
   async send(retrySubmission = null) {
     if (!this.runtime || this.sending || this.loadingSessions || this.sessionActions.busy) return null;
+    if (!retrySubmission) {
+      if (this.composer?.isEditingReference) return null;
+      const draft = this.composer?.getDraft?.() ?? this.composer?.text ?? "";
+      const command = commandFromDraft(draft);
+      if (command) return this.submitComposerCommand(command, draft);
+    }
     if (!this.activeSessionId) { await this.newSession(); if (!this.activeSessionId) return null; }
-    if (!retrySubmission && this.composer?.isEditingReference) return null;
     if (this.runtime.snapshot?.(this.activeSessionId)?.status === "running") return null;
     const sessionId = this.activeSessionId;
     const webSearch = this.runtime.searchEnabled(sessionId);
@@ -1509,24 +1529,29 @@ class QuickAskView {
     });
   }
 
-  hasUnsentDraft() {
-    return hasPendingDraft(this.captureDraft(), this.currentTracker()?.trackedFiles?.() ?? []);
+  hasUnsentDraft(commandDraft = null) {
+    const draft = this.captureDraft();
+    if (draft.composer === commandDraft) draft.composer = "";
+    return hasPendingDraft(draft, this.currentTracker()?.trackedFiles?.() ?? []);
   }
 
-  canWithdraw() {
+  canWithdraw(commandDraft) {
     const turn = this.runtime?.snapshot?.(this.activeSessionId)?.editableTurn;
-    return this.canConfigure() && recoverableDraft(turn?.payload?.editDraft) &&
-      ![...openViews].some(view => view.activeSessionId === this.activeSessionId && view.getSettings === this.getSettings && view.hasUnsentDraft());
+    return this.canConfigure() && recoverableDraft(turn?.payload?.editDraft) && !this.hasUnsentDraft(commandDraft) &&
+      ![...openViews].some(view => view !== this && view.activeSessionId === this.activeSessionId && view.getSettings === this.getSettings && view.hasUnsentDraft());
   }
 
-  async withdrawLastTurn() {
-    if (!this.canWithdraw()) return null;
+  async withdrawLastTurn(commandDraft = null) {
+    if (!this.canWithdraw(commandDraft)) {
+      if (commandDraft !== null) this.ui.notice(this.t(this.getSettings(), "editing.withdrawUnavailable"));
+      return null;
+    }
     const sessionId = this.activeSessionId;
     const owners = [...openViews].filter(view => view.activeSessionId === sessionId && view.getSettings === this.getSettings);
     for (const view of owners) { view.editingDraftLocked = true; view.composer?.setReadOnly?.(true); }
     let committed = false;
     try { return await this.runSessionAction(async () => {
-      const result = await this.runtime.withdraw(sessionId, { hasDraft: this.hasUnsentDraft() });
+      const result = await this.runtime.withdraw(sessionId, { hasDraft: this.hasUnsentDraft(commandDraft) });
       if (result.status !== "committed") { this.ui.notice(this.t(this.getSettings(), "sidebar.actionFailed")); return result; }
       committed = true;
       this.drafts.set(sessionId, { ...result.draft, restoreHandled: true });

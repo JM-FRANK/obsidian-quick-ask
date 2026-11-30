@@ -59,11 +59,11 @@ In **System roles**, choose, create, rename or edit a role profile. Literature R
 
 Click the effort label to open two lists: same-protocol saved models and **Off / Low / Medium / High / XHigh / Max** effort. The label itself continues to show only effort. Duplicate model names include `connection name · model`. You can also use the reasoning-effort command. In Model connections, open **Available reasoning levels** and check the levels to show in both selectors. Changes save to the current connection as you select them. If the current level is hidden, the next request uses **High** when visible, or the first visible level. Actual support depends on the provider. Readable reasoning is shown when the API returns it. New questions show thoughts and individual tool calls in an ordered process list. The list opens during generation while each thought and tool detail stays collapsed. Click a thought to read its Markdown or copy the complete source; tool details retain their recorded parameters, paths and result summaries. Long lists scroll internally, and successful completion folds the process while keeping the answer visible. Switching sessions or restarting resets historical disclosures. Older conversation records remain readable without migration.
 
-Type `/` in the input for actions including `/compact` and `/web_search`. Automatic or manual compaction shortens the context sent to the model without deleting local conversation history. Tracked files remain available to the allowed full-file tool. Unsent search/effort choices stay in memory and do not survive a plugin restart.
+Type `/` in the input to see commands such as `/compact` and `/web_search`. Choosing a suggestion completes the text. Press Enter or click Send with the command on its own to run it. Automatic or manual compaction shortens the context sent to the model without deleting local conversation history. Tracked files remain available to the allowed full-file tool. Unsent search/effort choices stay in memory and do not survive a plugin restart.
 
 ### Withdraw and edit
 
-Right-click the last user message and choose **Withdraw last turn and edit**.
+Send `/undo` or `/rewind`, or right-click the last user message and choose **Withdraw last turn and edit**.
 The whole turn, including its answer, thoughts and tools, leaves active history;
 the original question, selections and images return to the input for manual
 resubmission. Failed/stopped turns are eligible. Clear that restored draft to
@@ -88,7 +88,7 @@ External and pasted images are copied into the plugin cache; original Vault imag
 
 ### Web search
 
-Search is **off by default**, and the default service is **DuckDuckGo**. Use the globe button or `/web_search` to enable it for a question. You can change the default behavior in **Web search** settings and select **Firecrawl**, **Exa**, **Parallel**, **Perplexity Search**, or **Model provider’s web search**. Independent API services require their own credentials.
+Search is **off by default**, and the default service is **DuckDuckGo**. Use the globe button or send `/web_search` to enable it for the next question. You can change the default behavior in **Web search** settings and select **Firecrawl**, **Exa**, **Parallel**, **Perplexity Search**, or **Model provider’s web search**. Independent API services require their own credentials.
 
 Provider search supports the configured Responses/Chat Completions route where available, DeepSeek's independent Search API, native Gemini API-key search and supported relays such as CPA/Antigravity. Search is added alongside file and image tools; turning search off removes only search capability. File and image reads always check the current session’s authorization for the requested path. Search is selected manually; a failure does not silently switch services. See [provider search setup](native-search.md) for endpoint and credential details. Availability, streaming and structured source information depend on the selected service. Each connection offers **Mixed call** (default) or **Independent search**. Mixed call combines native search and read tools; independent search sends only the query in a separate provider request and returns its evidence to the main model, adding usage. Changes apply to the next question, including existing conversations on that connection. Compatibility errors suggest switching manually; there is no automatic probe or fallback.
 

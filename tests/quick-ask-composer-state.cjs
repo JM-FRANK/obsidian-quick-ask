@@ -5,8 +5,9 @@ const { EditorState } = require('@codemirror/state');
 const {
   fileReferenceField, referencesOf, referencesFrom, scanMarkers,
   stageReference, choosePath, questionText, referencedPaths, referenceAt, labelFor,
-  referenceDeletion, editingReferenceField, openReferenceEffect, closeReferenceEffect, slashQuery,
+  referenceDeletion, editingReferenceField, openReferenceEffect, closeReferenceEffect,
 } = require('../src/quick-ask/composer-state');
+const { commandFromDraft, slashQuery, completeSlashCommand } = require('../src/quick-ask/composer-commands');
 
 // A composer state is a real CodeMirror EditorState; the chip list is derived
 // from its document, so no test has to keep them in sync by hand.
@@ -315,10 +316,38 @@ test('a file dropped into an unfinished picker replaces the query instead of nes
   assert.deepEqual(referencedPaths(state, path => path.endsWith('.md')), ['notes/a.md']);
 });
 
-test('slash commands are confined to line starts and preserve other text', () => {
-  assert.deepEqual(slashQuery('draft\n/web', 10), { kind: 'command', query: 'web', from: 6, to: 10 });
-  assert.equal(slashQuery('https://x/web', 13), null);
-  assert.equal(slashQuery('words /web', 10), null);
+test('slash completion inserts the spelling matching the prefix and closes the picker', () => {
+  const undoOption = { label: '/undo (rewind)', command: 'undo', path: '/undo' };
+  assert.deepEqual(slashQuery('/', 1).options, [
+    { label: '/web_search', command: 'web_search', path: '/web_search' },
+    { label: '/compact', command: 'compact', path: '/compact' },
+    undoOption,
+  ]);
+  for (const [source, caret, path, command] of [
+    [' /und  ', 4, '/undo', 'undo'],
+    ['/rew', 3, '/rewind', 'undo'],
+    ['/com', 4, '/compact', 'compact'],
+    ['/web', 4, '/web_search', 'web_search'],
+  ]) {
+    const query = slashQuery(source, caret);
+    assert.equal(query.options[0].path, path);
+    if (command === 'undo') assert.equal(query.options[0].label, undoOption.label);
+    const completed = composerState(source).update(completeSlashCommand(query, path)).state;
+    assert.equal(completed.doc.toString(), source.slice(0, query.from) + path + source.slice(query.to));
+    assert.equal(completed.selection.main.head, query.from + path.length);
+    assert.equal(slashQuery(completed.doc.toString(), completed.selection.main.head), null);
+    assert.equal(commandFromDraft(completed.doc.toString()), command);
+  }
+  assert.equal(completeSlashCommand(slashQuery('/re', 3), '/undo'), null);
+});
+
+test('slash commands require a standalone registered spelling at submission', () => {
+  for (const text of ['https://x/web', 'words /web', 'draft\n/web', '/undo later', '/undo\nmore', '/unknown']) {
+    assert.equal(slashQuery(text, text.length), null);
+    assert.equal(commandFromDraft(text), null);
+  }
+  assert.equal(commandFromDraft('/un'), null);
+  assert.equal(commandFromDraft('  /rewind\n'), 'undo');
 });
 
 

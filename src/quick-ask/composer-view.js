@@ -6,8 +6,9 @@ const { EditorView, ViewPlugin, WidgetType, Decoration, keymap, placeholder } = 
 const atomicRanges = EditorView.atomicRanges;
 const {
   fileReferenceField, referencesOf, choosePath, stageReferences, questionText, referencedPaths, removeReferences, referenceDeletion, labelFor,
-  editingReferenceField, openReferenceEffect, closeReferenceEffect, slashQuery, isLiteralRange,
+  editingReferenceField, openReferenceEffect, closeReferenceEffect, isLiteralRange,
 } = require("./composer-state");
+const { slashQuery, completeSlashCommand } = require("./composer-commands");
 const { activePickerQuery } = require("./file-picker");
 const { parser, Table } = require('@lezer/markdown');
 const { markdownTableSources } = require('./markdown-tables');
@@ -124,7 +125,7 @@ const VISIBLE_ROWS = 6;
 function createComposerEditor({ parent, sidebar = parent, paths = [], createFileSuggester = null,
   isSupported = () => true, unsupportedLabel = "Unsupported file type",
   resolvePath = path => path,
-  onCommand = null, commandAvailable = () => true,
+  commandAvailable = null,
   placeholderText = "", onChange = () => {}, onSubmit = null,
 }) {
   const editability = new Compartment();
@@ -136,7 +137,7 @@ function createComposerEditor({ parent, sidebar = parent, paths = [], createFile
   let refreshPending = false;
   const ownerDocument = parent.ownerDocument;
   function queryFor(state) {
-    const command = onCommand ? slashQuery(state.doc.toString(), state.selection.main.head) : null;
+    const command = commandAvailable ? slashQuery(state.doc.toString(), state.selection.main.head) : null;
     if (command) return command;
     const editing = state.field(editingReferenceField, false);
     const query = activePickerQuery(state.doc.toString(), state.selection.main.head, { editingFrom: editing?.from });
@@ -226,9 +227,11 @@ function createComposerEditor({ parent, sidebar = parent, paths = [], createFile
         const query = queryFor(view.state);
         if (!query || disposed) return;
         if (option.kind === "command") {
-          if (!commandAvailable(option.command)) return;
-          view.dispatch({ changes: { from: query.from, to: query.to, insert: "" }, selection: { anchor: query.from } });
-          view.focus(); onCommand(option.command); return;
+          const completion = completeSlashCommand(query, option.path);
+          if (!completion || !commandAvailable(option.command)) return;
+          view.dispatch(completion);
+          view.focus();
+          return;
         }
         view.dispatch(choosePath(view.state, option, query));
         view.focus();
