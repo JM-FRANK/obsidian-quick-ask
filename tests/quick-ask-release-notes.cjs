@@ -5,9 +5,10 @@ const { UPDATE_NOTICE, RELEASES_URL, releaseTagFor, releasePageUrl, releaseNotic
 const { QuickAskSettings } = require('../release/quick-ask/settings-store');
 const { t } = require('../src/quick-ask/i18n');
 
-test('the local notice is independent of release descriptions and supports an optional preview invitation', () => {
-  assert.deepEqual(UPDATE_NOTICE.message, { en: '', 'zh-CN': '' });
-  assert.equal(UPDATE_NOTICE.showPreview, true);
+test('the 1.1.0 local notice explains downgrade and backup in both languages', () => {
+  assert.match(UPDATE_NOTICE.message.en, /1\.0\.x cannot open upgraded conversations.*back up/);
+  assert.match(UPDATE_NOTICE.message['zh-CN'], /1\.0\.x 无法打开已升级的会话.*备份/);
+  assert.equal(UPDATE_NOTICE.showPreview, false);
   assert.equal(RELEASES_URL, 'https://github.com/JM-FRANK/obsidian-quick-ask/releases');
   assert.equal(releaseTagFor('1.0.7'), '1.0.7');
   assert.equal(releaseTagFor('1.1.0', '1.1.0-beta.2'), '1.1.0-beta.2');
@@ -28,6 +29,7 @@ test('an upgrade opens once; same-tag reload and downgrade stay quiet, including
   assert.deepEqual(releaseNoticePlan('1.1.0-beta.2', '1.1.0-beta.1'), { remember: true, show: true });
   assert.deepEqual(releaseNoticePlan('1.1.0-beta.2', '1.1.0-beta.2'), { remember: false, show: false });
   assert.deepEqual(releaseNoticePlan('1.1.0', '1.1.0-rc.1'), { remember: true, show: true });
+  assert.deepEqual(releaseNoticePlan('1.1.0', '1.0.8'), { remember: true, show: true });
 });
 
 test('version comparison is numeric and invalid current versions do not overwrite the marker', () => {

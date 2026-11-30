@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "2ca65afcd6988f2b5e7368ef175e8f3a8282cc68",
+  "upstreamCommit": "57bcffd54023fe203c9bca2a3e59c48f76f3b741",
   "preview": false,
-  "sourceTreeSha256": "4a50b974268415393c5c2b5904f82d48570db830c5a6ce82afbd62efadb4249b",
+  "sourceTreeSha256": "855b0b8c902f9c9b71850aa87babb2985523959e98830f9b1983c0b61f5e0105",
   "files": {
     "release/quick-ask/CHANGELOG.md": "79650d76f4911d45d926411f7a8e5eba940638671e7a4aee7656bda485537319",
     "release/quick-ask/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -77,7 +77,7 @@
     "src/quick-ask/reasoning-view.js": "18897dd1df50fbc8ca60a9521a0cfc92444a7d2b2ec2727cfeedaaa064e3e234",
     "src/quick-ask/reasoning.js": "02ed9f7107ae53131570e8800e7606590a8d0dce01b34b89cd583488264f5928",
     "src/quick-ask/reference-resolution.js": "4276822f98b3ad85bbb110dd74c1377045544aece856474947d9bdbe6720c01c",
-    "src/quick-ask/release-notes.js": "1813be12b8bbb6c1e0e69e6d67ec2492db111f3e187dfbdeb8771a780751df1a",
+    "src/quick-ask/release-notes.js": "94c6489f19125ec6d0597840f6abe9777f19093ad76ae9956cc595ccffa45a30",
     "src/quick-ask/search-client.js": "b988913c265ccb8239ecfdfdf8f6d81868b53088038c1aac4fb4525640b198ad",
     "src/quick-ask/selection-entry.js": "70ada2921f98421bec2083a1bcb7e7c0d3a16ea704bab25d014f8dbf1c0931c4",
     "src/quick-ask/selection-exploration.js": "ba893b92018f9e5dcc0f1767fda10d40d8f09b1a7d3ff47ef1783192f89a2b4c",
@@ -145,7 +145,7 @@
     "tests/quick-ask-provider-search.cjs": "cabfe678f633cdcb3c0c96527d6cdf8ebca1494d96c2b2e287c4e1bd2dcbd600",
     "tests/quick-ask-reference-resolution.cjs": "0d738d4e149a06677b8ef13efc1df235a7798ac15be5df5c6659e62e620dfcb6",
     "tests/quick-ask-release-assets.cjs": "791c82c70214f46ff256e825c300db7b856b2e224d05341570f27317569f59fb",
-    "tests/quick-ask-release-notes.cjs": "63745857058c81c55fc5a33576da774c96a2b0f993130ddb65f0ac9843ca75be",
+    "tests/quick-ask-release-notes.cjs": "d12e045d116f026745e2d37423a93ea2364332372de8e598e52ce5b9c3e91764",
     "tests/quick-ask-selection-exploration.cjs": "52c3688de3a65392f2335d4a62fb97ec1b1f7baad9c9b9ca3f2b7cd1e08ccc52",
     "tests/quick-ask-selection-position.cjs": "2419d22c291a83cf99994052882062133d8743bda513845044b3efaf20f07f18",
     "tests/quick-ask-selection-tree.cjs": "ea3dd2fc0127e00c9ea5a197b0588c820e9cabe750ba6ad5dfc572073ea3d5d5",

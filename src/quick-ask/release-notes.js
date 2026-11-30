@@ -3,7 +3,13 @@
 const RELEASE_TAG = null;
 const RELEASES_URL = 'https://github.com/JM-FRANK/obsidian-quick-ask/releases';
 // Optional short Markdown notice, independent of the detailed GitHub release.
-const UPDATE_NOTICE = { message: { en: '', 'zh-CN': '' }, showPreview: true };
+const UPDATE_NOTICE = {
+  message: {
+    en: '**Before editing existing conversations**\n\nThe first time you withdraw a turn or switch a conversation’s saved role or model, Quick Ask upgrades that conversation’s format. Quick Ask 1.0.x cannot open upgraded conversations. If you may downgrade, back up your conversation data before using these actions.',
+    'zh-CN': '**编辑已有会话前请留意**\n\n首次撤回回合或切换会话已保存的角色或模型时，会升级该会话的数据格式。Quick Ask 1.0.x 无法打开已升级的会话。如果可能降级，请在执行这些操作前备份会话数据。',
+  },
+  showPreview: false,
+};
 
 function versionParts(version) {
   const match = typeof version === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.([1-9]\d*))?$/.exec(version);
