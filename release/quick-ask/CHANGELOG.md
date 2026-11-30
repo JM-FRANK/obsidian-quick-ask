@@ -9,7 +9,7 @@ If you installed a 1.1.0 beta manually, replace `main.js`, `manifest.json`, and 
 ### Added
 
 - Explain selected Markdown in a popup next to the note. Highlight a passage in an answer or type a follow-up, then use the exploration tree to jump back to any branch. The popup sends the full current note to your selected model. Minimize an exploration to revisit it during the same Obsidian session, or close it to clear it. Thanks to MoonL for the interaction design in [obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver).
-- Send `/undo` or `/rewind`, or use the last user message’s context menu, to withdraw the last turn and restore the original question, selections and images for editing. Failed and stopped turns are eligible. Clear the recovered draft before withdrawing an earlier turn.
+- Send `/undo` or `/rewind` to withdraw the last turn and restore the original question, selections and images for editing. Failed and stopped turns are eligible. Clear the recovered draft before withdrawing an earlier turn.
 - Choose an existing saved role for the current conversation from the header. New conversations inherit that role, while their model still uses the global default.
 - Choose another saved model/provider with the same request protocol. Clicking the existing effort label opens model and effort lists; the label continues to show only effort. Duplicate model IDs include the connection name.
 

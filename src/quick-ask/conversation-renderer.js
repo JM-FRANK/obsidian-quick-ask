@@ -10,7 +10,7 @@ const { safeSourceUrl } = require("./web-search");
 let messageLabelId = 0;
 
 function createConversationRenderer({
-  environment, translate, onLayout, onToggle, onUserContextMenu, onRetry, onRetryFailed, registerTokenPanel,
+  environment, translate, onLayout, onToggle, onRetry, onRetryFailed, registerTokenPanel,
 }) {
   const ui = environment.ui;
   const toolHistoryViews = new Map();
@@ -44,7 +44,6 @@ function createConversationRenderer({
       }
       const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.role}` });
       labelMessageRole(bubble, entry.role);
-      if (entry.role === "user") bubble.addEventListener("contextmenu", event => onUserContextMenu(event, bubble, entry));
       if (entry.role === "assistant" && entry.reasoning) {
         const reasoning = settlingReasoning ?? makeReasoning(bubble);
         settlingReasoning = null;

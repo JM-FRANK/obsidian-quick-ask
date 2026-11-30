@@ -439,7 +439,7 @@ test('withdraw ignores only the current command draft when checking for unsent d
     captureDraft: () => ({ ...pending }), currentTracker: () => null,
   });
   assert.equal(view.canWithdraw('/undo'), true);
-  assert.equal(view.canWithdraw(), false, 'the right-click entry still checks the whole draft');
+  assert.equal(view.hasUnsentDraft(), true, 'only the submitted command draft can be ignored');
   pending = draft('/rewind');
   assert.equal(view.canWithdraw('/rewind'), true);
   pending = draft('new draft\n/undo');

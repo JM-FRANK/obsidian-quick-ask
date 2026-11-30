@@ -67,13 +67,6 @@ class QuickAskView {
         this.scrollFollow.pause();
         this.captureHistoryAnchor();
       },
-      onUserContextMenu: (event, bubble, entry) => {
-        if (entry.turnId !== this.runtime?.snapshot?.(this.activeSessionId)?.editableTurn?.payload?.turnId) return;
-        event.preventDefault();
-        this.closeChoiceMenu?.();
-        this.closeChoiceMenu = this.ui.choiceMenu(bubble, [{ entries: [{ label: this.t(this.getSettings(), "editing.withdraw"),
-          disabled: !this.canWithdraw(), choose: () => { void this.withdrawLastTurn(); } }] }]);
-      },
       onRetry: submission => this.send(submission),
       onRetryFailed: () => this.retryFailedSubmission(),
       registerTokenPanel: panel => this.registerTokenPanel(panel),
@@ -1541,9 +1534,9 @@ class QuickAskView {
       ![...openViews].some(view => view !== this && view.activeSessionId === this.activeSessionId && view.getSettings === this.getSettings && view.hasUnsentDraft());
   }
 
-  async withdrawLastTurn(commandDraft = null) {
+  async withdrawLastTurn(commandDraft) {
     if (!this.canWithdraw(commandDraft)) {
-      if (commandDraft !== null) this.ui.notice(this.t(this.getSettings(), "editing.withdrawUnavailable"));
+      this.ui.notice(this.t(this.getSettings(), "editing.withdrawUnavailable"));
       return null;
     }
     const sessionId = this.activeSessionId;

@@ -63,7 +63,7 @@ Type `/` in the input to see commands such as `/compact` and `/web_search`. Choo
 
 ### Withdraw and edit
 
-Send `/undo` or `/rewind`, or right-click the last user message and choose **Withdraw last turn and edit**.
+Send `/undo` or `/rewind` to withdraw the last turn.
 The whole turn, including its answer, thoughts and tools, leaves active history;
 the original question, selections and images return to the input for manual
 resubmission. Failed/stopped turns are eligible. Clear that restored draft to

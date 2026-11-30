@@ -57,7 +57,6 @@ const EN = {
   "editing.chooseRole": "Choose this conversation’s role",
   "editing.chooseModelEffort": "Choose model and reasoning effort",
   "editing.savedRole": "Saved role",
-  "editing.withdraw": "Withdraw last turn and edit",
   "editing.withdrawUnavailable": "The last turn cannot be withdrawn right now.",
   "editing.incompatible": "Cannot switch: this conversation’s history is incompatible with the selected model. The current model is unchanged.",
 
@@ -430,7 +429,6 @@ const ZH_CN = {
   "editing.chooseRole": "选择当前会话的角色",
   "editing.chooseModelEffort": "选择模型与思考强度",
   "editing.savedRole": "已保存角色",
-  "editing.withdraw": "撤回最后一轮并编辑",
   "editing.withdrawUnavailable": "当前无法撤回最后一轮。",
   "editing.incompatible": "无法切换：此会话的历史无法兼容所选模型，当前模型保持不变。",
 
