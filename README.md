@@ -14,6 +14,7 @@ A focused AI sidebar for your Obsidian notes, papers and images. Explain a term,
 
 ## Why Quick Ask?
 
+- **Explore a selection in place.** Explain selected text in a popup beside your note. Ask follow-up questions and jump between branches in the exploration tree.
 - **Less copying, more reading.** Drag a passage or file into the sidebar, or type `[[` to choose a file. Decide exactly which notes the conversation can access.
 - **Pick up where you left off.** Conversations stay local. Original selections remain above their questions, with the full quote available on hover.
 - **Your models, your way of asking.** Save multiple connections, use Responses or Chat Completions, and switch between Literature Reading, Study Quiz and your own roles for new conversations.
@@ -52,6 +53,10 @@ Read the [network, costs and privacy details](docs/user-guide.md#accounts-costs-
 Questions, bugs or ideas? [Open an issue](https://github.com/JM-FRANK/obsidian-quick-ask/issues). Include versions and reproduction steps; for layout issues, add your theme and a screenshot. Keep API keys and private notes out of reports.
 
 For local builds and contributions, see the [development guide](docs/user-guide.md#development) and [maintainer workflow](docs/maintaining.md).
+
+## Acknowledgments
+
+Thanks to MoonL for the interaction design that inspired Selection Exploration. [obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver)
 
 ## License
 

@@ -14,6 +14,7 @@
 
 ## 为什么选择 Quick Ask？
 
+- **选区探索。** 在笔记旁的浮窗里解释选中的文字，继续追问，并通过探索树跳转到任意分支。
 - **少一点复制，多一点阅读。** 把选区或文件拖进侧栏，或输入 `[[` 选择文件。由你决定这段对话能访问哪些笔记。
 - **随时接着聊。** 会话保存在本地，原始选区留在对应问题上方，悬浮即可回看全文。
 - **自己的模型，自己的问法。** 保存多组连接，支持 Responses 和 Chat Completions；为新会话选择文献阅读、学习出题或自定义角色。
@@ -52,6 +53,10 @@
 有疑问、缺陷或新想法？欢迎[提交 issue](https://github.com/JM-FRANK/obsidian-quick-ask/issues)。附上版本与复现步骤；布局问题请带上主题和截图，避免包含密钥或私人笔记。
 
 本地构建与贡献方式见[开发说明](docs/user-guide_zh.md#开发)和[维护流程](docs/maintaining.md)。
+
+## 致谢
+
+感谢 MoonL 的浮窗交互设计，为 Quick Ask 的选区探索带来了灵感。[obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver)
 
 ## 许可
 
