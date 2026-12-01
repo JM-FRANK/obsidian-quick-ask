@@ -6,5 +6,9 @@
   "description": "Ask AI about selected Markdown text and files, with local conversation history and explicit context control.",
   "author": "FRANK-SMITH",
   "isDesktopOnly": true,
-  "authorUrl": "https://github.com/JM-FRANK"
+  "authorUrl": "https://github.com/JM-FRANK",
+  "fundingUrl": {
+    "爱发电": "https://ifdian.net/a/jmfrank",
+    "Ko-fi": "https://ko-fi.com/smithfrank"
+  }
 }

@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "24374739785206a7b33f6c1aded519cddb74b950",
+  "upstreamCommit": "766b1f2b2b42bb765df35efc3be78711fefb32de",
   "preview": false,
-  "sourceTreeSha256": "3e56824899af68c7745655c5e6870b36f30f67588c9d31c6086686c90b66960f",
+  "sourceTreeSha256": "f0acd26210b0c2912245635b94a335793b4615f883ff1053129be9df4f5ef558",
   "files": {
     "release/quick-ask/CHANGELOG.md": "dfbc1538ed596b5aa994ec2a3af65f24fce3d5e3ae396d0e532bab5ce492ba9c",
     "release/quick-ask/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
@@ -18,7 +18,7 @@
     "release/quick-ask/docs/user-guide.md": "2cd46937346c7f19bfba7bb43a52be2ad285d6d5f129078eb99ff1a0db0f5862",
     "release/quick-ask/docs/user-guide_zh.md": "f7d8fab95d502d55a5cf4ee9d0ab996e642f306772f28e38a1a39e6714146252",
     "release/quick-ask/main.js": "ade5229abd0092fc1621c5cbe954b43edd90e14a1d6f47841ec6a97aa3df9529",
-    "release/quick-ask/manifest.json": "c7d044f963b23d2ba4a830150034ac142cc9efb514774421ef2935b4b52328da",
+    "release/quick-ask/manifest.json": "b8e9ec9650a067bc887b48b57f75a71ce81a4f8a265dc881d6dc79b4468de4be",
     "release/quick-ask/package-lock.json": "ffb11563d54e2027cd0d6e77364550362201eaebfc4145354165ff0438aa5d3c",
     "release/quick-ask/package.json": "fa10602b04ac88d90a4cd13653965619fb7fc13c320a4bcf48ff1a2bee4c2b74",
     "release/quick-ask/release-notes-ui.js": "f7320b88cad1a1156700ef92317775192f3ef781e10496ce29f3a047ba135d70",
@@ -165,7 +165,7 @@
     "tests/quick-ask-turn-process.cjs": "a1906237e88b351943e8b8ce1bdb2c3a6d578156e85606718fa03d245c8dbb3c",
     "tests/quick-ask-web-search.cjs": "78906d6c48810b9306049bf3696858a14ee332b9ac41a96061ecd3443967b8ce",
     "package-lock.json": "ffb11563d54e2027cd0d6e77364550362201eaebfc4145354165ff0438aa5d3c",
-    "manifest.json": "c7d044f963b23d2ba4a830150034ac142cc9efb514774421ef2935b4b52328da",
+    "manifest.json": "b8e9ec9650a067bc887b48b57f75a71ce81a4f8a265dc881d6dc79b4468de4be",
     "versions.json": "b6b5c2e5aec67596e1cfb5ce84ed8c552bf62370354298a8cf5765dd9ef4aab8",
     "README.md": "f7834a541d96e9afdda2ec21af0cfe2c28ef09df3d801944336ace513c2cc288",
     "README_zh.md": "57537abcb3f69ffb9cd937183921afdded958bcfe25811139b711239def69a2d",
