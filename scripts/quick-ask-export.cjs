@@ -49,16 +49,27 @@ function exportQuickAsk({ source, ref, out, worktree = false }) {
   if (unmarked.length > 0) throw new Error(`Quick Ask suite markers are missing: ${unmarked.join(', ')}`);
   const tests = suites.filter(entry => /^\/\/ quick-ask-suite: portable\s*$/m.test(entry.source)).map(entry => entry.name);
   const testCommand = ['node', '--test', '--test-concurrency=1', ...tests].join(' ');
+  // README images travel by explicit name, never by directory, so a stray file
+  // under assets/ is not published. Each is copied to the downstream root and
+  // kept in the release/quick-ask/ mirror that downstream re-exports read.
+  const readmeAssets = ['assets/video-cover.jpg', 'assets/selection-exploration.gif', 'assets/context-control.gif', 'assets/model-and-role.png', 'assets/rich-answers.png'];
   const managed = new Map();
   for (const name of [...available].sort()) {
     if (name.startsWith('src/quick-ask/') && /\.(js|css)$/.test(name) ||
-        name.startsWith('release/quick-ask/') && (/\.(js|cjs|json|md|yml|png)$/.test(name) || ['release/quick-ask/LICENSE', 'release/quick-ask/NOTICE'].includes(name))) managed.set(name, read(name));
+        name.startsWith('release/quick-ask/') && (/\.(js|cjs|json|md|yml|png)$/.test(name) || ['release/quick-ask/LICENSE', 'release/quick-ask/NOTICE'].includes(name) ||
+          readmeAssets.some(asset => name === `release/quick-ask/${asset}`))) managed.set(name, read(name));
   }
   for (const name of ['scripts/quick-ask-runtime.cjs', 'scripts/quick-ask-export.cjs', 'scripts/quick-ask-release.cjs', 'src/window-events.js', ...tests]) {
     managed.set(name, read(name));
   }
   for (const name of ['package-lock.json', 'manifest.json', 'versions.json', 'README.md', 'README_zh.md', 'ui-showcase.png', 'CHANGELOG.md']) {
     managed.set(name, read(`release/quick-ask/${name}`));
+  }
+  // An older ref may predate an image; only an image its README shows is required.
+  const readmes = `${read('release/quick-ask/README.md')}\n${read('release/quick-ask/README_zh.md')}`;
+  for (const name of readmeAssets) {
+    if (available.has(`release/quick-ask/${name}`)) managed.set(name, read(`release/quick-ask/${name}`));
+    else if (readmes.includes(name)) throw new Error(`Quick Ask README image is missing: release/quick-ask/${name}`);
   }
   // The standalone test script is generated from the same markers the repository
   // resolves, so the two can never disagree.

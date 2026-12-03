@@ -4,25 +4,69 @@
 
 ### Ask about the passage, right where you read it.
 
-A focused AI sidebar for your Obsidian notes, papers and images. Explain a term, compare notes, or turn a section into review questions — drag in your material and ask.
+A focused AI companion for Obsidian. Select a sentence and get an explanation beside your note, or drag papers, notes and images into the sidebar. You decide exactly what the model sees.
 
-[Get started](#get-started) · [User guide](docs/user-guide.md) · [Releases](https://github.com/JM-FRANK/obsidian-quick-ask/releases) · [Help & feedback](https://github.com/JM-FRANK/obsidian-quick-ask/issues)
+[▶ Watch the video](https://youtu.be/TnbsEHwKNUg) · [Get started](#get-started) · [User guide](docs/user-guide.md) · [Releases](https://github.com/JM-FRANK/obsidian-quick-ask/releases) · [Help & feedback](https://github.com/JM-FRANK/obsidian-quick-ask/issues)
 
 <p align="center">
-  <a href="ui-showcase.png"><img src="ui-showcase.png" width="560" alt="Quick Ask explains a selected term in context, with the original quote above the question." /></a>
+  <a href="https://youtu.be/TnbsEHwKNUg"><img src="assets/video-cover.jpg" width="720" alt="Watch the Quick Ask 1.1 introduction on YouTube" /></a>
+  <br />
+  <sub>▶ Watch the 80-second tour on YouTube</sub>
 </p>
+
+> **New in 1.1:** explore a selection in a popup and branch your follow-ups, withdraw a turn with `/undo`, and switch the role or model within a conversation. [See the changelog →](CHANGELOG.md)
 
 ## Why Quick Ask?
 
-- **Explore a selection in place.** Explain selected text in a popup beside your note. Ask follow-up questions and jump between branches in the exploration tree.
-- **Less copying, more reading.** Drag a passage or file into the sidebar, or type `[[` to choose a file. Decide exactly which notes the conversation can access.
-- **Pick up where you left off.** Conversations stay local. Original selections remain above their questions, with the full quote available on hover.
-- **Your models, your way of asking.** Save multiple connections, use Responses or Chat Completions, and switch between Literature Reading, Study Quiz and your own roles for new conversations.
-- **Bring more than text.** Drop in an image or paste a screenshot. Enable web search when you need online information.
-- **Keep the conversation going.** Added files are tracked for changes; long conversations can compact model context while keeping the full local history.
-- **At home in Obsidian.** Theme-aware bubbles, readable reasoning, adjustable text and a resizable input area.
+### Explore a selection in place
 
-**Lightweight:** about 1.3 MiB installed (≈306 KiB gzipped). No telemetry or developer-operated backend.
+Select a passage and choose **Quick Ask: Explain selection** from the right-click menu. The answer opens in a popup beside your note, with the whole note as context, so you keep reading where you are. Highlight a phrase in the answer to dig deeper, try a suggested follow-up, and use the exploration tree to jump back to any branch. [How selection exploration works →](docs/user-guide.md#explore-a-selection)
+
+<p align="center">
+  <img src="assets/selection-exploration.gif" width="720" alt="Selecting a sentence in a paper, opening an explanation popup, then following up on a phrase from the answer and viewing the exploration tree." />
+</p>
+
+### You decide the context
+
+Drag a passage or a file into the sidebar, or type `[[` to pick a note. The sidebar sends only what you add; Quick Ask never indexes your whole Vault. Added files are tracked, so later questions see your latest edits.
+
+<p align="center">
+  <img src="assets/context-control.gif" width="720" alt="Dragging a paragraph and a note into the sidebar, then asking a question about both." />
+</p>
+
+### Every answer keeps its quote
+
+Conversations are saved locally. The passage you asked about stays above your question, with the full quote on hover, so returning to a conversation days later still makes sense.
+
+<p align="center">
+  <a href="ui-showcase.png"><img src="ui-showcase.png" width="480" alt="Quick Ask explains a selected term in context, with the original quote above the question." /></a>
+</p>
+
+### Your models, your way of asking
+
+Save several connections, using either the Responses or Chat Completions protocol. Pick a role, such as **Literature Reading**, **Study Quiz** or your own prompt. You can then switch role, model and reasoning effort from the conversation header.
+
+<p align="center">
+  <img src="assets/model-and-role.png" width="720" alt="The conversation header menus for choosing a saved role, a model and a reasoning effort." />
+</p>
+
+### Change your mind, not your notes
+
+Send `/undo` to withdraw the last turn. Your original question, selections and images come back to the input, ready to edit and resend.
+
+### More than plain text
+
+- **Images:** drop in a figure or paste a screenshot.
+- **Web search:** turn it on when you need online sources.
+- **Formulas, Mermaid and tables:** answers render them with Obsidian's own renderer and include copy buttons.
+- **Long sessions:** compaction shrinks the model context and keeps your full local history.
+- **At home in Obsidian:** theme-aware bubbles, readable reasoning and adjustable text size.
+
+<p align="center">
+  <img src="assets/rich-answers.png" width="720" alt="An answer with a rendered formula and a Mermaid diagram, next to a question that includes an image." />
+</p>
+
+**Lightweight and private:** under 500 KiB gzipped. No telemetry and no developer-operated backend. Your questions go only to the services you configure.
 
 ## Get started
 
@@ -30,15 +74,15 @@ Requires **Obsidian 1.13.7+ on desktop**.
 
 1. In **Settings → Community plugins → Browse**, search for **Quick Ask**, install and enable it.
 2. Open **Quick Ask → Model connections**. Add your Base URL and named API secret, then choose a model and its protocol.
-3. Open the sidebar, drag in a passage or add a file with `[[`, and send your question.
+3. Select some text and choose **Quick Ask: Explain selection**, or open the sidebar and drag in a passage.
 
-Connection/model and role changes apply to **new conversations**. Use your own provider API access; model/search fees are separate from the free plugin. Mobile and PDF input are not supported.
+Bring your own provider API access. Model and search fees are separate from this free plugin. Mobile and PDF input are not supported.
 
 [Manual installation and full setup →](docs/user-guide.md#installation)
 
-## Explore
+## Learn more
 
-- [User guide](docs/user-guide.md) — model connections, roles, reasoning, images, search, compaction and backups.
+- [User guide](docs/user-guide.md) — selection exploration, model connections, roles, reasoning, images, search, compaction and backups.
 - [Provider search setup](docs/native-search.md) — supported endpoints and credentials.
 - [Changelog](CHANGELOG.md) — changes included in each version.
 
@@ -53,6 +97,8 @@ Read the [network, costs and privacy details](docs/user-guide.md#accounts-costs-
 Questions, bugs or ideas? [Open an issue](https://github.com/JM-FRANK/obsidian-quick-ask/issues). Include versions and reproduction steps; for layout issues, add your theme and a screenshot. Keep API keys and private notes out of reports.
 
 For local builds and contributions, see the [development guide](docs/user-guide.md#development) and [maintainer workflow](docs/maintaining.md).
+
+If Quick Ask helps your reading, you can support its development on [Ko-fi](https://ko-fi.com/smithfrank) or [爱发电](https://ifdian.net/a/jmfrank).
 
 ## Acknowledgments
 

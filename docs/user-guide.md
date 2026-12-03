@@ -34,6 +34,38 @@ Settings are organized into **General**, **Model connections**, **System roles**
 
 Local file, image and web-search tools share a concurrency setting across all sessions (default 3, range 1–10). Same-batch calls can execute in parallel; results return in the model’s original order. There is no per-question total-call limit. Image tool details show the complete Vault-relative image path.
 
+## Explore a selection
+
+Selection exploration explains a passage in a popup beside your note. You keep your place in the note, and the exploration does not create a sidebar conversation.
+
+1. Select text in Reading view or Live Preview, right-click and choose **Quick Ask: Explain selection**. To show a button next to selections as well, turn on **Show Quick Ask button next to note selections** in **Settings → Quick Ask → General**.
+2. The answer appears in a popup beside the selection and ends with suggested follow-up questions.
+3. To go deeper, select a phrase in the answer and choose **Explain this passage**. You can also choose **Quote in follow-up** and type your own question about that phrase, or ask about the whole answer in the follow-up box. Press Enter to send and Shift+Enter for a new line.
+
+Each request sends the selected text and the full note to your **default model connection**. A follow-up also includes the question and answer it starts from. Quick Ask reads the note once, when the exploration starts; later edits to the note do not reach that exploration. When the provider returns reasoning, it appears in the same process list as in the sidebar. You can't select reasoning text, and it is never sent with follow-ups.
+
+### Follow the branches
+
+- The popup shows one answer at a time. Use the path at the top to return to any earlier answer. The source bar above a follow-up jumps to the quoted sentence in its parent answer.
+- Under each answer, the **Follow-ups** list groups the questions started there by the sentence they quote. Questions about the whole answer form their own group. Sentences that already have follow-ups are marked in the answer.
+- When one sentence has several follow-ups, a **‹ 1 / 3 ›** switcher next to the title moves between them.
+- Click the tree icon at the left of the path to see the whole exploration as a tree. Drag empty space to pan, or click a node to open its answer. Press Esc or click the icon again to return.
+- A suggested question you have already asked shows a check mark. Clicking it opens the existing answer instead of asking again.
+
+### Minimize, stop and close
+
+- **Copy answer** copies an answer so you can paste it into your notes.
+- **Stop** in the title bar stops the answer you are viewing. The text received so far stays, and you can retry.
+- **−** minimizes the popup to a tray in the note's lower-right corner, and answers keep generating. Esc does the same when focus is in the popup or outside an editor, so editor shortcuts such as Vim keys still work. A tray card shows a spinner while an answer is generating and a marker when one finished while hidden. Click the card to restore the popup.
+- **×** closes the exploration and clears it immediately, without confirmation. Turn on **Return to the original passage when closing an exploration** in **General** to scroll the note back to where the exploration started. Minimizing never moves the note.
+- You can keep several explorations open, including more than one per note. Switching to another note hides that note's popups while their answers continue; they reappear when you return.
+
+### Memory only
+
+Explorations are kept in memory. They are not written to conversation history or to disk, and they are cleared when you quit Obsidian or disable Quick Ask. Closing a secondary Obsidian window moves its explorations to the tray, where you can restore them in another window. To keep an answer, copy it into a note.
+
+Each exploration can hold up to **8 MiB** of text, and all explorations together up to **32 MiB**. At either limit, new questions are refused with a message until you close an exploration. A draft you were typing is kept.
+
 ## Ask about your notes
 
 1. Open Quick Ask from its ribbon icon or the **Quick Ask: Open sidebar** command.
@@ -98,7 +130,7 @@ Opening release notes fetches the installed tag’s public GitHub Release descri
 
 Quick Ask is free and requires no Quick Ask account. Your AI/search provider may require an account, API key or paid credits. Its fees apply separately; an AI chat subscription does not necessarily include API access.
 
-Submitting a question sends prompts, selected passages, referenced file content and effective conversation context to your configured service. Follow-up model/tool calls may send updated or complete contents of previously included files. Counting or compacting model context may also contact that service. When search is enabled, requests can also reach the selected search service. Model discovery sends an authenticated model-list request without note content. Recovery/deletion of older provider-stored responses may contact their configured endpoint.
+Submitting a question sends prompts, selected passages, referenced file content and effective conversation context to your configured service. Follow-up model/tool calls may send updated or complete contents of previously included files. Counting or compacting model context may also contact that service. When search is enabled, requests can also reach the selected search service. Each selection-exploration request sends the selected text and the full note it came from. Model discovery sends an authenticated model-list request without note content. Recovery/deletion of older provider-stored responses may contact their configured endpoint.
 
 Opening or enabling the sidebar alone does not submit note content. The plugin has no telemetry, analytics, ads or developer-operated backend, and does not install updates or executable dependencies at runtime. Provider retention and privacy policies apply to data you send.
 
@@ -106,6 +138,7 @@ Opening or enabling the sidebar alone does not submit note content. The plugin h
 
 - Settings store **references to named secrets**, not API key values, in `data.json`. Key values come from Obsidian's secret storage.
 - Conversations and included text context are readable, append-only JSONL files under the plugin directory's `quick-ask/` subdirectory. This plugin does not encrypt local history.
+- Selection explorations stay in memory and are never written to disk; quitting Obsidian or disabling Quick Ask clears them.
 - **Data and backups** provides conversation export/import, data removal and optional plaintext preserved copies in a Vault folder you choose. Conversation exports exclude secret values and retain image paths rather than image bytes.
 - The file picker enumerates Vault paths, excluding the configuration directory. This does not read or send every file's contents; file contents are read for explicitly added context and files already tracked by the conversation.
 - Clipboard access is user-initiated: pasting images reads the paste event, importing reads clipboard text, and copy/export actions write the chosen output. The plugin does not poll or monitor the clipboard. Imported conversations are not submitted to a provider until you send a question.
