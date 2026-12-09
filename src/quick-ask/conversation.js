@@ -1,18 +1,19 @@
-const { effectiveRecords, latestTurn, recoverableDraft, changedConnection, portableItems, compactionUsage } = require("./session-editing");
-const { providerForConnection, providerSearchMode } = require("./provider-profiles");
+const { effectiveRecords, latestTurn, recoverableDraft, changedConnection, connectionKey, portableItems, compactionUsage } = require("./session-editing");
+const { providerSearchMode } = require("./provider-profiles");
+const { providerReasoningEfforts, supportsEffortUpdates, usesOfficialCompaction } = require("./provider-adapter");
 const { runProviderSearch, mixedSearchErrorHint } = require("./provider-search");
 const { PROCESS_VERSION, createTurnProcess } = require("./turn-process");
 const { geminiSearchWire, buildGeminiSearchBody } = require("./gemini-search");
 const { imagePaths: normalizeImagePaths } = require("./images");
-const { normalizeReasoningEffort, visibleReasoningEfforts } = require("./reasoning");
-const { protocolFor, messageText, isToolOutput, toolOutputId, truncateOutput, callsFromItem } = require("./protocol");
+const { normalizeReasoningEffort } = require("./reasoning");
+const { protocolFor, messageText, isToolOutput, toolOutputId, callsFromItem } = require("./protocol");
 const { createImageToolResults } = require('./image-tool-results');
 const { calibratedOccupancy } = require('./occupancy');
 const { toolSummary, parameters: toolParameters, updateToolGroups, sourceSummary } = require('./tool-history');
 const { WEB_SEARCH_TOOL, normalizeSearchSettings, searchRoute, responseSources, responseSuggestions, normalizeSources, citedAnswer } = require("./web-search");
 const { createSearchClient } = require("./search-client");
 const { createStore } = require("zustand/vanilla");
-const { replayHistory, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage } = require("./history-replay");
+const { replayHistory, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor } = require("./history-replay");
 const { createProjectionPublisher } = require("./stream-presentation");
 const { deriveTitle, isSupportedSession } = require("./sessions");
 const {
@@ -21,7 +22,7 @@ const {
   isResponsesWebSearchCall,
   parseToolArguments, isResponsesStateUnsupported,
 } = require("./transport");
-const { renderTurn, renderContextEnvelope, RENDERER_VERSION, buildInstructions, getFullFileTool } = require("./prompt-renderer");
+const { renderTurn, renderContextEnvelope, renderSearchState, RENDERER_VERSION, buildInstructions, getFullFileTool } = require("./prompt-renderer");
 const { createContextProjection } = require('./context-projection');
 const { withSelectionUnits } = require('./selection-position');
 const { validateQuickAskSettings, normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS } = require("./settings");
@@ -34,7 +35,7 @@ const {
 } = require("./tokens");
 const {
   CompactionTransaction, chooseRetainedTail, selectCompactionRange,
-  buildSummaryInstruction, frameSummary, truncateToolResult, requestOfficialCompaction,
+  buildSummaryInstruction, frameSummary, requestOfficialCompaction,
   requestInputTokens, measureItems, measureText, replayCompactionSurface,
 } = require("./compaction");
 const { ANSWER_RESERVE_TOKENS: RESERVE } = require("./settings");
@@ -69,19 +70,66 @@ function createConversation(options) {
   } = options;
 
   const searchClient = createSearchClient(environment);
-  function toolsFor(state, rendererVersion = RENDERER_VERSION) {
-    const route = state.requestSearch;
+  // Plugin-executed search keeps one fixed declaration whether search is on or
+  // off, so the switch never changes the tool prefix; <web_search enabled>
+  // messages carry the state. Provider-executed search can only be withheld.
+  function toolsFor(state, rendererVersion = RENDERER_VERSION, searchRoute = state.requestSearch) {
+    const route = searchRoute?.kind && searchRoute.kind !== "off" ? searchRoute : null;
     const protocol = protocolFor(state.config);
     const tools = [protocol.functionTool(getFullFileTool(rendererVersion)), protocol.functionTool(GET_IMAGE_TOOL)];
     if (route?.kind === "server") {
       if (route.tool) tools.push(route.tool);
-    } else if (route && route.kind !== "off") {
-      const searchTool = route.queryLimit ? { ...WEB_SEARCH_TOOL,
-        description: WEB_SEARCH_TOOL.description.replace('500', String(route.queryLimit)),
-        parameters: { ...WEB_SEARCH_TOOL.parameters, properties: { query: { ...WEB_SEARCH_TOOL.parameters.properties.query, maxLength: route.queryLimit } } } } : WEB_SEARCH_TOOL;
-      tools.push(protocol.functionTool(searchTool));
+    } else if (route || configuredSearchRoute(state).kind !== "server") {
+      tools.push(protocol.functionTool(WEB_SEARCH_TOOL));
     }
     return tools;
+  }
+
+  function searchConfig(state) {
+    return { ...state.config, providerSearchMode: (state.config?.configurationVersion ? state.config.providerSearchMode : providerSearchMode(state.config, getSettings()?.quickAsk)) };
+  }
+  // The route search would take if enabled, which decides the tool surface.
+  function configuredSearchRoute(state) {
+    return searchRoute(true, normalizeSearchSettings(getSettings()?.quickAsk?.webSearch), searchConfig(state));
+  }
+
+  // A state message is added only when the latest one in the history about to
+  // be sent differs, or there is none (a new session or after compaction).
+  // State messages are recognized by the mark the plugin gave them, never by
+  // text, so a question with the same text is still a question.
+  function searchStateItems(state, staged) {
+    const enabled = typeof staged.searchEnabled === "boolean" ? staged.searchEnabled : searchEnabled(state.sessionId);
+    const previous = currentSurface(state).findLast(item => state.searchStates.has(item));
+    if (previous && state.searchStates.get(previous) === enabled) return [];
+    const message = protocolFor(state.config).userMessage(renderSearchState(enabled));
+    state.searchStates.set(message, enabled);
+    return [message];
+  }
+
+  // Where the endpoint supports it, an effort change is appended as a
+  // configuration_update before the next user message while the request-level
+  // effort stays at the anchor sent when the current prefix began.
+  function effortPlan(state, desired) {
+    if (!supportsEffortUpdates(state.config)) return { topLevel: desired, update: null };
+    const topLevel = anchoredEffort(state) ?? desired;
+    // Updates from another connection are dropped when sent, so only this
+    // connection's own updates decide the effort it will apply.
+    const latest = currentSurface(state).findLast(item => item?.type === "configuration_update" && item.reasoning?.effort && ownItem(state, item));
+    const effective = latest?.reasoning.effort ?? topLevel;
+    return { topLevel, update: effective === desired ? null : { type: "configuration_update", reasoning: { effort: desired } } };
+  }
+
+  // The request-level effort this connection last sent, if still available.
+  function anchoredEffort(state) {
+    const anchor = state.effortAnchor;
+    return anchor && anchor.model === (state.config?.model ?? null) && anchor.baseUrl === (state.config?.baseUrl ?? null)
+      && availableReasoningEfforts(state.sessionId).includes(anchor.effort) ? anchor.effort : null;
+  }
+
+  // Items that precede the turn's Context and question.
+  function turnLeadItems(state, staged) {
+    const { update } = effortPlan(state, staged.reasoningEffort ?? state.requestEffort ?? reasoningEffort(state.sessionId));
+    return [...(update ? [update] : []), ...searchStateItems(state, staged)];
   }
 
   function searchEnabled(sessionId) {
@@ -99,8 +147,7 @@ function createConversation(options) {
     return state.searchEnabled;
   }
   function availableReasoningEfforts(sessionId) {
-    const profile = providerForConnection(stateFor(sessionId).config, getSettings()?.quickAsk);
-    return visibleReasoningEfforts(profile?.hiddenReasoningEfforts);
+    return providerReasoningEfforts(stateFor(sessionId).config, getSettings()?.quickAsk);
   }
   function reasoningEffort(sessionId) {
     const state = stateFor(sessionId);
@@ -115,12 +162,12 @@ function createConversation(options) {
   }
   function nextSearchRoute(sessionId) {
     const state = stateFor(sessionId);
-    return searchRoute(searchEnabled(sessionId), normalizeSearchSettings(getSettings()?.quickAsk?.webSearch), { ...state.config, providerSearchMode: (state.config?.configurationVersion ? state.config.providerSearchMode : providerSearchMode(state.config, getSettings()?.quickAsk)) });
+    return searchRoute(searchEnabled(sessionId), normalizeSearchSettings(getSettings()?.quickAsk?.webSearch), searchConfig(state));
   }
   function validateSearchForSend(sessionId, enabled = searchEnabled(sessionId)) {
     const state = stateFor(sessionId);
     const settings = normalizeSearchSettings(getSettings()?.quickAsk?.webSearch);
-    const route = searchRoute(enabled, settings, { ...state.config, providerSearchMode: (state.config?.configurationVersion ? state.config.providerSearchMode : providerSearchMode(state.config, getSettings()?.quickAsk)) });
+    const route = searchRoute(enabled, settings, searchConfig(state));
     const errors = {};
     if (route.kind === "invalid") errors[route.error] = true;
     if (["independent", "provider-api"].includes(route.kind) && !environment.secrets.resolve(route.secretId)?.trim()) errors.searchSecret = true;
@@ -142,6 +189,8 @@ function createConversation(options) {
         config: null,
         contextProjection: createContextProjection(),
         items: [],
+        itemOrigins: new WeakMap(),
+        searchStates: new WeakMap(),
         authorizedImagePaths: new Set(),
         imageToolResults: createImageToolResults(),
         toolGroups: [],
@@ -201,7 +250,7 @@ function createConversation(options) {
   function requestInput(state, staged) {
     let turn = staged.continuation
       ? staged.continuation
-      : (staged.question || staged.imagePaths?.length || staged.images?.length ? renderTurn({ mutations: staged.additions, question: staged.question, userMessage: protocolFor(state.config).userMessage, rendererVersion: staged.rendererVersion ?? RENDERER_VERSION }) : []);
+      : (staged.question || staged.imagePaths?.length || staged.images?.length ? [...turnLeadItems(state, staged), ...renderTurn({ mutations: staged.additions, question: staged.question, userMessage: protocolFor(state.config).userMessage, rendererVersion: staged.rendererVersion ?? RENDERER_VERSION })] : []);
     if (!staged.continuation && !staged.accepted && staged.images?.length) {
       turn[turn.length - 1] = protocolFor(state.config).imageMessage(staged.question, staged.images);
     }
@@ -213,10 +262,32 @@ function createConversation(options) {
     // compaction is an explicit prefix discontinuity: the compacted surface
     // replaces the shadowed items, and every still-tracked Context File is
     // reintroduced as a path reference.
-    const surface = state.compactedSurface ? activeSurface(state) : state.items;
+    const surface = currentSurface(state);
     // Tool continuation items have already been appended to the canonical
     // surface by runToolContinuation. Replaying them again duplicates calls.
-    return { input: state.contextProjection.items(staged.continuation ? [...surface] : [...surface, ...turn]), previousResponseId: null };
+    return { input: modelItems(state, staged.continuation ? [...surface] : [...surface, ...turn]), previousResponseId: null };
+  }
+
+  function ownItem(state, item) {
+    const origin = state.itemOrigins.get(item);
+    return origin === undefined || origin === connectionKey(state.config);
+  }
+  // Items from another connection lose their provider-specific parts; items
+  // this connection produced are sent exactly as recorded.
+  function modelItems(state, items) {
+    const projected = state.contextProjection.items(items);
+    const own = index => ownItem(state, items[index]);
+    if (items.every((_item, index) => own(index))) return projected;
+    return portableItems(projected, state.config.protocol, (_from, to, index) => state.imageToolResults.copy(items[index], to), (_item, index) => own(index));
+  }
+
+  function usableCompaction(state) {
+    const checkpoint = state.compactedSurface;
+    if (!checkpoint) return false;
+    return !checkpoint.providerOutput?.length || state.compactedConnection === connectionKey(state.config);
+  }
+  function currentSurface(state) {
+    return usableCompaction(state) ? activeSurface(state) : state.items;
   }
 
   // The compacted surface, in the confirmed order: references to still-tracked
@@ -230,7 +301,7 @@ function createConversation(options) {
   // Active checkpoint and recent items only. Tracked file references are inserted
   // separately and shadowed raw history must not return on a second compaction.
   function compactionHistory(state) {
-    if (!state.compactedSurface) return state.items;
+    if (!usableCompaction(state)) return state.items;
     const checkpoint = state.compactedSurface;
     const framed = checkpoint.checkpoint?.framed ?? checkpoint.framed;
     return [
@@ -240,36 +311,42 @@ function createConversation(options) {
     ];
   }
 
-  // Compaction preserves tracked paths without injecting their bodies again.
-  // The retained tail stays verbatim; get-full-file can retrieve current text.
-  function trackedFileReferences(state) {
+  function trackedPaths(state) {
     const tracked = typeof trackerFor(state.sessionId).trackedFiles === "function" ? trackerFor(state.sessionId).trackedFiles() : [];
-    return tracked
-      .filter((file) => typeof file.observedRawText === "string" && file.status !== "staged")
-      .map(file => protocolFor(state.config).userMessage(renderContextEnvelope([
-        { kind: "reference", path: file.path },
-      ], { rendererVersion: RENDERER_VERSION })));
-
+    return tracked.filter((file) => typeof file.observedRawText === "string" && file.status !== "staged").map(file => file.path);
   }
 
-  function buildBody(state, staged, projectedRequest = null) {
+  // Compaction preserves tracked paths without injecting their bodies again.
+  // The retained tail stays verbatim; get-full-file can retrieve current text.
+  // The list is fixed when the checkpoint is made, so files added later stay
+  // in their own turns instead of moving in front of the checkpoint. Older
+  // checkpoints without a list follow the live tracker.
+  function trackedFileReferences(state) {
+    const paths = Array.isArray(state.compactedSurface?.references) ? state.compactedSurface.references : trackedPaths(state);
+    return paths.map(path => protocolFor(state.config).userMessage(renderContextEnvelope([
+      { kind: "reference", path },
+    ], { rendererVersion: RENDERER_VERSION })));
+  }
+
+  function buildBody(state, staged, projectedRequest = null, { maxOutputTokens, searchRoute = state.requestSearch, effort = null } = {}) {
     staged = { ...staged, rendererVersion: RENDERER_VERSION };
     const config = state.config ?? {};
     const settings = normalizeQuickAskSettings(getSettings()?.quickAsk ?? config);
     const { input, previousResponseId } = projectedRequest ?? requestInput(state, staged);
     const body = protocolFor(state.config).buildRequestBody({
-      reasoningEffort: state.requestEffort ?? reasoningEffort(state.sessionId),
+      reasoningEffort: effort ?? effortPlan(state, state.requestEffort ?? reasoningEffort(state.sessionId)).topLevel,
       instructions: buildInstructions({ rendererVersion: staged.rendererVersion ?? RENDERER_VERSION, customSystemPrompt: config.systemPrompt ?? settings.systemPrompt }),
       input,
-      tools: toolsFor(state, staged.rendererVersion ?? RENDERER_VERSION),
-      toolChoice: state.requestSearch?.kind === "server" ? (state.requestSearch.toolChoice ?? "auto") : "auto",
+      tools: toolsFor(state, staged.rendererVersion ?? RENDERER_VERSION, searchRoute),
+      toolChoice: searchRoute?.kind === "server" ? (searchRoute.toolChoice ?? "auto") : "auto",
       parallelToolCalls: true,
-      serverSearch: state.requestSearch?.kind === "server" ? state.requestSearch : undefined,
+      serverSearch: searchRoute?.kind === "server" ? searchRoute : undefined,
       previousResponseId,
       store: state.storedState,
       model: config.model ?? settings.model,
+      maxOutputTokens,
     });
-    return state.requestSearch?.native ? buildGeminiSearchBody(body) : body;
+    return searchRoute?.native ? buildGeminiSearchBody(body) : body;
   }
 
   function materializeToolImages(state, items, { pendingImages = [], signal = null } = {}) {
@@ -432,7 +509,7 @@ function createConversation(options) {
     }
   }
 
-  async function compactSession(state, { reason = "pressure" } = {}) {
+  async function compactSession(state, { reason = "pressure", fallbackOnly = false } = {}) {
     if (!isEnabled() || state.activeController?.signal.aborted) return { status: "aborted" };
     const budget = capacityBudget(state.config?.contextWindowTokens, { reserveTokens: RESERVE });
     const capacity = budget.configured ? budget.capacity : 0;
@@ -445,16 +522,17 @@ function createConversation(options) {
     // its resulting suffix; the initial budget candidate may include the prefix.
     retained.items = history.slice(range.retainedFrom);
     // Durable ranges address the append-only canonical log across generations.
-    // The checkpoint stands for its previously shadowed range; newer tail items
-    // retain their canonical identities.
-    range.to = Math.max(state.compactedSurface?.range?.to ?? -1,
+    // A usable checkpoint stands for its previously shadowed range; newer tail
+    // items retain their canonical identities. An unusable one is not in the
+    // history, so the range starts over from the canonical items.
+    range.to = Math.max(usableCompaction(state) ? state.compactedSurface.range?.to ?? -1 : -1,
       ...range.items.map(item => state.items.indexOf(item)));
     if (!range.balanced || range.items.length === 0) {
       return { status: "skipped", reason: "range" };
     }
     const transaction = new CompactionTransaction({ sessionStore, sessionId: state.sessionId });
-    const estimatedBefore = measureItems(state.contextProjection.items(range.items));
-    const mode = officialSupported(state) ? "official" : "fallback";
+    const estimatedBefore = measureItems(modelItems(state, range.items));
+    const mode = !fallbackOnly && officialSupported(state) ? "official" : "fallback";
     await transaction.start({
       range,
       mode,
@@ -471,8 +549,10 @@ function createConversation(options) {
         network: environment.network,
         baseUrl: state.config?.baseUrl,
         apiKey: resolveApiKey(state),
+        // The standalone endpoint rejects configuration updates. The next
+        // request appends the latest effort again when it differs.
         body: { model: state.config?.model, input: (await materializeToolImages(state,
-          state.contextProjection.items(range.items), { signal: state.activeController?.signal ?? state.turn?.controller?.signal })).items },
+          modelItems(state, range.items).filter(item => item?.type !== "configuration_update"), { signal: state.activeController?.signal ?? state.turn?.controller?.signal })).items },
         signal: state.activeController?.signal ?? state.turn?.controller?.signal,
       });
       if (result.supported === false) {
@@ -488,12 +568,11 @@ function createConversation(options) {
       // Opaque output items are preserved exactly as transport state.
       const checkpoint = { providerOutput: result.output };
       const estimatedAfter = measureItems(result.output ?? []);
-      const committed = await transaction.commit({ checkpoint, estimatedAfter, usage: result.usage, providerOutput: result.output });
-      if (committed.status !== "committed") {
-        pushProjection(state, { kind: "compaction", status: "failed", reason: "no-shrink" });
-        return committed;
-      }
+      const committed = await transaction.commit({ checkpoint, estimatedAfter, usage: result.usage, providerOutput: result.output, references: trackedPaths(state) });
+      // A checkpoint that does not shrink the history is replaced by a summary
+      // for this compaction; the endpoint stays eligible for later ones.
       if (result.usage) state.sessionUsage.addTurn(compactionUsage(result.usage));
+      if (committed.status !== "committed") return await compactSession(state, { reason, fallbackOnly: true });
       applyCompactedSurface(state, committed.checkpoint, retained);
       pushProjection(state, {
         kind: "compaction", status: "committed", reason, usage: result.usage,
@@ -503,8 +582,10 @@ function createConversation(options) {
     }
 
     const summary = await requestFallbackSummary(state, range);
+    // A completed summary request is billed whether or not it is used.
+    if (summary.usage) state.sessionUsage.addTurn(compactionUsage(summary.usage));
     if (!summary.ok) {
-      await transaction.fail(summary.error ?? { code: "SERVER", message: "summarization failed" });
+      await transaction.fail(summary.error ?? { code: "SERVER", message: "summarization failed" }, { usage: summary.usage ?? null });
       pushProjection(state, { kind: "compaction", status: "failed", reason });
       return { status: "failed", reason: "summary" };
     }
@@ -514,12 +595,12 @@ function createConversation(options) {
       // older prefix on one side, the framed checkpoint on the other.
       estimatedAfter: measureText(summary.framed),
       usage: summary.usage ?? null,
+      references: trackedPaths(state),
     });
     if (committed.status !== "committed") {
       pushProjection(state, { kind: "compaction", status: "failed", reason: "no-shrink" });
       return committed;
     }
-    if (summary.usage) state.sessionUsage.addTurn(compactionUsage(summary.usage));
     applyCompactedSurface(state, committed.checkpoint, retained);
     pushProjection(state, {
       kind: "compaction", status: "committed", reason,
@@ -529,7 +610,7 @@ function createConversation(options) {
   }
 
   function officialSupported(state) {
-    if (!protocolFor(state.config).remoteCompaction || state.officialUnsupported) return false;
+    if (!protocolFor(state.config).remoteCompaction || state.officialUnsupported || !usesOfficialCompaction(state.config)) return false;
     const cached = state.officialCapability;
     const key = `${state.config?.baseUrl ?? ""}|${state.config?.model ?? ""}`;
     if (cached && cached.key === key) return cached.supported;
@@ -544,13 +625,10 @@ function createConversation(options) {
     // An earlier fallback checkpoint in the selected range is consolidated.
     const hasEarlierCheckpoint = range.items.some((item) => messageText(item).includes("<compacted-summary>"));
     const instruction = buildSummaryInstruction({ hasEarlierCheckpoint });
+    // The summary request repeats the main request's instructions, tools,
+    // settings and leading items unchanged, so it reads the cached prefix.
     const summaryItems = [
-      ...state.contextProjection.items(range.items).map(item => {
-        if (!isToolOutput(item)) return item;
-        const truncated = truncateOutput(item, truncateToolResult);
-        state.imageToolResults.copy(item, truncated);
-        return truncated;
-      }),
+      ...modelItems(state, [...(usableCompaction(state) ? trackedFileReferences(state) : []), ...range.items]),
       protocolFor(state.config).userMessage(instruction),
     ];
     const { items: input } = await materializeToolImages(state, summaryItems,
@@ -560,19 +638,12 @@ function createConversation(options) {
       network: environment.network,
       scheduler: environment.scheduler,
       baseUrl: state.config?.baseUrl ?? normalizeQuickAskSettings(getSettings()?.quickAsk).baseUrl,
-      body: protocolFor(state.config).buildRequestBody({
-        reasoningEffort: state.requestEffort ?? reasoningEffort(state.sessionId),
-        instructions: buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: state.config?.systemPrompt ?? "" }),
-        input,
-        tools: [protocolFor(state.config).functionTool(getFullFileTool())],
-        toolChoice: "none",
-        parallelToolCalls: false,
-        previousResponseId: null,
-        store: state.storedState,
-        model: state.config?.model ?? normalizeQuickAskSettings(getSettings()?.quickAsk).model,
-        // The fallback summary output cap is fixed and never a setting.
-        maxOutputTokens: 8192,
-      }),
+      // The fallback summary output cap is fixed and never a setting. Search
+      // permission never carries into a summary: provider-executed search is
+      // withheld, and the plugin executes no tool call here.
+      // The summary keeps the effort this connection last sent, so a newly
+      // selected effort does not cost the cached prefix before the next turn.
+      body: buildBody(state, {}, { input, previousResponseId: null }, { maxOutputTokens: 8192, searchRoute: { kind: "off", provider: "off" }, effort: anchoredEffort(state) }),
       apiKey: resolveApiKey(state),
       signal: state.activeController?.signal ?? state.turn?.controller?.signal,
       policy,
@@ -581,11 +652,12 @@ function createConversation(options) {
     });
     if (result.status !== "completed") return { ok: false, error: result.error };
     const text = (result.text ?? "").trim();
-    if (text.length === 0) return { ok: false, error: { code: "EMPTY_RESPONSE", message: "the summarizer returned no text" } };
+    const usage = result.usage ?? null;
+    if (text.length === 0) return { ok: false, usage, error: { code: "EMPTY_RESPONSE", message: "the summarizer returned no text" } };
     // The summary output cap is fixed and never exposed as a setting.
     const framed = frameSummary(text, { allowlist });
-    if (measureText(framed) > 8192) return { ok: false, error: { code: "PROTOCOL", message: "the summary exceeded its output cap" } };
-    return { ok: true, framed, usage: result.usage ?? null };
+    if (measureText(framed) > 8192) return { ok: false, usage, error: { code: "PROTOCOL", message: "the summary exceeded its output cap" } };
+    return { ok: true, framed, usage };
   }
 
   function pushProjection(state, projection) {
@@ -658,10 +730,10 @@ function createConversation(options) {
       state.usage = createTurnUsage();
       state.usageSamples = [];
       state.pendingMutations = stagedAdditions;
-      const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, rendererVersion };
+      const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
       state.turn = turn;
       state.contextProjection.beginTurn(stagedAdditions, rendererVersion);
-      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: { ...state.config }, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, rendererVersion });
+      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: { ...state.config }, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion });
       // Read the current toggle here so a manual change made during preflight
       // cannot be overwritten by consuming this question's one-shot permission.
       if ((state.searchRevision ?? 0) === searchRevision) {
@@ -990,6 +1062,10 @@ function createConversation(options) {
     // The response id is the durable transport handle the next request chains
     // from while the endpoint supports server-side state.
     if (turn.responseId) state.lastResponseId = turn.responseId;
+    // Render before any output of this turn joins the history, so the search
+    // state message matches the request that was sent.
+    const rendered = [...turnLeadItems(state, turn), ...renderTurn({ mutations: turn.additions, question: turn.question, userMessage: protocolFor(state.config).userMessage, rendererVersion: turn.rendererVersion ?? RENDERER_VERSION })];
+    state.effortAnchor = effortAnchorFor(turn);
     acceptQueue = acceptQueue.then(async () => {
       await sessionStore.append(state.sessionId, "turn/response-created", {
         turnId: turn.turnId, responseId: turn.responseId ?? null, stored: state.storedState,
@@ -1000,12 +1076,13 @@ function createConversation(options) {
       await sessionStore.append(state.sessionId, "turn/accepted", { turnId: turn.turnId });
       // Accepted input precedes every assistant output, including after a
       // restart. Persist the original request exactly once at its checkpoint.
-      const rendered = renderTurn({ mutations: turn.additions, question: turn.question, userMessage: protocolFor(state.config).userMessage, rendererVersion: turn.rendererVersion ?? RENDERER_VERSION });
       for (const item of rendered) {
         const isQuestion = item === rendered[rendered.length - 1];
         if (!isQuestion || turn.question || !turn.imagePaths?.length) appendCanonicalItem(state, item);
       }
+      const searchIndex = rendered.findIndex(item => state.searchStates.has(item));
       await sessionStore.append(state.sessionId, "item/input", { items: rendered,
+        ...(searchIndex >= 0 ? { searchState: { index: searchIndex, enabled: state.searchStates.get(rendered[searchIndex]) } } : {}),
         ...(turn.imagePaths?.length ? { images: turn.imagePaths } : {}) });
       rememberImages(state, turn.imagePaths);
       pushProjection(state, { kind: "accepted", turnId: turn.turnId });
@@ -1185,7 +1262,7 @@ function createConversation(options) {
       price: committed.price,
       turnUsage: state.usage.totals(),
       sessionUsage: state.sessionUsage.total(),
-      compaction: { active: Boolean(state.compactedSurface), running: Boolean(state.manualCompacting) },
+      compaction: { active: usableCompaction(state), running: Boolean(state.manualCompacting) },
     };
   }
 

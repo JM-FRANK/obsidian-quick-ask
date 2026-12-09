@@ -96,13 +96,13 @@
 
 有疑问、缺陷或新想法？欢迎[提交 issue](https://github.com/JM-FRANK/obsidian-quick-ask/issues)。附上版本与复现步骤；布局问题请带上主题和截图，避免包含密钥或私人笔记。
 
-本地构建与贡献方式见[开发说明](docs/user-guide_zh.md#开发)和[维护流程](docs/maintaining.md)。
+欢迎提交 PR，请先阅读[贡献指南](CONTRIBUTING.md)。本地构建见[开发说明](docs/user-guide_zh.md#开发)。
 
 如果 Quick Ask 对你的阅读有帮助，欢迎通过[爱发电](https://ifdian.net/a/jmfrank)或 [Ko-fi](https://ko-fi.com/smithfrank) 支持开发。
 
 ## 致谢
 
-感谢 MoonL 的浮窗交互设计，为 Quick Ask 的选区探索带来了灵感。[obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver)
+感谢 MoonL (@Vuiora) 的浮窗交互设计，为 Quick Ask 的选区探索带来了灵感。
 
 ## 许可
 

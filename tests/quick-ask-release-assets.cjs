@@ -49,7 +49,7 @@ test(`release CLI ${prerelease ? 'preview' : 'stable'} ${existing === 'published
   try {
     const run = () => vm.runInNewContext(fs.readFileSync(script, 'utf8'), { require: localRequire, module, exports: module.exports,
       __dirname: path.join(root, 'scripts'), process: {
-        argv: ['node', script, ...(prerelease && !existing ? ['--tag', tag, '--prerelease'] : [])],
+        argv: ['node', script, '--from', root, ...(prerelease && !existing ? ['--tag', tag, '--prerelease'] : [])],
         env: prerelease && existing ? { QUICK_ASK_RELEASE_TAG: tag, QUICK_ASK_PRERELEASE: 'true' } : {},
       }, console: { log() {} } }, { filename: script });
     if (existing === 'published') {

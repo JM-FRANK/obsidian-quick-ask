@@ -2,6 +2,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createConversation, MAX_CONCURRENT_TURNS } = require('../src/quick-ask/conversation');
+const { messageText } = require('../src/quick-ask/protocol');
 
 // A session-store double recording the durable log in memory.
 function makeStore() {
@@ -178,7 +179,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, callLimit: 1, fullFileCallLimit: 1 });
     assert.equal((await f.conversation.send(id, 'Use the requested tools')).status, 'complete');
     assert.equal(requests, 9);
-    assert.ok(f.network.requests.every(request => JSON.parse(request.options.body).tools.length === 2));
+    assert.ok(f.network.requests.every(request => JSON.parse(request.options.body).tools.length === 3));
     const records = f.sessionStore.records.get(id);
     assert.equal(records.filter(record => record.kind === 'turn/tool-finished').length, 8);
   });
@@ -563,7 +564,11 @@ test('a second turn replays history even on the official endpoint', async () => 
   const id = await newSession(sessionStore, conversation, settings);
   await conversation.send(id, 'first');
   await conversation.send(id, 'second');
+  const first = JSON.parse(network.requests[0].options.body);
   const second = JSON.parse(network.requests.at(-1).options.body);
+  assert.equal(first.input[0].role, 'system');
+  assert.deepEqual(second.input.slice(0, first.input.length), first.input);
+  assert.equal(second.input.filter(item => item.role === 'system').length, 1);
   assert.equal(second.previous_response_id, undefined);
   assert.equal(second.input.at(-1).content[0].text, 'second');
   assert.equal(second.store, false);
@@ -637,7 +642,8 @@ test('a session keeps its own endpoint, model, prompt, and capacity', async () =
   assert.equal(request.url, 'https://api.deepseek.com/responses');
   const body = JSON.parse(request.options.body);
   assert.equal(body.model, 'deepseek-chat');
-  assert.match(body.instructions, /Be brief\./);
+  assert.equal(body.input[0].role, 'system');
+  assert.match(messageText(body.input[0]), /Be brief\./);
   void settings;
 });
 
@@ -785,7 +791,11 @@ test('one-shot search is removed from the next request while sticky manual-off s
  await f.conversation.setSearchEnabled(id,false); f.conversation.forget(id); await f.conversation.load(id);
  assert.equal(f.conversation.searchEnabled(id),false);
  await f.conversation.send(id,'closed');
- assert.equal(JSON.parse(f.network.requests.at(-1).options.body).tools.some(t=>/web_search/.test(t.type+t.name)),false);
+ // DuckDuckGo is plugin-executed: its declaration stays and the history says off.
+ const closed=JSON.parse(f.network.requests.at(-1).options.body);
+ assert.equal(closed.tools.some(t=>t.name==='web_search'),true);
+ // The previous turn already recorded off, so nothing new is appended.
+ assert.deepEqual(closed.input.map(messageText).filter(text=>text.startsWith('<web_search ')),['<web_search enabled="true" />','<web_search enabled="false" />']);
 });
 test('independent search executes inside the turn and sources survive the durable conversation',async()=>{
  let reads=0;
@@ -943,7 +953,7 @@ test('Chat Completions continues a batch of native function calls without duplic
 
 test('Chat Completions compacts locally without Responses endpoints and keeps the checkpoint after restart', async () => {
   const { conversation, sessionStore, network, settings } = makeConversation({ settings: { protocol: 'chat-completions' },
-    script: (_url, options) => chatResponse({ role: 'assistant', content: JSON.parse(options.body).tool_choice === 'none' ? '## Goal\nKeep facts.' : 'answer' }),
+    script: (_url, options) => chatResponse({ role: 'assistant', content: JSON.stringify(JSON.parse(options.body)).includes('Produce one consolidated checkpoint') ? '## Goal\nKeep facts.' : 'answer' }),
   });
   const id = await newSession(sessionStore, conversation, { ...settings });
   await conversation.send(id, 'Older '.repeat(600));
@@ -951,7 +961,7 @@ test('Chat Completions compacts locally without Responses endpoints and keeps th
   const compacted = await conversation.compactNow(id);
   assert.equal(compacted.status, 'committed');
   assert.ok(network.requests.every(r => r.url.endsWith('/chat/completions')));
-  const summary = network.requests.map(r => JSON.parse(r.options.body)).find(b => b.tool_choice === 'none');
+  const summary = network.requests.map(r => JSON.parse(r.options.body)).find(b => JSON.stringify(b).includes('Produce one consolidated checkpoint'));
   assert.equal(summary.max_completion_tokens, 8192);
   assert.equal(summary.messages.at(-1).role, 'user');
   conversation.forget(id); await conversation.load(id);
@@ -1002,7 +1012,10 @@ test('Chat Completions invokes an independently configured search and omits it w
   assert.ok(network.requests[1].url.startsWith('https://api.exa.ai/'));
   assert.equal((await conversation.send(id, 'Next')).status, 'complete');
   const body = JSON.parse(network.requests.at(-1).options.body);
-  assert.equal(body.tools.some(tool => tool.function.name === 'web_search'), false);
+  assert.equal(body.tools.some(tool => tool.function.name === 'web_search'), true);
+  assert.deepEqual(JSON.parse(network.requests[0].options.body).tools, body.tools);
+  assert.deepEqual(body.messages.filter(m => /^<web_search /.test(m.content)).map(m => m.content), ['<web_search enabled="true" />', '<web_search enabled="false" />']);
+  assert.deepEqual(body.messages.slice(-2).map(m => m.content), ['<web_search enabled="false" />', 'Next']);
   assert.equal(body.messages.filter(m => m.tool_calls?.some(c => c.function.name === 'web_search')).length, 1);
 });
 
@@ -1187,19 +1200,20 @@ test('recovered retries and fresh questions adopt the current renderer and tool 
       assert.notEqual(started.payload.turnId, 'old');
       assert.equal(started.payload.rendererVersion, RENDERER_VERSION);
       const native = require('../src/quick-ask/protocol').protocolFor({ protocol });
-      const expected = renderTurn({ mutations: additions, question: 'retry me', rendererVersion: RENDERER_VERSION, userMessage: native.userMessage });
+      const expected = [native.userMessage('<web_search enabled="false" />'), ...renderTurn({ mutations: additions, question: 'retry me', rendererVersion: RENDERER_VERSION, userMessage: native.userMessage })];
       const body = JSON.parse(network.requests.at(-1).options.body);
-      const input = protocol === 'responses' ? body.input : body.messages.slice(1);
-      assert.equal(protocol === 'responses' ? body.instructions : body.messages[0].content, buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: 'Saved custom role.' }));
+      const [system, ...input] = body.input ?? body.messages;
+      assert.equal(system.role, 'system');
+      assert.equal(messageText(system), buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: 'Saved custom role.' }));
       assert.deepEqual(body.tools[0], native.functionTool(getFullFileTool()));
       assert.deepEqual(input, expected);
-      assert.deepEqual(conversation.snapshot(id).items.slice(0, 2), expected);
+      assert.deepEqual(conversation.snapshot(id).items.slice(0, 3), expected);
       await conversation.send(id, 'new question', { additions });
       assert.equal(sessionStore.records.get(id).filter(r => r.kind === 'turn/started').at(-1).payload.rendererVersion, RENDERER_VERSION);
       assert.match(network.requests.at(-1).options.body, /1 \| alpha/);
       const fresh = JSON.parse(network.requests.at(-1).options.body);
       assert.deepEqual(fresh.tools[0], native.functionTool(getFullFileTool()));
-      assert.equal(protocol === 'responses' ? fresh.instructions : fresh.messages[0].content, buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: 'Saved custom role.' }));
+      assert.equal(messageText((fresh.input ?? fresh.messages)[0]), buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: 'Saved custom role.' }));
     }
   }
 });
@@ -1306,7 +1320,7 @@ test('profile switching changes new-session requests only in both protocols', as
       const result = await f.conversation.send(id, 'Explain');
       assert.equal(result.status, 'complete');
       const body = JSON.parse(f.network.requests.at(-1).options.body);
-      assert.equal(protocol === 'responses' ? body.instructions : body.messages[0].content,
+      assert.equal(messageText((body.input ?? body.messages)[0]),
         buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: prompt }));
     }
     assert.equal(JSON.stringify(f.sessionStore.logs.get(oldId)[0]), originalHeader);
@@ -1326,7 +1340,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.match(first, /data:image\/png;base64/);
     const wire = JSON.parse(first);
     const input = protocol === 'responses' ? wire.input : wire.messages;
-    const user = input.find(item => item.role === 'user');
+    const user = input.findLast(item => item.role === 'user');
     assert.equal(user.content.length, 1);
     assert.equal(user.content[0].type, protocol === 'responses' ? 'input_image' : 'image_url');
     const records = f.sessionStore.records.get(id);
@@ -1379,7 +1393,7 @@ test('one input record and terminal usage preserve requests, history and totals 
     const records = f.sessionStore.records.get(id);
     const inputs = records.filter(r => r.kind === 'item/input');
     assert.equal(inputs.length, 1);
-    assert.equal(inputs[0].payload.items.length, 2);
+    assert.equal(inputs[0].payload.items.length, 3);
     assert.equal(records.some(r => r.kind === 'turn/usage'), false);
     assert.ok(records.at(-1).payload.usageSamples.length > 0);
     const before = f.conversation.snapshot(id);
@@ -1497,11 +1511,11 @@ test('DeepSeek Flash uses independent Search with the model key through both con
   assert.equal(model.length,2);
   const body=JSON.parse(model[0].options.body);
   const tool=body.tools.find(tool=>(tool.function?.name??tool.name)==='web_search');
-  assert.equal((tool.function??tool).parameters.properties.query.maxLength,128);
+  assert.match((tool.function??tool).parameters.properties.query.description,/at most 128 characters/);
   assert.equal(body.tools.some(tool=>tool.type==='web_search'),false);
   await f.conversation.send(id,'No new search',{webSearch:false,additions:[]});
   const off=JSON.parse(f.network.requests.at(-1).options.body);
-  assert.equal(off.tools.some(tool=>(tool.function?.name??tool.name)==='web_search'),false);
+  assert.deepEqual(off.tools,body.tools);
  }
 });
 
@@ -1545,7 +1559,7 @@ test('Google local summary generation never inherits the active native search pe
   assert.equal(f.network.requests.length, 3);
   const summary = JSON.parse(f.network.requests.at(-1).options.body);
   assert.equal(summary.web_search_options, undefined);
-  assert.equal(summary.tool_choice, 'none');
+  assert.equal(summary.tool_choice, 'auto');
   assert.ok(summary.tools.every(tool => tool.function.name !== 'web_search'));
 });
 
@@ -1826,7 +1840,7 @@ for(const protocol of ['responses','chat-completions']) test(`${protocol}: manua
   assert.equal(f.network.requests.length,3);
   await f.conversation.send(id,'Without search',{webSearch:false});
   const off=JSON.parse(f.network.requests.at(-1).options.body);
-  assert.equal(off.tools.length,2);assert.equal(f.network.requests.length,4);
+  assert.equal(off.tools.length,3);assert.equal(f.network.requests.length,4);
 });
 
 test('mixed search errors carry a short manual-switch hint without probing, retrying or changing mode',async()=>{
@@ -2018,3 +2032,59 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.equal(Object.hasOwn(occupancies[1], 'imageTokens'), false);
   });
 }
+
+for (const protocol of ['responses', 'chat-completions']) test(`${protocol}: switching plugin-executed search off, on and off only appends to the sent prefix`, async () => {
+  const f = makeConversation({ settings: { protocol, webSearch: { provider: 'exa', secretId: 'search-key' } },
+    script: protocol === 'responses' ? () => sseResponse(streamedTurn()) : () => chatResponse() });
+  const id = await newSession(f.sessionStore, f.conversation, f.settings);
+  for (const [question, webSearch] of [['first', false], ['second', true], ['third', false], ['fourth', false]]) {
+    assert.equal((await f.conversation.send(id, question, { webSearch, additions: [] })).status, 'complete');
+  }
+  const bodies = f.network.requests.map(request => request.options.body);
+  assert.equal(bodies.length, 4);
+  const parsed = bodies.map(body => JSON.parse(body));
+  const list = body => body.input ?? body.messages;
+  for (let index = 1; index < parsed.length; index += 1) {
+    assert.deepEqual(parsed[index].tools, parsed[0].tools);
+    // The earlier request is a byte-identical prefix of the later one.
+    const earlier = JSON.stringify(list(parsed[index - 1]));
+    assert.ok(JSON.stringify(list(parsed[index])).startsWith(earlier.slice(0, -1)));
+  }
+  assert.equal(parsed[0].tools.filter(tool => (tool.function?.name ?? tool.name) === 'web_search').length, 1);
+  assert.deepEqual(list(parsed[3]).filter(item => item.role === 'user').map(messageText),
+    ['<web_search enabled="false" />', 'first', '<web_search enabled="true" />', 'second', '<web_search enabled="false" />', 'third', 'fourth']);
+  const { conversationFromRecords } = require('../src/quick-ask/conversation-messages');
+  assert.deepEqual(conversationFromRecords(f.sessionStore.records.get(id)).filter(entry => entry.role === 'user').map(entry => entry.text),
+    ['first', 'second', 'third', 'fourth']);
+  f.conversation.forget(id); await f.conversation.load(id);
+  assert.deepEqual(f.conversation.snapshot(id).items.filter(item => item.role === 'user').map(messageText),
+    list(parsed[3]).filter(item => item.role === 'user').map(messageText));
+});
+
+test('a question with the text of a search state message stays a question', async () => {
+  const f = makeConversation({ settings: { webSearch: { provider: 'exa', secretId: 'search-key' } } });
+  const id = await newSession(f.sessionStore, f.conversation, f.settings);
+  const lookalike = '<web_search enabled="true" />';
+  await f.conversation.send(id, lookalike, { webSearch: false, additions: [] });
+  await f.conversation.send(id, 'on', { webSearch: true, additions: [] });
+  const users = body => JSON.parse(body).input.filter(item => item.role === 'user').map(messageText);
+  const expected = ['<web_search enabled="false" />', lookalike, '<web_search enabled="true" />', 'on'];
+  assert.deepEqual(users(f.network.requests.at(-1).options.body), expected);
+  const { conversationFromRecords } = require('../src/quick-ask/conversation-messages');
+  assert.deepEqual(conversationFromRecords(f.sessionStore.records.get(id)).filter(entry => entry.role === 'user').map(entry => entry.text), [lookalike, 'on']);
+  // Replay restores the marks, so an unchanged switch adds nothing.
+  f.conversation.forget(id); await f.conversation.load(id);
+  await f.conversation.send(id, 'still on', { webSearch: true, additions: [] });
+  assert.deepEqual(users(f.network.requests.at(-1).options.body), [...expected, 'still on']);
+});
+
+test('native provider search is withheld when off while the history records each switch', async () => {
+  const f = makeConversation({ settings: { webSearch: { provider: 'server' } } });
+  const id = await newSession(f.sessionStore, f.conversation, f.settings);
+  await f.conversation.send(id, 'on', { webSearch: true, additions: [] });
+  await f.conversation.send(id, 'off', { webSearch: false, additions: [] });
+  const [on, off] = f.network.requests.map(request => JSON.parse(request.options.body));
+  assert.equal(on.tools.some(tool => tool.type === 'web_search'), true);
+  assert.equal(off.tools.some(tool => tool.type === 'web_search' || tool.name === 'web_search'), false);
+  assert.deepEqual(off.input.filter(item => item.role === 'user').map(messageText), ['<web_search enabled="true" />', 'on', '<web_search enabled="false" />', 'off']);
+});

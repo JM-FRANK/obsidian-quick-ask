@@ -136,7 +136,7 @@ Quick Ask 免费，不需要 Quick Ask 账号。模型／搜索提供方可能�
 
 ## 开发
 
-本仓库是由 Scholar Workbench 生成的独立发行仓库。功能和文档修改在上游源码项目维护，再同步到这里；流程见[维护说明](maintaining.md)。
+本仓库是由 Scholar Workbench 生成的独立发行仓库。功能和文档修改在上游源码项目维护，再同步到这里。欢迎贡献，见[贡献指南](../CONTRIBUTING.md)和[维护说明](maintaining.md)。
 
 使用 **Node.js 22.12+** 构建和检查本地副本：
 

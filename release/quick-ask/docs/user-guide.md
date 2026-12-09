@@ -147,7 +147,7 @@ Opening or enabling the sidebar alone does not submit note content. The plugin h
 
 ## Development
 
-This repository is the standalone distribution generated from Scholar Workbench. Feature and documentation changes are maintained in that upstream source project and synchronized here; see the [maintainer workflow](maintaining.md).
+This repository is the standalone distribution generated from Scholar Workbench. Feature and documentation changes are maintained in that upstream source project and synchronized here. Contributions are welcome; see the [contributing guide](../CONTRIBUTING.md) and the [maintainer workflow](maintaining.md).
 
 To build and check a local copy, use **Node.js 22.12+**:
 

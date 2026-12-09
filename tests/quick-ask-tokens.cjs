@@ -114,6 +114,13 @@ test('reasoning tokens are an output subset and are never added to output twice'
   assert.equal(totals.total, 110);
 });
 
+test('Responses reasoning tokens are read from output details', () => {
+  const usage = createTurnUsage();
+  usage.record({ source: 'terminal', usage: { input_tokens: 10, output_tokens: 150, total_tokens: 160, output_tokens_details: { reasoning_tokens: 109 } } }, { attemptId: 'a1' });
+  usage.record({ source: 'terminal', usage: { input_tokens: 10, output_tokens: 40, total_tokens: 50, output_tokens_details: { reasoning_tokens: 26 } } }, { attemptId: 'a2' });
+  assert.equal(usage.totals().reasoning, 135);
+});
+
 test('optional usage fields appear only when every included attempt reported them', () => {
   const usage = createTurnUsage();
   usage.record({ source: 'terminal', usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, reasoning_tokens: 1 } }, { attemptId: 'a1' });
@@ -124,7 +131,8 @@ test('optional usage fields appear only when every included attempt reported the
 
   const cached = createTurnUsage();
   cached.record({ source: 'terminal', usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11, input_tokens_details: { cached_tokens: 4 } } }, { attemptId: 'a1' });
-  cached.record({ source: 'terminal', usage: { input_tokens: 10, output_tokens: 1, total_tokens: 11, input_tokens_details: { cached_tokens: 6 } } }, { attemptId: 'a2' });
+  cached.record({ source: 'terminal', usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11, prompt_cache_hit_tokens: 6 } }, { attemptId: 'a2' });
+  cached.record({ source: 'terminal', usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11, prompt_cache_hit_tokens: 0 } }, { attemptId: 'a3' });
   assert.equal(cached.totals().cachedInput, 10);
 });
 

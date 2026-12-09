@@ -96,13 +96,13 @@ Read the [network, costs and privacy details](docs/user-guide.md#accounts-costs-
 
 Questions, bugs or ideas? [Open an issue](https://github.com/JM-FRANK/obsidian-quick-ask/issues). Include versions and reproduction steps; for layout issues, add your theme and a screenshot. Keep API keys and private notes out of reports.
 
-For local builds and contributions, see the [development guide](docs/user-guide.md#development) and [maintainer workflow](docs/maintaining.md).
+Pull requests are welcome; read the [contributing guide](CONTRIBUTING.md) first. For local builds, see the [development guide](docs/user-guide.md#development).
 
 If Quick Ask helps your reading, you can support its development on [Ko-fi](https://ko-fi.com/smithfrank) or [爱发电](https://ifdian.net/a/jmfrank).
 
 ## Acknowledgments
 
-Thanks to MoonL for the interaction design that inspired Selection Exploration. [obsidian-quick-ask-selection-ver](https://github.com/Vuiora/obsidian-quick-ask-selection-ver)
+Thanks to MoonL (@Vuiora) for the interaction design that inspired Selection Exploration.
 
 ## License
 

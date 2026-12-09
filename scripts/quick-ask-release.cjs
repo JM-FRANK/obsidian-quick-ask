@@ -18,16 +18,58 @@ function releaseTarget(version, { tag = version, prerelease = false } = {}) {
   } else if (tag !== version) throw new Error('A custom preview tag requires --prerelease');
   return { tag, prerelease };
 }
-function validateRelease(root) {
-  const read = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
-  const manifest = read('manifest.json'), pkg = read('package.json'), lock = read('package-lock.json');
-  const versions = read('versions.json'), provenance = read('upstream.json');
+// Source files no record lists. Keep in step with unregisteredFiles in
+// quick-ask-export.cjs; this script also runs standalone.
+function unregisteredFiles(root, registered) {
+  const found = [];
+  const walk = folder => {
+    const directory = path.join(root, folder);
+    if (!fs.existsSync(directory)) return;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue;
+      const name = `${folder}/${entry.name}`;
+      if (entry.isDirectory()) walk(name);
+      else if (!registered.has(name)) found.push(name);
+    }
+  };
+  for (const folder of ['src', 'tests', 'scripts', 'release/quick-ask']) walk(folder);
+  return found.sort();
+}
+// The checkout matches its record: every recorded file has the recorded bytes
+// and no unrecorded source file sits beside them.
+function verifySource(root) {
+  const provenance = JSON.parse(fs.readFileSync(path.join(root, 'upstream.json'), 'utf8'));
   if (provenance.preview || !/^[a-f0-9]{40}$/.test(provenance.upstreamCommit)) throw new Error('A release needs a fixed upstream commit, not a worktree preview');
   if (provenance.schemaVersion !== 1 || !provenance.files || digest(JSON.stringify(provenance.files)) !== provenance.sourceTreeSha256) throw new Error('Invalid source provenance');
   for (const [name, expected] of Object.entries(provenance.files)) {
     if (path.isAbsolute(name) || name.split(/[\\/]/).some(part => part === '..' || part === '.git')) throw new Error('Unsafe provenance path');
     if (digest(fs.readFileSync(path.join(root, name))) !== expected) throw new Error(`Downstream edit: ${name}`);
   }
+  // Recorded files unchanged is not enough: a source file no export lists would
+  // build here but not from a clean export of the recorded commit.
+  const extra = unregisteredFiles(root, new Set(Object.keys(provenance.files)));
+  if (extra.length) throw new Error(`Unregistered source files: ${extra.join(', ')}. Synchronize before releasing.`);
+  return provenance;
+}
+
+// A release is built in a new directory holding only the recorded files, so no
+// other file in the checkout can reach the installation assets.
+function stageRelease(root, destination) {
+  verifySource(root);
+  const provenance = JSON.parse(fs.readFileSync(path.join(root, 'upstream.json'), 'utf8'));
+  if (fs.existsSync(destination) && fs.readdirSync(destination).length) throw new Error(`Stage directory is not empty: ${destination}`);
+  for (const name of ['upstream.json', ...Object.keys(provenance.files)]) {
+    fs.mkdirSync(path.dirname(path.join(destination, name)), { recursive: true });
+    fs.copyFileSync(path.join(root, name), path.join(destination, name));
+  }
+  return destination;
+}
+
+function validateRelease(root) {
+  const read = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
+  const manifest = read('manifest.json'), pkg = read('package.json'), lock = read('package-lock.json');
+  const versions = read('versions.json');
+  const provenance = verifySource(root);
   if (!versionPattern.test(manifest.version) || !versionPattern.test(manifest.minAppVersion)) throw new Error('Obsidian requires numeric x.y.z versions');
   if ([pkg.version, lock.version, lock.packages[''].version].some(value => value !== manifest.version)) throw new Error('Package, lock and manifest versions differ');
   if (versions[manifest.version] !== manifest.minAppVersion) throw new Error('versions.json does not match the manifest');
@@ -46,7 +88,25 @@ function validateRelease(root) {
 }
 if (require.main === module) {
   const root = path.resolve(__dirname, '..');
-  const { manifest, provenance, notes } = validateRelease(root);
+  const option = name => {
+    const index = process.argv.indexOf(name);
+    if (index >= 0 && !process.argv[index + 1]) throw new Error(`${name} requires a value`);
+    return index >= 0 ? path.resolve(process.argv[index + 1]) : null;
+  };
+  const stage = option('--stage');
+  if (stage) {
+    console.log(stageRelease(root, stage));
+    process.exit(0);
+  }
+  // Drafts are prepared only from a staged build; a plain check validates the checkout.
+  const built = option('--from');
+  if (!built && !process.argv.includes('--check')) throw new Error('Stage and build first: --stage <dir>, then npm ci and npm run build there, then --from <dir>');
+  const from = built ?? root;
+  if (built) {
+    verifySource(root);
+    if (!fs.readFileSync(path.join(root, 'upstream.json')).equals(fs.readFileSync(path.join(from, 'upstream.json')))) throw new Error('The staged build has a different source record');
+  }
+  const { manifest, provenance, notes } = validateRelease(from);
   const tagIndex = process.argv.indexOf('--tag');
   if (tagIndex >= 0 && !process.argv[tagIndex + 1]) throw new Error('--tag requires a value');
   const target = releaseTarget(manifest.version, {
@@ -56,7 +116,7 @@ if (require.main === module) {
   const tag = target.tag;
   const releaseFlags = target.prerelease ? ['--prerelease', '--latest=false'] : [];
   if (execFileSync('git', ['status', '--porcelain'], { cwd: root }).toString().trim()) throw new Error('Commit the synchronized source snapshot before creating a release');
-  execFileSync('npm', ['run', 'check'], { cwd: root, stdio: 'inherit' });
+  execFileSync('npm', ['run', 'check'], { cwd: from, stdio: 'inherit' });
   if (process.argv.includes('--check')) process.exit(0);
   const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root }).toString().trim();
   const gh = args => execFileSync('gh', args, { cwd: root, encoding: 'utf8' });
@@ -69,15 +129,15 @@ if (require.main === module) {
   try {
     const notesPath = path.join(temp, 'release-notes.md');
     const attested = process.env.QUICK_ASK_ATTESTED === 'true';
-    const sums = assets.map(name => `${digest(fs.readFileSync(path.join(root, name)))}  ${name}`).join('\n');
+    const sums = assets.map(name => `${digest(fs.readFileSync(path.join(from, name)))}  ${name}`).join('\n');
     fs.writeFileSync(notesPath, `${target.prerelease ? `> Preview build for testing: ${tag}. The plugin manifest uses ${manifest.version}; this is not a stable release.\n\n` : ''}${notes}\n\nGenerated from Scholar Workbench commit ${provenance.upstreamCommit}.\nSource tree SHA-256: ${provenance.sourceTreeSha256}.\n\nInstallation file SHA-256:\n\n\`\`\`text\n${sums}\n\`\`\`\n\n${attested ? 'Installation assets have GitHub build provenance attestations.' : 'Preparation draft: build provenance attestations have not been generated. Run the public-repository release workflow before community submission.'}\n`);
     if (existing) {
       gh(['release', 'edit', tag, '--draft', '--target', revision, '--title', `Quick Ask ${tag}`, ...releaseFlags, '--notes-file', notesPath]);
-      gh(['release', 'upload', tag, '--clobber', ...assets]);
+      gh(['release', 'upload', tag, '--clobber', ...assets.map(name => path.join(from, name))]);
     } else {
-      gh(['release', 'create', tag, '--draft', '--target', revision, '--title', `Quick Ask ${tag}`, ...releaseFlags, '--notes-file', notesPath, ...assets]);
+      gh(['release', 'create', tag, '--draft', '--target', revision, '--title', `Quick Ask ${tag}`, ...releaseFlags, '--notes-file', notesPath, ...assets.map(name => path.join(from, name))]);
     }
     console.log(gh(['release', 'view', tag, '--json', 'url', '--jq', '.url']).trim());
   } finally { fs.rmSync(temp, { recursive: true, force: true }); }
 }
-module.exports = { validateRelease, releaseTarget };
+module.exports = { validateRelease, verifySource, stageRelease, releaseTarget };

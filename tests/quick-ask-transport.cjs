@@ -233,8 +233,11 @@ test('buildRequestBody always includes the confirmed request fields and omits pr
     model: 'gpt-5',
   });
   assert.equal(body.model, 'gpt-5');
-  assert.equal(body.instructions, 'stable instructions');
-  assert.deepEqual(body.input, [{ role: 'user', content: 'hi' }]);
+  assert.equal(Object.hasOwn(body, 'instructions'), false);
+  assert.deepEqual(body.input, [
+    { type: 'message', role: 'system', content: [{ type: 'input_text', text: 'stable instructions' }] },
+    { role: 'user', content: 'hi' },
+  ]);
   assert.equal(body.truncation, 'disabled');
   assert.equal(body.tool_choice, 'auto');
   assert.equal(body.parallel_tool_calls, true);

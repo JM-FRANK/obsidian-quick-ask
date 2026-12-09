@@ -1,6 +1,6 @@
 # Maintainer workflow
 
-Quick Ask is maintained in Scholar Workbench. The standalone repository is a generated distribution: its feature source, settings UI, translations, styles, release metadata, documentation and workflows are synchronized from an upstream commit.
+Quick Ask is maintained in Scholar Workbench. The standalone repository is a generated distribution: its feature source, settings UI, translations, styles, release metadata, documentation and workflows are synchronized from an upstream commit. Reviewed contributions merged here are imported upstream before the next synchronization.
 
 ## Release lines
 
@@ -32,13 +32,38 @@ Review, commit and push the synchronized source, metadata and provenance. Genera
 
 For GitHub-based synchronization, configure `UPSTREAM_REPOSITORY` and read credentials if the upstream is private. Run **Pull Quick Ask from upstream** with a full commit SHA; it verifies the generated tree before creating a PR. Until the upstream has a remote repository, use local synchronization. A PR generated with GITHUB_TOKEN may not trigger another workflow, so the sync job performs its own tests.
 
+## Contributions
+
+[CONTRIBUTING.md](../CONTRIBUTING.md) is the contributor guide. Pull requests target `main`; new features start with an agreed issue. The repository allows squash merges only, so one pull request is one commit on `main`. Verification on pull requests runs build, tests (portable suites are discovered when they run) and consistency checks; source provenance is checked only when a release is prepared.
+
+1. Before reviewing, synchronize `main` with the latest upstream commit if it is behind, and ask the contributor to rebase when the pull request conflicts.
+2. For changes to shared runtime, build or release code, test upstream before merging here:
+
+   ```sh
+   npm run import:quick-ask -- --pr 12 --preview
+   ```
+
+   This applies the open pull request's net change on a local branch `contrib/pr-12-preview` for upstream tests. Delete the branch afterwards.
+3. Review and squash-merge the pull request here. Push small fixes to the contributor's branch when needed.
+4. In the Scholar Workbench checkout, import the merged change:
+
+   ```sh
+   npm run import:quick-ask -- --pr 12
+   ```
+
+   This maps the downstream paths to their upstream sources, applies the change on a new local branch `contrib/pr-12`, and commits it with the contributor as author, other authors as `Co-authored-by`, and a `Quick-Ask-Downstream` trailer naming the downstream commit. It pushes nothing. It refuses merge commits and rebased pull requests, generated files, root/mirror copies that differ, and files that would not export back to the paths the pull request changed. Use `--commit <sha>` for a single commit merged without a pull request. If the change conflicts with upstream, resolve and stage the conflicts, then run `npm run import:quick-ask -- --continue`; it checks the export again before committing. `--abort` restores the previous branch.
+5. Run the full upstream tests, review, and merge the branch upstream. Review fixes may be added on the branch.
+6. Synchronize. A downstream file passes when it matches the incoming version or when every downstream commit that changed it is named by an imported commit. Any other change, and any file under `src/`, `tests/`, `scripts/` or `release/quick-ask/` that no export lists, stops the sync and is listed. Import it first. Pass `--force` only after checking each listed file; it overwrites them and removes unlisted ones.
+
+At first, finish importing and synchronizing one pull request before merging the next one that touches the same code. Until a release is prepared, `main` may differ from `upstream.json` after a merged contribution. Releases refuse changed and unlisted source files, so synchronize before preparing one. The sync counts changes from the last commit whose files all match its `upstream.json`, so a commit that edits `upstream.json` cannot hide earlier unimported changes.
+
 ## Preview releases
 
 Use tags such as `1.1.0-beta.1`, `1.1.0-beta.2`, then `1.1.0-rc.1` before the stable `1.1.0`. The [Obsidian manifest](https://docs.obsidian.md/Reference/Manifest) keeps numeric version `1.1.0`; Git tags and GitHub's pre-release flag distinguish candidates.
 
 Prepare preview metadata on the corresponding upstream `next/<line>` branch and synchronize it to the downstream preview branch. Keep downstream `main` at the published stable manifest version until the next numeric release and its installation assets are ready. The community installer matches that version to the release tag.
 
-Dispatch **Prepare Quick Ask release** on that preview branch with `release_tag=1.1.0-beta.1` and `prerelease=true`. The workflow validates/builds/tests/attests the exact snapshot, then prepares a draft with the pre-release flag and `latest=false`. After reviewing its three installation assets and checksums, publish that draft while retaining both flags. Published candidates are never overwritten; use the next candidate tag. Local preparation supports `QUICK_ASK_RELEASE_TAG=1.1.0-beta.1 npm run release:draft -- --tag 1.1.0-beta.1 --prerelease`, but still requires the public workflow for attestations.
+Dispatch **Prepare Quick Ask release** on that preview branch with `release_tag=1.1.0-beta.1` and `prerelease=true`. The workflow validates/builds/tests/attests the exact snapshot, then prepares a draft with the pre-release flag and `latest=false`. After reviewing its three installation assets and checksums, publish that draft while retaining both flags. Published candidates are never overwritten; use the next candidate tag. Local preparation supports `QUICK_ASK_RELEASE_TAG=1.1.0-beta.1 npm run release:draft -- --from <stage> --tag 1.1.0-beta.1 --prerelease` after staging (see below), but still requires the public workflow for attestations.
 
 ## Update notice and release notes
 
@@ -46,7 +71,18 @@ The plugin displays the installed tag's GitHub Release body; maintain detailed n
 
 ## Prepare a release
 
-Build locally, commit the synchronized source snapshot, then run `npm run release:check`. Use the **Prepare Quick Ask release** workflow to rebuild, test and attest the exact installation files before uploading them to a draft Release. A local `npm run release:draft` is useful for preparation, but it does not generate a GitHub attestation and its draft is explicitly marked accordingly.
+Commit the synchronized source snapshot, then use the **Prepare Quick Ask release** workflow. It copies only the files `upstream.json` records, after verifying their bytes, into a new directory, then installs, builds and tests there, and attests and uploads the installation files built in that directory. No other file in the checkout can reach a release.
+
+To prepare locally, stage outside the checkout and build there:
+
+```sh
+npm run release:stage -- ../quick-ask-stage
+(cd ../quick-ask-stage && npm ci && npm run build && npm test)
+npm run release:check -- --from ../quick-ask-stage
+npm run release:draft -- --from ../quick-ask-stage
+```
+
+A local draft does not generate a GitHub attestation and is explicitly marked accordingly. `release:check` without `--from` validates the checkout itself: recorded files unchanged and no unrecorded source file.
 
 Private repository runs also create preparation drafts without attestations on ordinary GitHub plans. After making the repository public, rerun the workflow to generate attestations and refresh the same unpublished draft. Published releases are never overwritten by this tool. `upstream.json` and the SHA-256 values embedded in release notes support traceability, but do not replace GitHub's signed artifact attestation.
 

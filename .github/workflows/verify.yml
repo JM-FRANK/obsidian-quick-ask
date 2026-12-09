@@ -15,4 +15,5 @@ jobs:
       - run: npm run build
       - run: npm test
       - run: npm run check
-      - run: npm run release:check
+      # Source provenance is checked when a release is prepared, not here: a
+      # reviewed contribution may be merged before it is imported upstream.

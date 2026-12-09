@@ -2,6 +2,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createConversation } = require('../src/quick-ask/conversation');
+// The fallback summary request shares the main request's shape; its final
+// instruction is what identifies it.
+const isSummary = body => JSON.stringify(body).includes('Produce one consolidated checkpoint');
 
 function sseResponse(events) {
   const body = events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event.data ?? {})}\n\n`).join('');
@@ -62,8 +65,8 @@ function makeFixture({ settings = {}, summaryText = '## Goal\nAnswer.', official
       requests.push({ url, options: options ? { ...options, body: options.body } : options });
       // A summarization request disables tools; an ordinary turn does not.
       const parsed = options?.body ? JSON.parse(options.body) : {};
-      if (settings.protocol === 'chat-completions') return chatTurn({ text: parsed.tool_choice === 'none' ? summaryText : 'ok' });
-      if (parsed.tool_choice === 'none') return sseResponse(textTurn({ text: summaryText }));
+      if (settings.protocol === 'chat-completions') return chatTurn({ text: isSummary(parsed) ? summaryText : 'ok' });
+      if (isSummary(parsed)) return sseResponse(textTurn({ text: summaryText }));
       return sseResponse(textTurn());
     },
     async request(options) {
@@ -75,11 +78,12 @@ function makeFixture({ settings = {}, summaryText = '## Goal\nAnswer.', official
       }
       requests.push({ url: options.url, options });
       const parsed = JSON.parse(options.body);
-      return { status: 200, json: jsonTurn({ text: parsed.tool_choice === 'none' ? summaryText : 'ok' }) };
+      return { status: 200, json: jsonTurn({ text: isSummary(parsed) ? summaryText : 'ok' }) };
     },
   };
   const merged = {
-    baseUrl: 'https://api.openai.com/v1', model: 'gpt-5', secretId: 'k',
+    // A generic Responses endpoint: official OpenAI always uses the summary.
+    baseUrl: 'https://relay.example/v1', model: 'gpt-5', secretId: 'k',
     contextWindowTokens: 262144, ...settings,
   };
   const conversation = createConversation({
@@ -131,7 +135,7 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     await fixture.conversation.load(id);
     assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
     const body = mode === 'official' ? JSON.parse(fixture.compactRequests.at(-1).body)
-      : fixture.requests.map(request => JSON.parse(request.options.body)).find(request => request.tool_choice === 'none');
+      : fixture.requests.map(request => JSON.parse(request.options.body)).find(request => isSummary(request));
     assert.ok(body);
     assert.equal(JSON.stringify(body).includes('start_column'), false);
     assert.ok((body.input ?? body.messages).some(item => messageText(item).includes('start_unit="4"')));
@@ -163,7 +167,7 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     const before = JSON.stringify(fixture.sessionStore.records.get(id));
     assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
     const body = mode === 'official' ? JSON.parse(fixture.compactRequests.at(-1).body)
-      : fixture.requests.map(request => JSON.parse(request.options.body)).find(request => request.tool_choice === 'none');
+      : fixture.requests.map(request => JSON.parse(request.options.body)).find(request => isSummary(request));
     assert.match(JSON.stringify(body), /data:image/);
     assert.equal(JSON.stringify(fixture.sessionStore.records.get(id)).includes('data:image'), false);
     assert.equal(before.includes('data:image'), false);
@@ -265,7 +269,7 @@ test('the official compact capability is preferred and its opaque output is pres
   const result = await fixture.conversation.compactSession(fixture.conversation.stateFor(id), { reason: 'pressure' });
   assert.equal(result.status, 'committed');
   assert.equal(fixture.compactRequests.length, 1);
-  assert.equal(fixture.compactRequests[0].url, 'https://api.openai.com/v1/responses/compact');
+  assert.equal(fixture.compactRequests[0].url, 'https://relay.example/v1/responses/compact');
   const checkpoint = fixture.sessionStore.records.get(id).find((record) => record.kind === 'compaction/checkpoint');
   assert.deepEqual(checkpoint.payload.providerOutput, [{ type: 'compaction', id: 'cmp_1', encrypted_content: 'blob' }]);
   assert.equal(checkpoint.payload.mode, 'official');
@@ -437,7 +441,7 @@ test('a discarded replacement never shadows the prior context', async () => {
     'a checkpoint whose bracket never closed is not reconstructible from the body alone');
 });
 
-test('a checkpoint the shrink gate rejects never activates a replacement', async () => {
+test('a checkpoint the shrink gate rejects is never activated and a summary replaces it', async () => {
   // A checkpoint larger than the prefix it would replace fails the shrink gate,
   // so the prior canonical items still stand.
   const huge = { type: 'compaction', id: 'cmp_big', encrypted_content: 'x'.repeat(1600000) };
@@ -456,11 +460,17 @@ test('a checkpoint the shrink gate rejects never activates a replacement', async
   const state = fixture.conversation.stateFor(id);
   const before = state.items.length;
   const result = await fixture.conversation.compactSession(state, { reason: 'pressure' });
-  assert.equal(result.status, 'rejected');
-  assert.equal(result.reason, 'no-shrink');
-  assert.equal(fixture.conversation.snapshot(id).compaction.active, false,
-    'a rejected replacement never shadows the prior context');
+  assert.equal(result.status, 'committed');
+  const ends = fixture.sessionStore.records.get(id).filter(record => record.kind === 'compaction/end').map(record => record.payload);
+  assert.deepEqual(ends.map(end => [end.ok, end.error?.code ?? end.mode]), [[false, 'NO_SHRINK'], [true, 'fallback']]);
+  assert.equal(JSON.stringify(state.compactedSurface).includes('cmp_big'), false, 'the rejected checkpoint never shadows the context');
+  assert.match(state.compactedSurface.checkpoint.framed, /<compacted-summary>/);
   assert.equal(state.items.length, before, 'no canonical item is discarded');
+  // The rejected request was still billed, and a reload counts it again.
+  assert.deepEqual(ends[0].usage, { total_tokens: 9 });
+  const usage = fixture.conversation.snapshot(id).sessionUsage;
+  fixture.conversation.forget(id); await fixture.conversation.load(id);
+  assert.equal(fixture.conversation.snapshot(id).sessionUsage, usage);
 });
 
 test('large tracked bodies no longer set a floor on compacted occupancy', async () => {
@@ -512,7 +522,7 @@ test('large tracked bodies no longer set a floor on compacted occupancy', async 
   assert.deepEqual(conversation.snapshot(id).occupancy, restored.occupancy);
 });
 
-test('a checkpoint larger than its prefix is rejected and leaves every item in place', async () => {
+test('a checkpoint larger than its prefix is rejected, leaves every item in place and falls back to a summary', async () => {
   const oversized = { type: 'compaction', id: 'cmp_big', encrypted_content: 'x'.repeat(2000000) };
   const fresh = makeFixture({ official: 'supported', settings: { contextWindowTokens: 120000 } });
   fresh.network.request = async (options) => {
@@ -529,11 +539,11 @@ test('a checkpoint larger than its prefix is rejected and leaves every item in p
   const state = fresh.conversation.stateFor(id);
   const before = state.items.length;
   const result = await fresh.conversation.compactSession(state, { reason: 'pressure' });
-  assert.equal(result.status, 'rejected');
-  assert.equal(result.reason, 'no-shrink', 'the shrink gate refuses a replacement that is not smaller');
+  assert.equal(result.status, 'committed', 'the summary replaces the checkpoint the shrink gate refused');
+  assert.equal(state.compactedSurface.mode, 'fallback');
   assert.equal(state.items.length, before, 'no canonical item is dropped and no file is truncated');
-  assert.equal(fresh.conversation.snapshot(id).compaction.active, false,
-    'a rejected replacement never shadows the prior context');
+  // The endpoint stays eligible: the next compaction tries it again.
+  assert.equal(state.officialUnsupported, undefined);
 });
 
 test('the compacted surface carries each part once, files before the checkpoint', async () => {
@@ -644,7 +654,7 @@ for (const exact of [false, true]) {
     fixture.network.fetch = async (url, options) => {
       const body = JSON.parse(options.body);
       fixture.requests.push({ url, options });
-      if (body.tool_choice === 'none') {
+      if (isSummary(body)) {
         summaries++;
         return sseResponse(textTurn({ text: '## Goal\nPreserve the earlier decisions.' }));
       }
@@ -722,7 +732,7 @@ test('repeated manual compaction summarizes the active generation and replay res
   for (let i = 0; i < 3; i++) await fixture.conversation.send(id, `NEW_${i} ${'y'.repeat(2000)}`);
   const requestStart = fixture.requests.length;
   assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
-  const summary = fixture.requests.slice(requestStart).map(r => JSON.parse(r.options.body)).find(b => b.tool_choice === 'none');
+  const summary = fixture.requests.slice(requestStart).map(r => JSON.parse(r.options.body)).find(b => isSummary(b));
   assert.ok(JSON.stringify(summary.input).includes('<compacted-summary>'), 'consolidate the previous checkpoint');
   assert.equal(JSON.stringify(summary.input).includes('OLD_UNIQUE_0'), false, 'never re-summarize shadowed raw history');
   const pending = { question: 'inspect next', additions: [] };
@@ -840,7 +850,7 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     const before = await fixture.conversation.pricePendingRequest(fixture.conversation.stateFor(id), { question: '', additions: [] });
     assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
     const source = mode === 'official' ? JSON.parse(fixture.compactRequests.at(-1).body)
-      : fixture.requests.map(r => JSON.parse(r.options.body)).find(body => body.tool_choice === 'none');
+      : fixture.requests.map(r => JSON.parse(r.options.body)).find(body => isSummary(body));
     for (const marker of ['ORIGINAL_Z', 'ORIGINAL_A', 'REMOVED_BODY', 'DELETED_BODY']) {
       assert.ok(JSON.stringify(source.input ?? source.messages).includes(marker), `${marker} reaches compaction`);
     }
@@ -848,7 +858,8 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     assert.ok(live.price.components.history < before.price.components.history / 10);
     assert.equal((await fixture.conversation.send(id, 'after', { additions: [] })).status, 'complete');
     const body = JSON.parse(fixture.requests.at(-1).options.body);
-    const input = body.input ?? body.messages.filter(item => item.role !== 'system');
+    const [system, ...input] = body.input ?? body.messages;
+    assert.equal(system.role, 'system');
     const textOf = item => typeof item.content === 'string' ? item.content : item.content?.[0]?.text ?? '';
     assert.ok(textOf(input[0]).includes('<context_file_reference path="z.md" />'));
     assert.ok(textOf(input[1]).includes('<context_file_reference path="a&amp;&quot;.md" />'));
@@ -920,3 +931,147 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     assert.deepEqual(conversationFromRecords(f.sessionStore.records.get(id))[0].images, ['figure.png']);
   });
 }
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(`${protocol}: the fallback summary request repeats the main request's prefix and settings`, async () => {
+    const fixture = makeFixture({ settings: { protocol }, official: 'unsupported' });
+    const id = await start(fixture);
+    assert.equal((await fixture.conversation.send(id, 'Older question '.repeat(400), { additions: [] })).status, 'complete');
+    assert.equal((await fixture.conversation.send(id, 'Newest question', { additions: [] })).status, 'complete');
+    const main = JSON.parse(fixture.requests.at(-1).options.body);
+    assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+    const summary = fixture.requests.map(request => JSON.parse(request.options.body)).find(isSummary);
+    const list = body => body.input ?? body.messages;
+    for (const key of ['tools', 'tool_choice', 'parallel_tool_calls', 'reasoning', 'reasoning_effort', 'model']) assert.deepEqual(summary[key], main[key], key);
+    const history = list(summary).slice(0, -1);
+    assert.ok(history.length > 1);
+    assert.deepEqual(history, list(main).slice(0, history.length));
+  });
+}
+
+test('references fixed at compaction keep later files in their own turns', async () => {
+  const tracked = [{ path: 'a.md', observedRawText: 'alpha', status: 'tracked' }];
+  const tracker = { acceptTurn() {}, rejectTurn() {}, allowlist: () => tracked.map(file => file.path), trackedFiles: () => tracked, mutationsForSend: async () => [] };
+  const fixture = makeFixture({ settings: { protocol: 'chat-completions' }, tracker });
+  const id = await start(fixture);
+  await fixture.conversation.send(id, 'Older question '.repeat(400), { additions: [] });
+  await fixture.conversation.send(id, 'Newest question', { additions: [] });
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  const checkpoint = fixture.sessionStore.records.get(id).find(record => record.kind === 'compaction/checkpoint');
+  assert.deepEqual(checkpoint.payload.references, ['a.md']);
+  // b.md is added after the checkpoint.
+  tracked.push({ path: 'b.md', observedRawText: 'beta', status: 'tracked' });
+  await fixture.conversation.send(id, 'third', { additions: [] });
+  await fixture.conversation.send(id, 'fourth', { additions: [] });
+  const [third, fourth] = fixture.requests.slice(-2).map(request => JSON.parse(request.options.body).messages);
+  assert.deepEqual(fourth.slice(0, third.length), third);
+  assert.equal(JSON.stringify(fourth).includes('b.md'), false);
+  // A reload keeps the recorded list.
+  fixture.conversation.forget(id); await fixture.conversation.load(id);
+  await fixture.conversation.send(id, 'fifth', { additions: [] });
+  const fifth = JSON.parse(fixture.requests.at(-1).options.body).messages;
+  assert.deepEqual(fifth.slice(0, fourth.length), fourth);
+});
+
+for (const baseUrl of ['https://api.openai.com/v1', 'https://api.deepseek.com']) test(`${baseUrl} summarizes directly without the official compact endpoint`, async () => {
+  const fixture = makeFixture({ settings: { protocol: 'responses', baseUrl, model: baseUrl.includes('openai') ? 'gpt-6.2-sol' : 'deepseek-flash' } });
+  const id = await start(fixture);
+  await fixture.conversation.send(id, 'Older question '.repeat(400), { additions: [] });
+  await fixture.conversation.send(id, 'Newest question', { additions: [] });
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  assert.equal(fixture.compactRequests.length, 0);
+  assert.equal(fixture.requests.map(request => JSON.parse(request.options.body)).filter(isSummary).length, 1);
+});
+
+test('official compaction leaves configuration updates out', async () => {
+  const fixture = makeFixture({ settings: { protocol: 'responses' } });
+  const id = await start(fixture);
+  const state = fixture.conversation.stateFor(id);
+  await fixture.conversation.send(id, 'Older question '.repeat(400), { additions: [] });
+  // An update recorded by an endpoint that accepts it stays in the history.
+  state.items.push({ type: 'configuration_update', reasoning: { effort: 'low' } });
+  await fixture.conversation.send(id, 'Newest question', { additions: [] });
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  const compactBody = JSON.parse(fixture.compactRequests[0].body);
+  assert.equal(compactBody.input.some(item => item.type === 'configuration_update'), false);
+});
+
+test('GPT-6 summary compaction restores the effort after the checkpoint', async () => {
+  const fixture = makeFixture({ settings: { protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' } });
+  const id = await start(fixture);
+  await fixture.conversation.send(id, 'Older question '.repeat(400), { additions: [] });
+  fixture.conversation.setReasoningEffort(id, 'low');
+  await fixture.conversation.send(id, 'Switched question', { additions: [] });
+  await fixture.conversation.send(id, 'Newest question', { additions: [] });
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  await fixture.conversation.send(id, 'After compaction', { additions: [] });
+  const next = JSON.parse(fixture.requests.at(-1).options.body);
+  assert.equal(next.reasoning.effort, 'high');
+  const summary = next.input.findIndex(item => item.type === 'message' && JSON.stringify(item).includes('<compacted-summary>'));
+  const updates = next.input.flatMap((item, index) => item.type === 'configuration_update' ? [{ index, effort: item.reasoning.effort }] : []);
+  assert.ok(summary >= 0);
+  assert.equal(updates.at(-1).effort, 'low');
+  assert.ok(updates.at(-1).index > summary);
+});
+
+test('compacting on another connection ignores the unusable checkpoint range, so replay keeps every turn', async () => {
+  const fixture = makeFixture();
+  const id = await start(fixture);
+  for (let i = 0; i < 4; i++) await fixture.conversation.send(id, `TURN_${i} ${'x'.repeat(2000)}`);
+  const records = fixture.sessionStore.records.get(id);
+  const config = fixture.conversation.stateFor(id).config;
+  // Connection one's opaque checkpoint shadows the whole history.
+  const to = fixture.conversation.stateFor(id).items.length - 1;
+  await fixture.sessionStore.append(id, 'compaction/start', { range: { from: 0, to } });
+  await fixture.sessionStore.append(id, 'compaction/checkpoint', { range: { from: 0, to }, checkpoint: {}, providerOutput: [{ type: 'compaction', encrypted_content: 'OPAQUE-ONE' }] });
+  await fixture.sessionStore.append(id, 'compaction/end', { ok: true });
+  await fixture.sessionStore.append(id, 'session/configured', { config: { ...config, model: 'two' } });
+  fixture.conversation.forget(id); await fixture.conversation.load(id);
+  assert.equal(fixture.conversation.snapshot(id).compaction.active, false);
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  const checkpoint = records.findLast(record => record.kind === 'compaction/checkpoint').payload;
+  assert.ok(checkpoint.range.to < to, 'the new range ends where its own summarized items end');
+  const pending = { question: 'next', additions: [] };
+  const before = await fixture.conversation.pricePendingRequest(fixture.conversation.stateFor(id), pending);
+  fixture.conversation.forget(id); await fixture.conversation.load(id);
+  const after = await fixture.conversation.pricePendingRequest(fixture.conversation.stateFor(id), pending);
+  assert.equal(after.price.total, before.price.total);
+  await fixture.conversation.send(id, 'next');
+  const body = JSON.stringify(JSON.parse(fixture.requests.at(-1).options.body).input);
+  assert.match(body, /TURN_3/, 'the retained newest turn survives the reload');
+  assert.doesNotMatch(body, /OPAQUE-ONE/);
+});
+
+for (const [label, summaryText, code] of [['rejected by the shrink gate', `## Goal\n${'long summary '.repeat(600)}`, 'NO_SHRINK'], ['empty', '', 'EMPTY_RESPONSE']]) {
+  test(`a fallback summary ${label} is billed in memory and on reload alike`, async () => {
+    const fixture = makeFixture({ official: 'unsupported', summaryText });
+    const id = await start(fixture);
+    for (let i = 0; i < 3; i++) await fixture.conversation.send(id, `short ${i}`);
+    const before = fixture.conversation.snapshot(id).sessionUsage;
+    assert.equal((await fixture.conversation.compactNow(id)).status === 'committed', false);
+    const end = fixture.sessionStore.records.get(id).findLast(record => record.kind === 'compaction/end').payload;
+    assert.equal(end.error.code, code);
+    assert.ok(end.usage);
+    const usage = fixture.conversation.snapshot(id).sessionUsage;
+    assert.ok(usage > before);
+    fixture.conversation.forget(id); await fixture.conversation.load(id);
+    assert.equal(fixture.conversation.snapshot(id).sessionUsage, usage);
+  });
+}
+
+for (const protocol of ['responses', 'chat-completions']) test(`${protocol}: a summary after an effort change keeps the effort the last turn sent`, async () => {
+  const fixture = makeFixture({ settings: { protocol, baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' } });
+  const id = await start(fixture);
+  const effort = body => body.reasoning?.effort ?? body.reasoning_effort;
+  fixture.conversation.setReasoningEffort(id, 'low');
+  for (let i = 0; i < 3; i++) await fixture.conversation.send(id, `LOW_${i} ${'x'.repeat(2000)}`);
+  const main = JSON.parse(fixture.requests.at(-1).options.body);
+  assert.equal(effort(main), 'low');
+  fixture.conversation.setReasoningEffort(id, 'high');
+  const before = fixture.requests.length;
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  const summary = fixture.requests.slice(before).map(r => JSON.parse(r.options.body)).find(isSummary);
+  assert.equal(effort(summary), 'low', 'the summary reads the cache the low turns wrote');
+  await fixture.conversation.send(id, 'next');
+  assert.equal(effort(JSON.parse(fixture.requests.at(-1).options.body)), 'high');
+});

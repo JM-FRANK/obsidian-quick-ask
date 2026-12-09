@@ -1,4 +1,4 @@
-const { latestTurn, restoredDraft, sessionUsage: replaySessionUsage, portableItems, legacyRoleProfile } = require("./session-editing");
+const { latestTurn, restoredDraft, sessionUsage: replaySessionUsage, connectionKey, legacyRoleProfile } = require("./session-editing");
 const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-process");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
@@ -24,11 +24,21 @@ function rememberImages(state, paths = []) {
 function appendCanonicalItem(state, item, contextInput = false) {
   state.contextProjection.add(item, contextInput);
   state.items.push(item);
+  // Requests convert items only for a different connection than produced them.
+  state.itemOrigins?.set(item, connectionKey(state.turn?.config ?? state.config));
   if (state.compactedSurface) state.compactedItems.push(item);
+}
+
+// The request-level effort an accepted turn sent, bound to its connection:
+// a later request on the same model keeps it so the cached prefix survives.
+function effortAnchorFor(turn) {
+  return turn?.reasoningAnchor ? { effort: turn.reasoningAnchor, model: turn.config?.model ?? null, baseUrl: turn.config?.baseUrl ?? null } : null;
 }
 
 function applyCompactedSurface(state, checkpoint, retained) {
   state.compactedSurface = checkpoint;
+  // An opaque provider checkpoint is usable only by the connection that made it.
+  state.compactedConnection = connectionKey(state.config);
   // Only the retained tail lives here: the checkpoint output is already
   // carried by the surface, so including it again would duplicate it.
   state.compactedItems = [...retained.items];
@@ -56,15 +66,8 @@ function applyRecord(state, record) {
   const payload = record.payload ?? {};
   switch (record.kind) {
     case "session/configured":
-      if (payload.portable) {
-        const originals = [...state.items];
-        const migrated = state.contextProjection.items(originals);
-        state.items = portableItems(migrated, state.config.protocol, (_from, to, index) => {
-          state.imageToolResults.copy(originals[index], to);
-        });
-        state.compactedSurface = null;
-        state.compactedItems = [];
-      }
+      // Canonical items stay as recorded. A request projects them for its
+      // connection, so selecting another model and back changes nothing.
       state.config = { ...payload.config };
       if (payload.portable) {
         state.nonStreaming = false;
@@ -89,6 +92,7 @@ function applyRecord(state, record) {
         }
         // Images belong to the final question, never the Context envelope.
         const isQuestion = !payload.items || position === payload.items.length - 1;
+        if (record.kind === 'item/input' && payload.searchState?.index === position) state.searchStates?.set(item, payload.searchState.enabled === true);
         if (!(record.kind === 'item/input' && isQuestion && payload.images?.length && !messageText(item))) appendCanonicalItem(state, item, !isQuestion);
       }
       break;
@@ -103,6 +107,9 @@ function applyRecord(state, record) {
         });
       }
       state.pendingCheckpoint = null;
+      break;
+    case "turn/accepted":
+      if (state.turn?.turnId === payload.turnId) state.effortAnchor = effortAnchorFor(state.turn);
       break;
     case "turn/response-created":
       state.lastResponseId = payload.responseId ?? state.lastResponseId;
@@ -125,6 +132,8 @@ function applyRecord(state, record) {
         additions: payload.additions ?? [],
         imagePaths: payload.images ?? [],
         rendererVersion: payload.rendererVersion ?? 1,
+        // Older turns sent their requested effort at request level.
+        reasoningAnchor: payload.reasoningAnchor ?? payload.reasoningEffort ?? null,
         status: "running",
         text: "",
         reasoning: "",
@@ -175,7 +184,11 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.imageToolResults = createImageToolResults();
   state.contextProjection = createContextProjection();
   state.compactedSurface = null;
+  state.compactedConnection = null;
   state.compactedItems = [];
+  state.itemOrigins = new WeakMap();
+  state.searchStates = new WeakMap();
+  state.effortAnchor = null;
   state.pendingCheckpoint = null;
   state.occupancyAnchor = null;
   state.lastPrice = null;
@@ -200,4 +213,4 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   return state;
 }
 
-module.exports = { replayHistory, applyRecord, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage };
+module.exports = { replayHistory, applyRecord, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor };

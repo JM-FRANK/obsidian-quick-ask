@@ -1,5 +1,4 @@
-// These protocol values are shared by every provider. Unsupported levels are
-// reported by the configured API; the plugin does not guess provider mappings.
+// Shared effort values. Model-specific availability lives in provider-adapter.
 const REASONING_LEVELS = Object.freeze({ none: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" });
 const DEFAULT_REASONING_EFFORT = "high";
 const levels = Object.keys(REASONING_LEVELS);

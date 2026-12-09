@@ -51,6 +51,97 @@ async function setup(protocol = 'responses') {
     failWrite: value => { failWrite = value; }, failProcess: value => { failProcess = value; }, gate: value => { gate = value; } };
 }
 
+test('switching to an official model without Off validates the saved effort before sending', async () => {
+  const h = await setup();
+  h.runtime.setReasoningEffort(h.id, 'none');
+  assert.equal((await h.runtime.send(h.id, 'Think off')).status, 'complete');
+  assert.equal(h.requests.at(-1).body.reasoning.effort, 'none');
+
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
+  assert.equal(h.runtime.availableReasoningEfforts(h.id).includes('none'), false);
+  assert.equal(h.runtime.reasoningEffort(h.id), 'high');
+  assert.equal((await h.runtime.send(h.id, 'Continue', { reasoning: 'none' })).status, 'complete');
+  assert.equal(h.requests.at(-1).body.reasoning.effort, 'high');
+
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-pro' })).status, 'committed');
+  assert.equal(h.runtime.availableReasoningEfforts(h.id).includes('none'), true);
+  assert.equal((await h.runtime.send(h.id, 'No reasoning', { reasoning: 'none' })).status, 'complete');
+  assert.equal(h.requests.at(-1).body.reasoning.effort, 'none');
+});
+
+test('alternating GPT-6 connections judge the effort by the updates each one receives', async () => {
+  const h = await setup();
+  const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
+  const ask = async (model, question, effort) => {
+    assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model })).status, 'committed');
+    h.runtime.setReasoningEffort(h.id, effort);
+    assert.equal((await h.runtime.send(h.id, question)).status, 'complete');
+    return h.requests.at(-1).body;
+  };
+  await ask('gpt-6.2-astra', 'a1', 'low');
+  assert.deepEqual(updates(await ask('gpt-6.2-astra', 'a2', 'high')), ['high']);
+  await ask('gpt-6.2-sol', 's1', 'high');
+  assert.deepEqual(updates(await ask('gpt-6.2-sol', 's2', 'low')), ['low']);
+  // Sol's low update is dropped for Astra, whose own latest update is high.
+  const last = await ask('gpt-6.2-astra', 'a3', 'low');
+  assert.equal(last.reasoning.effort, 'low');
+  assert.deepEqual(updates(last), ['high', 'low']);
+});
+
+test('official GPT-6 effort changes append configuration updates and keep the request-level effort', async () => {
+  const h = await setup();
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
+  const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
+  const ask = async (question, effort) => {
+    h.runtime.setReasoningEffort(h.id, effort);
+    assert.equal((await h.runtime.send(h.id, question)).status, 'complete');
+    return h.requests.at(-1).body;
+  };
+  const first = await ask('one', 'high');
+  const second = await ask('two', 'low');
+  const third = await ask('three', 'low');
+  const fourth = await ask('four', 'high');
+  for (const body of [first, second, third, fourth]) assert.deepEqual(body.reasoning, { effort: 'high', summary: 'auto' });
+  assert.deepEqual([first, second, third, fourth].map(updates), [[], ['low'], ['low'], ['low', 'high']]);
+  // The update sits before the turn's user messages, and every request
+  // extends the previous one.
+  const lead = second.input.findIndex(item => item.type === 'configuration_update');
+  assert.equal(second.input[lead + 1].role, 'user');
+  assert.ok(second.input.slice(lead + 1).every(item => item.type !== 'message' || item.role === 'user'));
+  for (const [earlier, later] of [[first, second], [second, third], [third, fourth]]) {
+    assert.deepEqual(later.input.slice(0, earlier.input.length), earlier.input);
+  }
+  // The anchor and the updates survive a reload.
+  h.runtime.forget(h.id); await h.runtime.load(h.id);
+  const fifth = await ask('five', 'low');
+  assert.equal(fifth.reasoning.effort, 'high');
+  assert.deepEqual(updates(fifth), ['low', 'high', 'low']);
+  // Another model starts its own prefix: updates are dropped and the
+  // request-level value is the current effort.
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-astra' })).status, 'committed');
+  const astra = await ask('six', 'low');
+  assert.equal(astra.reasoning.effort, 'low');
+  assert.deepEqual(updates(astra), []);
+  // Providers without the capability change the request-level value.
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' })).status, 'committed');
+  const deepseek = await ask('seven', 'max');
+  assert.equal(deepseek.reasoning.effort, 'max');
+  assert.deepEqual(updates(deepseek), []);
+});
+
+test('official DeepSeek models offer only the levels they run and move saved Medium or XHigh to High', async () => {
+  const h = await setup();
+  h.runtime.setReasoningEffort(h.id, 'xhigh');
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' })).status, 'committed');
+  assert.deepEqual(h.runtime.availableReasoningEfforts(h.id), ['none', 'low', 'high', 'max']);
+  assert.equal(h.runtime.reasoningEffort(h.id), 'high');
+  assert.equal((await h.runtime.send(h.id, 'Think', { reasoning: 'medium' })).status, 'complete');
+  assert.equal(h.requests.at(-1).body.reasoning.effort, 'high');
+  // A compatible relay keeps every level until its capabilities are known.
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://relay.example/v1', model: 'deepseek-flash' })).status, 'committed');
+  assert.deepEqual(h.runtime.availableReasoningEfforts(h.id), ['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+});
+
 for (const protocol of ['responses', 'chat-completions']) {
   test(`${protocol}: configuration changes invalidate occupancy calibration until the next provider reply`, async () => {
     const h = await setup(protocol);
@@ -146,7 +237,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     h.failProcess(false);
     await h.runtime.withdraw(h.id);
     await h.runtime.withdraw(h.id);
-    assert.equal(h.runtime.snapshot(h.id).items.length, 2);
+    assert.equal(h.runtime.snapshot(h.id).items.length, 3);
     assert.equal(h.runtime.snapshot(h.id).sessionUsage, 36);
     assert.equal((await h.runtime.withdraw(h.id)).status, 'failed');
     assert.equal(latestTurn((await h.store.readLog(h.id)).records).payload.question, 'legacy');
@@ -247,12 +338,12 @@ test('edited sessions round-trip through export, preserved copy and import with 
 });
 
 for (const protocol of ['responses', 'chat-completions']) {
-  test(`${protocol}: withdrawal restores the preceding checkpoint and switching rebuilds the full portable history`, async () => {
+  test(`${protocol}: withdrawal restores the preceding checkpoint and a readable summary survives a model switch`, async () => {
     const h = await setup(protocol);
     await h.runtime.send(h.id, 'prefix question', { editDraft: draft('prefix question') });
     const checkpoint = async label => {
-      await h.store.append(h.id, 'compaction/start', { range: { from: 0, to: 1 } });
-      await h.store.append(h.id, 'compaction/checkpoint', { range: { from: 0, to: 1 }, checkpoint: { framed: label } });
+      await h.store.append(h.id, 'compaction/start', { range: { from: 0, to: 2 } });
+      await h.store.append(h.id, 'compaction/checkpoint', { range: { from: 0, to: 2 }, checkpoint: { framed: label } });
       await h.store.append(h.id, 'compaction/end', { ok: true });
     };
     await checkpoint('EARLIER SUMMARY');
@@ -263,20 +354,75 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.equal(h.runtime.snapshot(h.id).compaction.active, true);
     await h.runtime.withdraw(h.id);
     assert.equal(h.runtime.stateFor(h.id).compactedSurface.checkpoint.framed, 'EARLIER SUMMARY');
-    assert.equal(h.runtime.snapshot(h.id).items.length, 2);
+    assert.equal(h.runtime.snapshot(h.id).items.length, 3);
     const stored = await h.store.readLog(h.id);
     assert.equal(conversationFromRecords(stored.records).filter(item => item.kind === 'compaction').length, 1);
     const previous = h.runtime.snapshot(h.id).config;
     const calls = h.requests.length;
     assert.equal((await h.runtime.configure(h.id, { model: 'new-model' })).status, 'committed');
-    assert.equal(h.runtime.snapshot(h.id).compaction.active, false);
+    // A framed summary is ordinary text, so the new model keeps using it.
+    assert.equal(h.runtime.snapshot(h.id).compaction.active, true);
     assert.equal(h.requests.length, calls);
-    assert.equal(h.runtime.snapshot(h.id).items.length, 2, 'full local prefix remains available after leaving opaque checkpoint');
+    assert.equal(h.runtime.snapshot(h.id).items.length, 3, 'canonical history stays complete');
     await h.runtime.send(h.id, 'new question', { editDraft: draft('new question') });
     const body = JSON.stringify(h.requests.at(-1).body);
-    assert.match(body, /prefix question/);
-    assert.doesNotMatch(body, /tail question|WITHDRAWN SUMMARY|EARLIER SUMMARY/);
+    assert.match(body, /EARLIER SUMMARY/);
+    assert.doesNotMatch(body, /prefix question|tail question|WITHDRAWN SUMMARY/);
     assert.equal(previous.model, 'one');
+    h.runtime.forget(h.id);
+  });
+
+  test(`${protocol}: selecting another model and back sends the original history and checkpoint`, async () => {
+    const h = await setup(protocol);
+    await h.runtime.send(h.id, 'first question');
+    // A provider reasoning item and an opaque checkpoint belong to model one.
+    const state = h.runtime.stateFor(h.id);
+    const reasoning = protocol === 'responses'
+      ? { type: 'reasoning', id: 'rs_1', summary: [], encrypted_content: 'opaque-one' }
+      : { role: 'assistant', content: 'Thought answer', reasoning_content: 'private chain' };
+    await h.store.append(h.id, 'turn/started', { turnId: 'extra', config: { ...state.config }, question: 'second question', additions: [], rendererVersion: 10 });
+    await h.store.append(h.id, 'turn/accepted', { turnId: 'extra' });
+    await h.store.append(h.id, 'item/input', { items: [protocol === 'responses' ? { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'second question' }] } : { role: 'user', content: 'second question' }] });
+    await h.store.append(h.id, 'item/output', { item: reasoning });
+    await h.store.append(h.id, 'turn/finished', { turnId: 'extra', state: 'complete', text: 'Thought answer' });
+    await h.runtime.load(h.id);
+    await h.runtime.send(h.id, 'direct', { editDraft: draft('direct') });
+    const direct = h.requests.at(-1).body;
+    await h.runtime.withdraw(h.id);
+    assert.equal((await h.runtime.configure(h.id, { model: 'two' })).status, 'committed');
+    assert.equal((await h.runtime.configure(h.id, { model: 'one' })).status, 'committed');
+    await h.runtime.send(h.id, 'direct', { editDraft: draft('direct') });
+    assert.deepEqual(h.requests.at(-1).body, direct, 'no request was made in between, so model one sees the same request');
+    assert.match(JSON.stringify(direct), /opaque-one|private chain/);
+    // Model two drops the other model's provider-specific parts.
+    await h.runtime.withdraw(h.id);
+    assert.equal((await h.runtime.configure(h.id, { model: 'two' })).status, 'committed');
+    await h.runtime.send(h.id, 'on two', { editDraft: draft('on two') });
+    assert.doesNotMatch(JSON.stringify(h.requests.at(-1).body), /opaque-one|private chain/);
+    h.runtime.forget(h.id);
+  });
+
+  test(`${protocol}: an opaque checkpoint applies only to the connection that produced it`, async () => {
+    const h = await setup(protocol);
+    await h.runtime.send(h.id, 'prefix question');
+    await h.store.append(h.id, 'compaction/start', { range: { from: 0, to: 2 } });
+    await h.store.append(h.id, 'compaction/checkpoint', { range: { from: 0, to: 2 }, checkpoint: {}, providerOutput: [{ type: 'compaction', encrypted_content: 'OPAQUE-ONE' }] });
+    await h.store.append(h.id, 'compaction/end', { ok: true });
+    await h.runtime.load(h.id);
+    assert.equal(h.runtime.snapshot(h.id).compaction.active, true);
+    assert.equal((await h.runtime.configure(h.id, { model: 'two' })).status, 'committed');
+    assert.equal(h.runtime.snapshot(h.id).compaction.active, false);
+    await h.runtime.send(h.id, 'on two', { editDraft: draft('on two') });
+    const two = JSON.stringify(h.requests.at(-1).body);
+    assert.match(two, /prefix question/);
+    assert.doesNotMatch(two, /OPAQUE-ONE/);
+    await h.runtime.withdraw(h.id);
+    assert.equal((await h.runtime.configure(h.id, { model: 'one' })).status, 'committed');
+    assert.equal(h.runtime.snapshot(h.id).compaction.active, true);
+    await h.runtime.send(h.id, 'back on one', { editDraft: draft('back on one') });
+    const one = JSON.stringify(h.requests.at(-1).body);
+    assert.match(one, /OPAQUE-ONE/);
+    assert.doesNotMatch(one, /prefix question/);
     h.runtime.forget(h.id);
   });
 

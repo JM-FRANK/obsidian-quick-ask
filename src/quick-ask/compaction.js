@@ -38,6 +38,7 @@ function buildSummaryInstruction({ hasEarlierCheckpoint = false } = {}) {
     "Produce one consolidated checkpoint using exactly these sections:",
     sections,
     "Do not list a file inventory; it is appended deterministically.",
+    "Do not call tools.",
     // An earlier checkpoint inside the range is consolidated, not nested.
     hasEarlierCheckpoint
       ? "An earlier compacted summary is included above. Merge its still-valid facts with the newer history into one replacement summary; do not nest or quote the earlier summary."
@@ -186,10 +187,11 @@ class CompactionTransaction {
     return this.record;
   }
 
-  async commit({ checkpoint, estimatedAfter, usage = null, providerOutput = null }) {
+  async commit({ checkpoint, estimatedAfter, usage = null, providerOutput = null, references = null }) {
     if (!this.record) throw new Error("no compaction transaction is open");
     if (!shrinkGate({ before: this.record.estimatedBefore, after: estimatedAfter })) {
-      await this.fail({ code: "NO_SHRINK", message: "the checkpoint was not smaller than the content it replaces" });
+      // The provider still billed this request, so its usage is kept.
+      await this.fail({ code: "NO_SHRINK", message: "the checkpoint was not smaller than the content it replaces" }, { usage });
       return { status: "rejected", reason: "no-shrink" };
     }
     const checkpointRecord = {
@@ -206,6 +208,8 @@ class CompactionTransaction {
       // The raw provider output is transport state required for replay.
       providerOutput,
       checkpoint,
+      // Tracked paths at compaction, sent before the checkpoint from now on.
+      ...(Array.isArray(references) ? { references } : {}),
     };
     await this.sessionStore.append(this.sessionId, "compaction/checkpoint", checkpointRecord);
     await this.sessionStore.append(this.sessionId, "compaction/end", {
@@ -220,11 +224,12 @@ class CompactionTransaction {
     return { status: "committed", checkpoint: checkpointRecord, record: committed };
   }
 
-  async fail(error) {
+  async fail(error, { usage = null } = {}) {
     await this.sessionStore.append(this.sessionId, "compaction/end", {
       ok: false,
       error: error ? { code: error.code ?? "ERROR", message: error.message ?? String(error) } : null,
       range: this.record?.range ?? null,
+      ...(usage ? { usage } : {}),
     });
     this.record = null;
     return { status: "failed" };

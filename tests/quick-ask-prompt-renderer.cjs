@@ -1,6 +1,7 @@
 // quick-ask-suite: portable
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { messageText } = require('../src/quick-ask/protocol');
 const {
   RENDERER_VERSION,
   escapeAttribute,
@@ -15,10 +16,10 @@ const {
 // model. Expected values are literal contracts, including historical golden
 // instructions; none are recomputed using the production renderer.
 
-test('the default rendering keeps the original version 1 bytes and the latest version is 9', () => {
+test('the default rendering keeps the original version 1 bytes and the latest version is 10', () => {
   // Version 1 stays reachable for callers that predate the line-numbering
   // follow-up; new requests select the latest explicitly (QA-007).
-  assert.equal(RENDERER_VERSION, 9);
+  assert.equal(RENDERER_VERSION, 10);
   const legacy = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 1 });
   assert.equal(legacy[0].content[0].text.includes('1 | alpha'), false);
   const latest = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 2 });
@@ -328,7 +329,7 @@ test('new-install display and Restore default use the latest default role in bot
       assert.equal(config.systemPrompt, '');
       const instructions = buildInstructions({ rendererVersion: RENDERER_VERSION, customSystemPrompt: config.systemPrompt });
       const body = protocolFor(config).buildRequestBody({ model: 'm', instructions, input: [] });
-      assert.equal(protocol === 'responses' ? body.instructions : body.messages[0].content, buildInstructions({ rendererVersion: RENDERER_VERSION }));
+      assert.equal(messageText((body.input ?? body.messages)[0]), buildInstructions({ rendererVersion: RENDERER_VERSION }));
     }
   }
 });
@@ -391,7 +392,7 @@ test('opening and manager-driven refresh preserve defaults with eager control ca
       assert.equal(values.quickAsk.systemPrompt, '');
       const instructions = buildInstructions({ rendererVersion: 3, customSystemPrompt: values.quickAsk.systemPrompt });
       const body = protocolFor({ protocol }).buildRequestBody({ instructions, input: [] });
-      assert.equal(protocol === 'responses' ? body.instructions : body.messages[0].content, historicalInstructions[1]);
+      assert.equal(messageText((body.input ?? body.messages)[0]), historicalInstructions[1]);
     };
     assertDefault();
     await manager.run({ type: 'rename', id: 'default', name: 'Renamed default' });
@@ -425,7 +426,7 @@ test('opening and manager-driven refresh preserve defaults with eager control ca
 test('renderer 4 appends the requested default role rule and preserves custom roles', () => {
   const sentence = 'Unless explicitly requested by the user, you must not include any line-number-related information in your responses.';
   const { DEFAULT_ROLE_INSTRUCTIONS } = require('../src/quick-ask/prompt-renderer');
-  assert.equal(RENDERER_VERSION, 9);
+  assert.equal(RENDERER_VERSION, 10);
   assert.equal(DEFAULT_ROLE_INSTRUCTIONS, `${expectedRole} ${sentence}`);
   const instructions = buildInstructions({ rendererVersion: 4 });
   assert.ok(instructions.includes(`${expectedRole} ${sentence}`));
@@ -459,7 +460,7 @@ test('renderer 5 adds the exact approved format rules to default and custom role
     assert.equal(current, expected);
     for (const protocol of ['responses', 'chat-completions']) {
       const body = protocolFor({ protocol }).buildRequestBody({ model: 'm', instructions: current, input: [] });
-      assert.equal(protocol === 'responses' ? body.instructions : body.messages[0].content, expected);
+      assert.equal(messageText((body.input ?? body.messages)[0]), expected);
     }
     for (const rendererVersion of [1, 2, 3, 4]) {
       const historical = buildInstructions({ rendererVersion, customSystemPrompt });
@@ -503,7 +504,7 @@ test('renderer 9 appends only the approved Mermaid math rule for default and cus
     }
     for (const protocol of ['responses', 'chat-completions']) {
       const body = protocolFor({ protocol }).buildRequestBody({ model: 'm', instructions: current, input: [] });
-      assert.equal(protocol === 'responses' ? body.instructions : body.messages[0].content, current);
+      assert.equal(messageText((body.input ?? body.messages)[0]), current);
     }
   }
 });
@@ -519,4 +520,15 @@ test('renderer 8 writes exactly the approved tool guidance for default and custo
     assert.equal(current.includes('Use only tools declared in this request.'), false);
     assert.equal(previous.includes(imageGuide), false);
   }
+});
+
+test('renderer 10 switches web search by history messages and keeps renderer 9 bytes', () => {
+  const { renderSearchState } = require('../src/quick-ask/prompt-renderer');
+  assert.equal(renderSearchState(false), '<web_search enabled="false" />');
+  assert.equal(renderSearchState(true), '<web_search enabled="true" />');
+  const latest = buildInstructions({ rendererVersion: 10 });
+  assert.ok(latest.startsWith('Quick Ask sets web search availability with <web_search enabled="true|false" /> messages; the latest one applies until the next.'));
+  assert.equal(latest.includes('Without a declared search tool'), false);
+  assert.ok(buildInstructions({ rendererVersion: 9 }).startsWith('When a web search tool is declared'));
+  assert.equal(buildInstructions({ rendererVersion: 10 }).slice(latest.indexOf('\n')), buildInstructions({ rendererVersion: 9 }).slice(buildInstructions({ rendererVersion: 9 }).indexOf('\n')));
 });

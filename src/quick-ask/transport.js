@@ -56,10 +56,11 @@ function buildRequestBody({
   maxOutputTokens,
   reasoningEffort,
 } = {}) {
+  // Put reusable instructions ahead of the replayed history on the wire.
+  const history = typeof input === "string" ? [responsesUserMessage(input)] : input ?? [];
   const body = {
     model,
-    instructions,
-    input,
+    input: instructions ? [responsesInputMessage("system", instructions), ...history] : input,
     tool_choice: toolChoice ?? "auto",
     parallel_tool_calls: parallelToolCalls ?? true,
     truncation: "disabled",
@@ -105,10 +106,14 @@ function responsesResponseUrl(baseUrl, responseId) {
   return `${baseUrl}${RESPONSES_PATH}/${encodeURIComponent(responseId)}`;
 }
 
-// One user or assistant message item. `input_text` and `output_text` are the
-// Responses content-part types for a request and a stored answer.
+// `input_text` and `output_text` are the Responses content-part types for
+// a request and a stored answer.
+function responsesInputMessage(role, text) {
+  return { type: "message", role, content: [{ type: "input_text", text }] };
+}
+
 function responsesUserMessage(text) {
-  return { type: "message", role: "user", content: [{ type: "input_text", text }] };
+  return responsesInputMessage("user", text);
 }
 
 function responsesAssistantMessage(text) {
@@ -266,12 +271,10 @@ function responsesUsageTotalTokens(usage) {
   return usage?.total_tokens;
 }
 
-function responsesUsageCachedInputTokens(usage) {
-  return usage?.input_tokens_details?.cached_tokens;
-}
-
+// Responses reports reasoning under output details. The top-level field is
+// kept for records written by older relays and fixtures.
 function responsesUsageReasoningTokens(usage) {
-  return usage?.reasoning_tokens;
+  return usage?.output_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens;
 }
 
 // The counting endpoint returns its count at the top level rather than inside
@@ -1412,7 +1415,6 @@ module.exports = {
   responsesUsageInputTokens,
   responsesUsageOutputTokens,
   responsesUsageTotalTokens,
-  responsesUsageCachedInputTokens,
   responsesUsageReasoningTokens,
   responsesInputTokenCount,
 };

@@ -19,6 +19,8 @@ permissions:
 env:
   QUICK_ASK_RELEASE_TAG: ${{ inputs.release_tag }}
   QUICK_ASK_PRERELEASE: ${{ inputs.prerelease }}
+  # The release is built in a directory holding only the recorded source files.
+  STAGE: ${{ github.workspace }}/../quick-ask-release-stage
 jobs:
   draft:
     runs-on: ubuntu-latest
@@ -28,24 +30,29 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Stage the recorded source
+        run: node scripts/quick-ask-release.cjs --stage "$STAGE"
       - run: npm ci
+        working-directory: ${{ env.STAGE }}
       - name: Rebuild installation assets
         run: npm run build
+        working-directory: ${{ env.STAGE }}
       - run: npm test
-      - run: npm run release:check
+        working-directory: ${{ env.STAGE }}
+      - run: node scripts/quick-ask-release.cjs --check --from "$STAGE"
       - name: Attest the exact installation files
         if: ${{ !github.event.repository.private }}
         uses: actions/attest@v4
         with:
           subject-path: |
-            main.js
-            manifest.json
-            styles.css
+            ${{ env.STAGE }}/main.js
+            ${{ env.STAGE }}/manifest.json
+            ${{ env.STAGE }}/styles.css
       - name: Record private preparation limitation
         if: ${{ github.event.repository.private }}
         run: echo 'Private preparation draft; rerun after making the repository public to attest the installation assets.' >> "$GITHUB_STEP_SUMMARY"
       - name: Create or refresh draft from the same files
-        run: npm run release:draft
+        run: node scripts/quick-ask-release.cjs --from "$STAGE"
         env:
           GH_TOKEN: ${{ github.token }}
           QUICK_ASK_ATTESTED: ${{ !github.event.repository.private }}

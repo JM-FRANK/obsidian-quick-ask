@@ -50,7 +50,7 @@ function sessionUsage(records = []) {
     const p = record.payload ?? {};
     if (record.kind === 'turn/started') usage = createTurnUsage();
     if (record.kind === 'turn/usage') usage.record(p, { attemptId: p.attemptId ?? `attempt-${usage.attempts() + 1}` });
-    if (record.kind === 'compaction/checkpoint' && p.usage) total.addTurn(compactionUsage(p.usage));
+    if ((record.kind === 'compaction/checkpoint' || (record.kind === 'compaction/end' && p.ok === false)) && p.usage) total.addTurn(compactionUsage(p.usage));
     if (record.kind === 'turn/finished') {
       if (Array.isArray(p.usageSamples)) {
         usage = createTurnUsage();
@@ -87,13 +87,20 @@ function inheritSessionRole(defaults, current) {
   return { ...defaults, systemPrompt: current.systemPrompt ?? '',
     systemProfileId: current.systemProfileId ?? null, systemProfileName: current.systemProfileName ?? null };
 }
+const CONNECTION_KEYS = ['baseUrl', 'secretId', 'model'];
 function changedConnection(a, b) {
-  return ['baseUrl', 'secretId', 'model'].some(key => a?.[key] !== b?.[key]);
+  return CONNECTION_KEYS.some(key => a?.[key] !== b?.[key]);
 }
-function portableItems(items, protocol, copy = () => {}) {
+// Identifies the connection whose provider-specific items a request may replay.
+function connectionKey(config) {
+  return JSON.stringify(CONNECTION_KEYS.map(key => config?.[key] ?? null));
+}
+// `keep` marks items sent unchanged because they belong to the target connection.
+function portableItems(items, protocol, copy = () => {}, keep = () => false) {
   const projected = [];
   for (const [index, item] of items.entries()) {
     let next;
+    if (keep(item, index)) { projected.push(item); continue; }
     if (protocol === 'responses') {
       if (item.type === 'message') {
         if (!['user', 'assistant'].includes(item.role) || !Array.isArray(item.content)) throw new Error('HISTORY_INCOMPATIBLE');
@@ -106,7 +113,7 @@ function portableItems(items, protocol, copy = () => {}) {
         next = { type: 'message', role: item.role, content };
       } else if (item.type === 'function_call') next = { type: item.type, call_id: item.call_id, name: item.name, arguments: item.arguments };
       else if (item.type === 'function_call_output') next = { type: item.type, call_id: item.call_id, output: item.output };
-      else if (['reasoning', 'web_search_call', 'compaction'].includes(item.type)) continue;
+      else if (['reasoning', 'web_search_call', 'compaction', 'configuration_update'].includes(item.type)) continue;
       else throw new Error('HISTORY_INCOMPATIBLE');
     } else {
       if (!['user', 'assistant', 'tool'].includes(item.role)) throw new Error('HISTORY_INCOMPATIBLE');
@@ -138,4 +145,4 @@ function portableItems(items, protocol, copy = () => {}) {
   if (pending.size) throw new Error('HISTORY_INCOMPATIBLE');
   return projected;
 }
-module.exports = { effectiveRecords, latestTurn, recoverableDraft, restoredDraft, sessionUsage, modelChoices, selectionLabel, changedConnection, portableItems, inheritSessionRole, compactionUsage, hasPendingDraft, legacyRoleProfile };
+module.exports = { effectiveRecords, latestTurn, recoverableDraft, restoredDraft, sessionUsage, modelChoices, selectionLabel, changedConnection, connectionKey, portableItems, inheritSessionRole, compactionUsage, hasPendingDraft, legacyRoleProfile };

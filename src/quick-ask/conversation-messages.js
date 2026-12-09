@@ -32,7 +32,7 @@ function legacyConversationFromRecords(records) {
         if (!isMessage(item)) continue;
         const text = messageText(item);
         // Context envelopes are data, even when a selection contains tag-like text.
-        if (String(text).trim().startsWith("<quick_ask_context>")) continue;
+        if (String(text).trim().startsWith("<quick_ask_context>") || payload.searchState?.index === position) continue;
         const question = questionFromInput(text);
         const images = position === items.length - 1 ? payload.images : null;
         if (question !== null || images?.length || selections.length) {

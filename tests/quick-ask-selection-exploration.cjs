@@ -46,10 +46,10 @@ function setup(protocol, fetch, readNote, snapshot, request = () => assert.fail(
 
 function messages(protocol, body, instructions) {
   if (protocol === "responses") {
-    assert.equal(body.instructions, instructions);
+    assert.deepEqual(body.input[0], { type: "message", role: "system", content: [{ type: "input_text", text: instructions }] });
     assert.equal(body.store, false);
     assert.equal(body.previous_response_id, undefined);
-    return body.input.map(item => [item.role, item.content.map(block => block.text).join("")]);
+    return body.input.slice(1).map(item => [item.role, item.content.map(block => block.text).join("")]);
   }
   assert.deepEqual(body.messages[0], { role: "system", content: instructions });
   return body.messages.slice(1).map(item => [item.role, item.content]);
