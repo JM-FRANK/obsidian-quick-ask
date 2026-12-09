@@ -30,9 +30,9 @@ function wireCalls(calls) {
 
 function createToolLoop({ executor, tracker = null, config = {} }) {
 
-  function beginQuestion({ allowlist = [], imageAllowlist = [] } = {}) {
+  function beginQuestion({ allowlist = [], imageAllowlist = [], documentAllowlist = allowlist } = {}) {
     return {
-      state: executor.createQuestionState({ allowlist, imageAllowlist }),
+      state: executor.createQuestionState({ allowlist, imageAllowlist, documentAllowlist }),
       statuses: [],
     };
   }
@@ -60,9 +60,10 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
       question.statuses.push(result.search ? { kind: "search", ok: result.ok, code: result.result?.code, sources: result.result?.sources ?? [] } : result.ok
         ? { kind: "read", path: result.path }
         : { kind: "error", path: result.path, output: result.output });
-      // A successful read refreshes the synchronization baseline of a still
-      // tracked file, and never restores tracking for a removed File Row.
-      if (result.ok && !result.search && !result.image && tracker?.applyFullFileResult) tracker.applyFullFileResult(result.path, result.output);
+      if (result.ok && !result.search && !result.image) {
+        tracker?.applyFullFileResult?.(result.path, result.output);
+        question.state.documentAllowlist?.add(result.path);
+      }
     }
     return {
       items: protocolFor(config).toolContinuationItems({

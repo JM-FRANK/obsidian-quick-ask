@@ -2,12 +2,15 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EditorState } = require("@codemirror/state");
-const { captureFromState } = require("../src/quick-ask/drag-source");
+const { captureFromState, validateDrop } = require("../src/quick-ask/drag-source");
 const { createSelectionExploration } = require("../src/quick-ask/selection-exploration");
 const { createSelectionStore, createSelectionHistory, measureBytes, createByteMeter, utf8Length, countUtf8Bytes, SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES } = require("../src/quick-ask/selection-state");
 const { highlightSlot } = require("../src/quick-ask/selection-popup");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS } = require("../src/quick-ask/selection-prompts");
+const { renderContextEnvelope, RENDERER_VERSION } = require("../src/quick-ask/prompt-renderer");
+const { withSelectionUnits } = require("../src/quick-ask/selection-position");
 const { applyQuickAskPatch, normalizeQuickAskSettings } = require("../src/quick-ask/settings");
+const { createContextTracker } = require("../src/quick-ask/tracking");
 const { MAX_ATTEMPTS } = require("../src/quick-ask/transport");
 
 const BASE = "https://example.invalid/v1";
@@ -19,6 +22,18 @@ const QUESTIONS = ["What sets the width?", "What is measured?", "What changes wi
 const ROOT = { kind: "selection", text: "original selection" };
 const scheduler = { delay: () => 1, cancelDelay() {} };
 const sse = value => `data: ${typeof value === "string" ? value : JSON.stringify(value)}\n\n`;
+const context = mutation => ["user", renderContextEnvelope([mutation], { rendererVersion: RENDERER_VERSION })];
+const noteContext = context({ kind: "file", path: PATH, text: NOTE });
+const rootContext = context({ kind: "selection", path: PATH, text: ROOT.text });
+const rootQuestion = ["user", "Explain the selected text."];
+
+function captureSelection(doc = NOTE) {
+  const from = doc.indexOf(ROOT.text);
+  const state = EditorState.create({ doc }).update({
+    selection: { anchor: from + ROOT.text.length, head: from },
+  }).state;
+  return captureFromState({ state, info: { file: { path: PATH } } });
+}
 
 function stream(protocol, parts) {
   if (protocol === "responses") {
@@ -83,16 +98,16 @@ for (const protocol of ["responses", "chat-completions"]) {
       return { status: 200, body: streams.shift() };
     }, () => { reads += 1; return files.get(PATH); });
 
-    const from = NOTE.indexOf(ROOT.text);
-    const state = EditorState.create({ doc: NOTE }).update({
-      selection: { anchor: from + ROOT.text.length, head: from },
-    }).state;
-    const selection = captureFromState({ state, info: { file: { path: PATH } } });
+    const selection = captureSelection();
     assert.equal(selection.text, ROOT.text);
     assert.equal(selection.path, PATH);
+    const { from, to, startLine, startColumn } = selection;
+    const history = createSelectionHistory(selection.text, null, { from, to, startLine, startColumn });
+    const rootTurn = history.active;
+    const send = (turn, onText, onReasoning) => exploration.answer(turn, history.ancestors(turn.parentId), onText, onReasoning);
     const deltas = [];
     const reasoning = [];
-    const root = await exploration.answer({ kind: "selection", text: selection.text }, null, text => deltas.push(text),
+    const root = await send(rootTurn, text => deltas.push(text),
       text => reasoning.push(text));
     assert.equal(root.status, "completed");
     assert.equal(root.text, "# Root");
@@ -101,36 +116,131 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.deepEqual(root.suggestions, QUESTIONS);
     assert.ok(deltas.includes("# Root"));
     assert.ok(deltas.every(text => !text.includes(PRIVATE) && !text.includes("<!--")));
-    const rootTurn = { ...ROOT, answer: root.text, reasoning: root.reasoning };
-    const first = { kind: "question", text: "First branch question" };
-    const sibling = { kind: "question", text: "Second branch question", quote: { text: "Root", offset: 0 } };
-    const firstAnswer = await exploration.answer(first, rootTurn);
+    Object.assign(rootTurn, { answer: root.text, status: root.status, reasoning: root.reasoning, suggestions: root.suggestions });
+    const first = history.followUp(rootTurn.id, "question", "First branch question", { text: "Root", offset: 2 });
+    const sibling = history.followUp(rootTurn.id, "question", "Second branch question");
+    const firstAnswer = await send(first);
+    Object.assign(first, { answer: firstAnswer.text, status: firstAnswer.status, reasoning: firstAnswer.reasoning });
     assert.deepEqual(firstAnswer.suggestions, []);
-    assert.deepEqual(await exploration.suggest({ ...first, answer: firstAnswer.text }), QUESTIONS);
-    await exploration.answer(sibling, rootTurn);
-    await exploration.answer({ kind: "selection", text: "selected answer passage" }, { ...first, answer: firstAnswer.text });
+    first.suggestions = await exploration.suggest(first);
+    assert.deepEqual(first.suggestions, QUESTIONS);
+    await send(sibling);
+    const nested = history.followUp(first.id, "selection", "First branch", { text: "First branch", offset: 0 });
+    await send(nested);
     exploration.close();
 
-    const note = ["user", `Markdown note (${PATH}):\n\n${NOTE}`];
-    const rootQuestion = ["user", "Explain the selected text:\n\noriginal selection"];
-    assert.deepEqual(messages(protocol, captured[0], ANSWER_INSTRUCTIONS), [note, rootQuestion]);
-    assert.deepEqual(messages(protocol, captured[1], ANSWER_INSTRUCTIONS), [
-      note, rootQuestion, ["assistant", "# Root"], ["user", "Answer this follow-up question:\n\nFirst branch question"],
+    const vault = { readText: async path => files.get(path), resolveRole: () => "markdown" };
+    const tracker = createContextTracker({ vault });
+    const dropped = await validateDrop({ capture: selection, vault });
+    assert.equal(dropped.accepted, true);
+    assert.equal(tracker.stageSelection(dropped.selection).staged, true);
+    const [sidebarNote, sidebarSelection] = withSelectionUnits(await tracker.mutationsForSend());
+    assert.equal(sidebarNote.kind, "file");
+    assert.equal(sidebarSelection.kind, "selection");
+    assert.match(context(sidebarSelection)[1], /start_line="3" start_unit="5" line_origin="current"/);
+    const rootMessages = messages(protocol, captured[0], ANSWER_INSTRUCTIONS);
+    assert.deepEqual(rootMessages, [noteContext, context(sidebarSelection), rootQuestion]);
+    assert.deepEqual(rootMessages[0], context(sidebarNote));
+    const firstMessages = messages(protocol, captured[1], ANSWER_INSTRUCTIONS);
+    assert.deepEqual(firstMessages, [
+      ...rootMessages, ["assistant", "# Root"],
+      ["user", "Answer this follow-up question:\n\nFirst branch question\n\nQuoted passage from your answer immediately before this question:\n\nRoot"],
     ]);
     assert.deepEqual(messages(protocol, captured[2], SUGGESTION_INSTRUCTIONS), [
       ["user", first.text], ["assistant", "First branch"],
     ]);
     assert.deepEqual(messages(protocol, captured[3], ANSWER_INSTRUCTIONS), [
-      note, rootQuestion, ["assistant", "# Root"], ["user", "Answer this follow-up question:\n\nSecond branch question\n\nQuoted passage from the preceding answer:\n\nRoot"],
+      ...rootMessages, ["assistant", "# Root"], ["user", "Answer this follow-up question:\n\nSecond branch question"],
     ]);
     assert.deepEqual(messages(protocol, captured[4], ANSWER_INSTRUCTIONS), [
-      note, ["user", "Answer this follow-up question:\n\nFirst branch question"], ["assistant", "First branch"],
-      ["user", "Explain the selected text:\n\nselected answer passage"],
+      ...firstMessages, ["assistant", "First branch"],
+      ["user", "Explain this passage from your answer immediately before this question:\n\nFirst branch"],
     ]);
+    const input = captured.map(body => body.input ?? body.messages);
+    for (const [child, parent] of [[1, 0], [4, 1]]) {
+      assert.equal(JSON.stringify(input[child].slice(0, -2)), JSON.stringify(input[parent]));
+      assert.ok(!JSON.stringify(input[child]).includes(PRIVATE));
+      assert.ok(QUESTIONS.every(question => !JSON.stringify(input[child]).includes(question)));
+    }
+    assert.match(ANSWER_INSTRUCTIONS, /your answer immediately before that question/);
+    assert.match(ANSWER_INSTRUCTIONS, /<quick_ask_context>.*"N \| ".*start_line.*start_unit.*line_origin/);
+    assert.match(ANSWER_INSTRUCTIONS, /Unless explicitly requested by the user, you must not include any line-number-related information in your responses\./);
+    assert.doesNotMatch(ANSWER_INSTRUCTIONS, /get-full-file|\bdiffs?\b/i);
     assert.equal(reads, 1);
     assert.deepEqual([...files], original);
   });
 }
+
+test("root location is recomputed against the note snapshot when the captured offsets still match", async () => {
+  const { from, to, startLine, startColumn } = captureSelection();
+  const note = NOTE.slice(0, from).replaceAll("\n", " ") + NOTE.slice(from);
+  const exploration = setup("responses", async () => ({ status: 200, body: stream("responses", ["Answer"]) }), () => note);
+  const result = await exploration.answer({ ...ROOT, source: { from, to, startLine, startColumn } });
+  assert.equal(result.status, "completed");
+  assert.deepEqual(exploration.snapshot().rootPosition, { startLine: 1, startColumn: from, startUnit: 7, lineOrigin: "current" });
+});
+
+test("a stale root range keeps its captured line and column; Reading View has no position", async () => {
+  const { from, to, startLine, startColumn } = captureSelection();
+  const note = NOTE.replace(ROOT.text, "changed selection") + ROOT.text;
+  const inputs = [];
+  const fetch = async (_url, { body }) => {
+    inputs.push(messages("chat-completions", JSON.parse(body), ANSWER_INSTRUCTIONS));
+    return { status: 200, body: stream("chat-completions", ["Answer"]) };
+  };
+  const live = setup("chat-completions", fetch, () => note);
+  assert.equal((await live.answer({ ...ROOT, source: { from, to, startLine, startColumn } })).status, "completed");
+  assert.deepEqual(live.snapshot().rootPosition, { startLine, startColumn, startUnit: null, lineOrigin: "capture" });
+  assert.match(inputs[0][1][1], /start_line="3" start_unit="unknown" line_origin="capture">\n3 \| original selection\n/);
+
+  const reading = setup("chat-completions", fetch, () => note);
+  assert.equal((await reading.answer(ROOT)).status, "completed");
+  assert.deepEqual(inputs[1][1], rootContext);
+  assert.match(inputs[1][1][1], /start_line="unknown" start_unit="unknown" line_origin="capture">\noriginal selection\n/);
+});
+
+for (const protocol of ["responses", "chat-completions"]) {
+  test(`provider context errors retain HTTP status and provider text with ${protocol}`, async () => {
+    let attempts = 0;
+    const message = "This model's maximum context length is 100 tokens.";
+    const exploration = setup(protocol, async () => {
+      attempts++;
+      return { status: 400, text: async () => JSON.stringify({ error: { code: "context_length_exceeded", message } }) };
+    }, () => NOTE);
+    const result = await exploration.answer(ROOT);
+    assert.equal(result.status, "failed");
+    assert.equal(result.error, "request");
+    assert.equal(result.detail, `HTTP 400: ${message}`);
+    assert.equal(attempts, 1);
+  });
+}
+
+test("unexpected request errors reach the popup result with their original message", async () => {
+  const timers = { ...scheduler, delay() { throw new Error("Could not schedule the request"); } };
+  const exploration = setup("responses", () => assert.fail("Unexpected request"), () => NOTE, undefined, undefined, timers);
+  const result = await exploration.answer(ROOT);
+  assert.equal(result.status, "failed");
+  assert.equal(result.error, "request");
+  assert.equal(result.detail, "Could not schedule the request");
+});
+
+test("a note read failure retains its original message and can be retried", async () => {
+  let reads = 0;
+  let sends = 0;
+  const exploration = setup("responses", async () => {
+    sends++;
+    return { status: 200, body: stream("responses", ["Answer"]) };
+  }, () => {
+    if (++reads === 1) throw new Error("Permission denied reading the note");
+    return NOTE;
+  });
+  assert.deepEqual(await exploration.answer(ROOT), {
+    status: "failed", error: "note", detail: "Permission denied reading the note",
+  });
+  assert.equal(sends, 0);
+  assert.equal((await exploration.answer(ROOT)).status, "completed");
+  assert.deepEqual([reads, sends], [2, 1]);
+});
 
 test("closing aborts every active answer and suggestion request and blocks further sends", async () => {
   const signals = [];
@@ -143,7 +253,7 @@ test("closing aborts every active answer and suggestion request and blocks furth
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   }, () => NOTE);
-  const turn = exploration.answer(ROOT, null, () => assert.fail("Unexpected text"));
+  const turn = exploration.answer(ROOT, [], () => assert.fail("Unexpected text"));
   const suggestions = exploration.suggest({ ...ROOT, answer: "An answer" });
   await started;
   exploration.close();
@@ -179,29 +289,34 @@ test("suspending cancels the old stream and restoring keeps its note snapshot", 
   const read = () => { reads += 1; return source; };
   const exploration = setup("responses", fetch, read);
 
-  const root = await exploration.answer(ROOT);
-  const parent = { ...ROOT, answer: root.text };
-  const old = exploration.answer({ kind: "question", text: "Old follow-up" }, parent, text => painted.push(text));
+  const { from, to, startLine, startColumn } = captureSelection();
+  const history = createSelectionHistory(ROOT.text, null, { from, to, startLine, startColumn });
+  const root = await exploration.answer(history.active);
+  const parent = Object.assign(history.active, { answer: root.text, status: root.status });
+  const old = exploration.answer({ kind: "question", text: "Old follow-up" }, [parent], text => painted.push(text));
   await hasPartial;
 
   source = "Edited after opening the popup";
   const store = createSelectionStore();
-  store.save(1, PATH, "Root", exploration.snapshot());
+  store.save(1, PATH, "Root", { request: exploration.snapshot(), history: history.suspend() });
   exploration.close();
   assert.equal(requests[1].signal.aborted, true);
   const { snapshot } = store.take(1);
-  assert.equal(Object.hasOwn(snapshot.connection, "apiKey"), false);
-  const resumed = setup("chat-completions", fetch, read, snapshot);
-  const current = await resumed.answer({ kind: "question", text: "New follow-up" }, parent);
+  assert.equal(Object.hasOwn(snapshot.request.connection, "apiKey"), false);
+  assert.deepEqual(snapshot.request.rootPosition, { startLine: 3, startColumn, startUnit: 5, lineOrigin: "current" });
+  const resumed = setup("chat-completions", fetch, read, snapshot.request);
+  const restoredHistory = createSelectionHistory(null, snapshot.history);
+  assert.deepEqual(restoredHistory.active.source, { from, to, startLine, startColumn });
+  const current = await resumed.answer({ kind: "question", text: "New follow-up" }, [restoredHistory.active]);
   releaseLate();
   assert.deepEqual(await old, { status: "aborted" });
   assert.deepEqual(painted, ["A partial answer"]);
   assert.equal(current.text, "New answer");
   assert.equal(requests[2].signal.aborted, false);
   assert.equal(reads, 1);
+  assert.deepEqual(resumed.snapshot().rootPosition, snapshot.request.rootPosition);
   assert.deepEqual(messages("responses", requests[2].body, ANSWER_INSTRUCTIONS), [
-    ["user", `Markdown note (${PATH}):\n\n${NOTE}`],
-    ["user", "Explain the selected text:\n\noriginal selection"],
+    ...messages("responses", requests[0].body, ANSWER_INSTRUCTIONS),
     ["assistant", "Root answer"],
     ["user", "Answer this follow-up question:\n\nNew follow-up"],
   ]);
@@ -229,19 +344,19 @@ test("stopping one answer keeps its text and leaves the exploration usable", asy
   }, () => NOTE);
   const stop = new AbortController();
   const painted = [];
-  const stopped = exploration.answer(ROOT, null, text => painted.push(text), null, stop.signal);
+  const stopped = exploration.answer(ROOT, [], text => painted.push(text), null, stop.signal);
   await hasPartial;
   stop.abort();
   release();
   assert.deepEqual(await stopped, { status: "aborted" });
   assert.equal(signals[0].aborted, true);
   assert.deepEqual(painted, ["Partial"]);
-  const next = await exploration.answer(ROOT, null, null, null, new AbortController().signal);
+  const next = await exploration.answer(ROOT, [], null, null, new AbortController().signal);
   assert.equal(next.status, "completed");
   assert.equal(next.text, "Next answer");
   assert.equal(signals[1].aborted, false);
   // Closing still reaches a request that has its own stop signal.
-  const pending = exploration.answer(ROOT, null, null, null, new AbortController().signal);
+  const pending = exploration.answer(ROOT, [], null, null, new AbortController().signal);
   while (signals.length < 3) await new Promise(resolve => setImmediate(resolve));
   exploration.close();
   assert.deepEqual(await pending, { status: "aborted" });
@@ -299,11 +414,11 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.deepEqual([count.streams, requests.length, timers.delays.length], [1, 1, 1]);
     assert.equal(requests[0].stream, undefined);
     assert.deepEqual(messages(protocol, requests[0], ANSWER_INSTRUCTIONS),
-      [["user", `Markdown note (${PATH}):\n\n${NOTE}`], ["user", "Explain the selected text:\n\noriginal selection"]]);
+      [noteContext, rootContext, rootQuestion]);
     assert.equal(exploration.snapshot().nonStreaming, true);
     // Later answers and suggestion requests skip the failing stream.
     const followUp = { kind: "question", text: "Why?" };
-    const second = await exploration.answer(followUp, { ...ROOT, answer: first.text });
+    const second = await exploration.answer(followUp, [{ ...ROOT, answer: first.text }]);
     assert.equal(second.text, "Plain answer 2");
     assert.deepEqual(await exploration.suggest({ ...followUp, answer: second.text }), QUESTIONS);
     assert.deepEqual(messages(protocol, requests[2], SUGGESTION_INSTRUCTIONS), [["user", "Why?"], ["assistant", "Plain answer 2"]]);
@@ -323,7 +438,7 @@ test("restoring an exploration keeps non-streaming mode; a new exploration strea
   // A stream attempt here would fail and fall back, so the count catches it.
   const restored = setup("responses", failedFetch(count), () => assert.fail("The snapshot keeps the note"), saved, plain,
     retryTimers());
-  assert.equal((await restored.answer({ kind: "question", text: "Again?" }, { ...ROOT, answer: "Plain" })).status, "completed");
+  assert.equal((await restored.answer({ kind: "question", text: "Again?" }, [{ ...ROOT, answer: "Plain" }])).status, "completed");
   assert.deepEqual([count.streams, requests], [1, 2]);
   const fresh = setup("responses", async () => ({ status: 200, body: stream("responses", ["Streamed"]) }), () => NOTE);
   assert.equal((await fresh.answer(ROOT)).text, "Streamed");
@@ -512,7 +627,7 @@ test("inline reasoning stays separate even if the opening and closing tags are s
     body: stream("responses", ["<thi", "nk>Some", " reasoning</thi", "nk>Answer"]).slice(1),
   }), () => NOTE);
   const snippets = [];
-  const result = await exploration.answer(ROOT, null, null, text => snippets.push(text));
+  const result = await exploration.answer(ROOT, [], null, text => snippets.push(text));
   assert.deepEqual(snippets, ["Some", "Some reasoning"]);
   assert.equal(result.reasoning, "Some reasoning");
   assert.equal(result.text, "Answer");

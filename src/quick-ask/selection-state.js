@@ -131,7 +131,7 @@ function sourceKey(turn) {
   return turn.quote ? `${turn.quote.offset}:${turn.quote.text}` : "";
 }
 
-function createSelectionHistory(text, snapshot) {
+function createSelectionHistory(text, snapshot, capture) {
   const turns = snapshot?.turns ?? [];
   let activeId = snapshot?.activeId ?? 0;
 
@@ -143,7 +143,10 @@ function createSelectionHistory(text, snapshot) {
     return turn;
   }
 
-  if (!snapshot) add("selection", text);
+  if (!snapshot) {
+    const root = add("selection", text);
+    if (capture) root.source = capture;
+  }
 
   return {
     get active() { return turns[activeId]; },

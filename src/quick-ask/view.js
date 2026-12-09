@@ -15,9 +15,10 @@ const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, questionFromInput } = require("./conversation-messages");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
+const { explorationTitle } = require("./selection-transfer");
 const { MIN_INPUT_HEIGHT, inputHeight, draggedInputHeight, availableInputHeight } = require("./composer-layout");
 const {
-  createPendingContext, addFile, addSelection, removeFile, removeSelection,
+  createPendingContext, addFile, addSelection, removeFile, removeSelection, removeExplorations,
   derivePendingView,
 } = require("./pending-context");
 const { supportedReferences, canReferencePath } = require("./file-input");
@@ -578,7 +579,8 @@ class QuickAskView {
     this.expanded = view.expanded;
     area.classList.toggle("is-collapsed", !view.expanded);
     const images = this.pendingImagePaths();
-    area.hidden = view.fileCount + view.selectionCount + images.length === 0;
+    const explorations = this.pending.explorations ?? [];
+    area.hidden = view.fileCount + view.selectionCount + images.length + explorations.length === 0;
     if (area.hidden) { this.refreshNewSessionButton(); return; }
     const panel = ui.createEl(area, "div", { cls: "scholar-quick-ask-context-panel" });
     renderImages({ parent: panel, paths: images, environment: this.environment, translate: key => this.t(this.getSettings(), key),
@@ -606,6 +608,30 @@ class QuickAskView {
       });
     }
     const rows = ui.createEl(panel, "div", { cls: "scholar-quick-ask-context-rows" });
+    for (const transfer of explorations) {
+      const row = ui.createEl(rows, "div", { cls: "scholar-quick-ask-file-row scholar-quick-ask-transfer-pending" });
+      ui.setIcon(ui.createEl(row, "span", { cls: "scholar-quick-ask-transfer-icon", attributes: { "aria-hidden": "true" } }), "corner-down-right");
+      const label = ui.createEl(row, "span", { cls: "scholar-quick-ask-transfer-title",
+        attributes: { "aria-label": this.t(this.getSettings(), "explore.transfer.title", { name: transfer.path }) } });
+      ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-name", text: explorationTitle(transfer.path) });
+      ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-meta",
+        text: this.t(this.getSettings(), "explore.transfer.meta", { count: transfer.turns.length }) });
+      ui.setTooltip?.(label, transfer.path);
+      const remove = ui.createEl(row, "button", {
+        cls: "scholar-quick-ask-remove",
+        attributes: { type: "button", "aria-label": this.t(this.getSettings(), "explore.transfer.remove") },
+      });
+      ui.setIcon(remove, "x");
+      const turn = this.runtime?.stateFor?.(this.activeSessionId)?.turn;
+      remove.disabled = this.editingDraftLocked ||
+        Boolean(this.sending && this.lastSubmission?.pending.explorations?.includes(transfer)) ||
+        Boolean(turn?.status === "running" && turn.explorations?.includes(transfer));
+      remove.addEventListener("click", () => {
+        this.pending = removeExplorations(this.pending, [transfer]);
+        this.saveDraft();
+        this.renderPending();
+      });
+    }
     if (view.files.length) {
       const group = ui.createEl(rows, "div", { cls: "scholar-quick-ask-file-group" });
       for (const row of view.files) this.renderFileRow(group, row);
@@ -977,6 +1003,7 @@ class QuickAskView {
       images: this.pendingImagePaths(),
     };
     if (!submission.question && !submission.images?.length) return null;
+    const explorations = (submission.pending.explorations ?? []).filter(transfer => captured.pending.explorations?.includes(transfer));
     submission.rendererVersion = RENDERER_VERSION;
     const validation = this.runtime.validateForSend?.(this.runtime.stateFor(sessionId));
     if (validation && !validation.valid) { this.showValidationError(validation.errors); return { status: "invalid" }; }
@@ -1013,7 +1040,7 @@ class QuickAskView {
         this.messages[index] = entry;
         if (this.activeSessionId === sessionId && this.mounted) this.renderConversation();
       }
-      result = await this.runtime.send(sessionId, submission.question, { additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
+      result = await this.runtime.send(sessionId, submission.question, { additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], explorations, editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
     } catch {
       result = { status: "failed", accepted: false };
       this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
@@ -1345,7 +1372,7 @@ class QuickAskView {
       unavailable: this.sessionUnavailable,
       roleChanged: savedRole !== undefined && savedRole !== (this.getSettings()?.quickAsk?.systemPrompt ?? ""),
       hasHistory: Boolean(this.hasSessionHistory || this.messages.length || this.streaming || this.sending),
-      hasDraft: Boolean((this.composer?.getDraft?.() ?? this.composer?.text ?? "").trim() || this.pending.files.length || this.pending.selections.length || this.pending.images?.length),
+      hasDraft: Boolean((this.composer?.getDraft?.() ?? this.composer?.text ?? "").trim() || this.pending.files.length || this.pending.selections.length || this.pending.images?.length || this.pending.explorations?.length),
     });
   }
 
@@ -1431,7 +1458,22 @@ class QuickAskView {
       if (this.mounted) this.renderHeader();
     }
     if (sessionId !== this.trackedSessionId) return false;
-    if (projection.kind === "accepted") this.refreshPendingFiles();
+    if (projection.kind === "accepted") {
+      const { explorations, turnId } = projection;
+      if (explorations?.length) {
+        this.pending = removeExplorations(this.pending, explorations);
+        if (!this.messages.some(entry => entry.kind === "exploration" && entry.turnId === turnId)) {
+          const index = this.messages.findLastIndex(entry => entry.role === "user" &&
+            (entry.turnId === turnId || (this.lastSubmission && entry.submission === this.lastSubmission)));
+          const cards = explorations.map(({ path, turns }) => ({ kind: "exploration", turnId, path, turns }));
+          if (index < 0) this.messages.push(...cards, { role: "user", turnId, text: projection.question, images: projection.images });
+          else this.messages.splice(index, 0, ...cards);
+          this.renderConversation();
+        }
+      }
+      this.refreshPendingFiles();
+    }
+    if (projection.kind === "tool-status" && projection.status?.kind === "read") this.refreshPendingFiles();
     this.applyProjection(projection);
     return true;
   }
@@ -1580,6 +1622,11 @@ class QuickAskView {
     this.expanded = false;
     if (this.composer?.setDraft) this.composer.setDraft(draft?.composer ?? "");
     else this.composer?.clear?.();
+  }
+
+  syncPendingExplorations() {
+    this.pending = { ...this.pending, explorations: this.drafts.get(this.activeSessionId)?.pending?.explorations ?? [] };
+    if (this.roots.pending) this.renderPending();
   }
 
   refreshPendingFiles() {

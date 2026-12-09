@@ -79,7 +79,7 @@ function selectionLabel(model, effort, mode = 'effort') {
 }
 function hasPendingDraft(draft, trackedFiles = []) {
   const tracked = new Set(trackedFiles.filter(file => file.status !== 'staged').map(file => file.path));
-  return Boolean(draft?.composer || draft?.pending?.selections?.length || draft?.images?.length || draft?.pending?.images?.length ||
+  return Boolean(draft?.composer || draft?.pending?.selections?.length || draft?.pending?.explorations?.length || draft?.images?.length || draft?.pending?.images?.length ||
     draft?.pending?.files?.some(file => !tracked.has(file.path)) || trackedFiles.some(file => file.status === 'staged'));
 }
 function inheritSessionRole(defaults, current) {

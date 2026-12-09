@@ -102,7 +102,7 @@
 
 ## 致谢
 
-感谢 MoonL (@Vuiora) 的浮窗交互设计，为 Quick Ask 的选区探索带来了灵感。
+感谢 MoonL ([@Vuiora](https://github.com/Vuiora)) 的浮窗交互设计，为 Quick Ask 的选区探索带来了灵感。
 
 ## 许可
 

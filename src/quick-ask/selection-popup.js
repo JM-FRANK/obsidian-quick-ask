@@ -1,4 +1,5 @@
 const { createSelectionExploration } = require("./selection-exploration");
+const { captureExploration } = require("./selection-transfer");
 const { createSelectionHistory, createByteMeter } = require("./selection-state");
 const { createProcessView } = require("./process-view");
 const { createScrollFollow, updateStreamText } = require("./stream-presentation");
@@ -106,14 +107,15 @@ function highlightSlot(win, name) {
 }
 
 function createSelectionPopup({
-  path, readNote, text, anchor, doc, environment, settings, translate, saved, onMinimize, onClose,
+  path, readNote, text, capture, anchor, doc, environment, settings, translate, saved, onMinimize, onClose,
+  openSessionId, onTransfer,
   container = doc.body, admit = () => null, onChange = () => {}, onActivate = () => {},
 }) {
   const { ui, network, secrets, scheduler } = environment;
   const win = doc.defaultView;
   const runtime = createSelectionExploration({ path, readNote, settings: settings().quickAsk, secrets, network, scheduler,
     snapshot: saved?.request });
-  const history = createSelectionHistory(text, saved?.history);
+  const history = createSelectionHistory(text, saved?.history, capture);
   const markBranchRanges = highlightSlot(win, BRANCH_HIGHLIGHT);
   const markFocus = highlightSlot(win, FOCUS_HIGHLIGHT);
   const meter = createByteMeter();
@@ -155,6 +157,20 @@ function createSelectionPopup({
   // running, close ends the exploration.
   const stopButton = iconButton(controls, "square", translate("explore.stop"), () => stops.get(current?.turn.id)?.abort());
   stopButton.hidden = true;
+  let closeTransferMenu;
+  const transferButton = iconButton(controls, "corner-down-right", translate("explore.transfer"), () => {
+    const branch = history.ancestors(history.active.id);
+    const transfer = captureExploration(path, branch, runtime.snapshot().rootPosition);
+    if (!transfer) return;
+    closeTransferMenu?.();
+    const sessionId = openSessionId();
+    closeTransferMenu = ui.choiceMenu(transferButton, [{ entries: [
+      { label: translate("explore.transfer.new"), choose: () => { if (!closed) void onTransfer(transfer, null); } },
+      { label: translate("explore.transfer.current"), disabled: !sessionId,
+        choose: () => { if (!closed && sessionId) void onTransfer(transfer, sessionId); } },
+    ] }]);
+  });
+  transferButton.setAttribute("aria-haspopup", "menu");
   iconButton(controls, "minus", translate("explore.minimize"), onMinimize);
   iconButton(controls, "x", translate("explore.close"), onClose);
   const nav = create(panel, "nav", "scholar-quick-ask-exploration-nav");
@@ -272,7 +288,7 @@ function createSelectionPopup({
     onChange();
     let result;
     try {
-      result = await runtime.answer(turn, history.get(turn.parentId) ?? null, answer => {
+      result = await runtime.answer(turn, history.ancestors(turn.parentId), answer => {
         if (closed) return;
         turn.answer = answer;
         repaint(turn);
@@ -281,8 +297,12 @@ function createSelectionPopup({
         turn.reasoning = reasoning;
         repaint(turn);
       }, stop.signal);
-    } catch { result = { status: "failed", error: "request", text: turn.answer, reasoning: turn.reasoning }; }
-    finally { if (stops.get(turn.id) === stop) stops.delete(turn.id); }
+    } catch (error) {
+      // The runtime reports its own failures; this only keeps an unexpected
+      // rejection from leaving the turn running, without hiding its message.
+      result = { status: "failed", error: "request", text: turn.answer, reasoning: turn.reasoning,
+        detail: error instanceof Error ? error.message : String(error) };
+    } finally { if (stops.get(turn.id) === stop) stops.delete(turn.id); }
     if (closed) return;
     if (result.status === "aborted") {
       // Only a reader stop reaches here; closing returns above.
@@ -603,10 +623,12 @@ function createSelectionPopup({
       statusDetail.hidden = !detail;
       copy.hidden = running || !turn.answer;
       retry.hidden = running || completed;
+      actions.hidden = copy.hidden && retry.hidden;
       const stoppable = running && stops.has(turn.id);
       // A hidden button cannot keep focus; leave it on the panel instead.
       if (!stoppable && stopButton.contains(doc.activeElement)) panel.focus({ preventScroll: true });
       stopButton.hidden = !stoppable;
+      transferButton.disabled = running || (turn.parentId === null && turn.status === "failed" && !turn.answer.trim());
       const wasHidden = form.hidden;
       form.hidden = !completed;
       if (wasHidden && !form.hidden) syncInput();
@@ -701,6 +723,7 @@ function createSelectionPopup({
   function close() {
     if (closed) return;
     closed = true;
+    closeTransferMenu?.();
     runtime.close();
     stops.clear();
     leave();

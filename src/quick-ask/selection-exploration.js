@@ -1,7 +1,12 @@
 const { normalizeQuickAskSettings, validateQuickAskSettings } = require("./settings");
 const { protocolFor, isMessage, messageText } = require("./protocol");
-const { createAbortController, createRetryPolicy, streamAttempt } = require("./transport");
+const { createAbortController, createRetryPolicy, normalizeError, streamAttempt } = require("./transport");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS, parseSuggestions, splitSelectionAnswer, selectionPrompt, suggestionPrompt } = require("./selection-prompts");
+const { resolveSelectionPosition } = require("./selection-position");
+
+function errorDetail({ status, message }) {
+  return status ? `HTTP ${status}: ${message}` : message;
+}
 
 // An exploration owns its source snapshot, connection, and all in-flight
 // requests. It needs only the transport and secret capabilities.
@@ -20,14 +25,18 @@ function createSelectionExploration({ path, readNote, settings, secrets, network
   // answers and suggestions, including after its snapshot is restored.
   let nonStreaming = snapshot?.nonStreaming === true;
   let noteText = snapshot?.noteText ?? null;
+  let rootPosition = snapshot?.rootPosition ?? null;
   let notePromise = null;
 
-  async function noteForRequest() {
-    if (noteText !== null) return { path, text: noteText };
+  async function noteForRequest(root) {
+    if (noteText !== null && rootPosition !== null) return { path, text: noteText };
     if (!notePromise) {
-      notePromise = Promise.resolve().then(readNote).then(text => {
+      notePromise = Promise.resolve().then(() => noteText ?? readNote()).then(text => {
         if (typeof text !== "string") throw new Error("Missing note");
-        if (!controller.signal.aborted) noteText = text;
+        if (!controller.signal.aborted) {
+          rootPosition = resolveSelectionPosition(text, { ...root.source, text: root.text });
+          noteText = text;
+        }
         return { path, text };
       }).catch(error => {
         notePromise = null;
@@ -78,28 +87,37 @@ function createSelectionExploration({ path, readNote, settings, secrets, network
     if (result.nonStreaming) nonStreaming = true;
     if (signal.aborted) return { status: "aborted" };
     const output = result.output?.filter(item => isMessage(item) && item.role === "assistant").map(messageText).join("");
-    return { status: result.status, text: result.text || output || raw, detail: result.error?.message,
+    return { status: result.status, text: result.text || output || raw, detail: result.error && errorDetail(result.error),
       reasoning: result.reasoning || reasoning };
   }
 
   return {
-    async answer(turn, parent, onText, onReasoning, stop) {
+    async answer(turn, ancestors = [], onText, onReasoning, stop) {
       if (controller.signal.aborted) return { status: "aborted" };
       if (!protocol) return { status: "failed", error: "config" };
-      const { signal, release } = requestSignal(stop);
-      let result;
+      let release;
       try {
+        const scope = requestSignal(stop);
+        const { signal } = scope;
+        release = scope.release;
         let note;
-        try { note = await noteForRequest(); }
-        catch { return signal.aborted ? { status: "aborted" } : { status: "failed", error: "note" }; }
+        try { note = await noteForRequest(ancestors[0] ?? turn); }
+        catch (error) {
+          return signal.aborted ? { status: "aborted" } : { status: "failed", error: "note", detail: errorDetail(normalizeError(error)) };
+        }
         if (signal.aborted) return { status: "aborted" };
-        result = await request(ANSWER_INSTRUCTIONS, selectionPrompt(protocol, note, turn, parent), signal, onText, onReasoning);
-      } finally { release(); }
-      if (result.status === "aborted") return result;
-      const { text, suggestions, reasoning } = splitSelectionAnswer(result.text);
-      return { text, suggestions, reasoning: result.reasoning || reasoning, detail: result.detail,
-        status: result.status === "completed" && text.trim() ? "completed" : "failed",
-        error: result.status === "incomplete" ? "incomplete" : "request" };
+        const input = selectionPrompt(protocol, note, turn, ancestors, rootPosition);
+        const result = await request(ANSWER_INSTRUCTIONS, input, signal, onText, onReasoning);
+        if (result.status === "aborted") return result;
+        const { text, suggestions, reasoning } = splitSelectionAnswer(result.text);
+        return { text, suggestions, reasoning: result.reasoning || reasoning, detail: result.detail,
+          status: result.status === "completed" && text.trim() ? "completed" : "failed",
+          error: result.status === "incomplete" ? "incomplete" : "request" };
+      } catch (error) {
+        if (controller.signal.aborted || stop?.aborted) return { status: "aborted" };
+        return { status: "failed", error: "request", detail: errorDetail(normalizeError(error)),
+          text: turn.answer, reasoning: turn.reasoning };
+      } finally { release?.(); }
     },
     async suggest(turn) {
       const { signal } = controller;
@@ -110,9 +128,9 @@ function createSelectionExploration({ path, readNote, settings, secrets, network
     },
     snapshot() {
       const { protocol, baseUrl, secretId, model, contextWindowTokens } = config;
-      return { noteText, nonStreaming, connection: { protocol, baseUrl, secretId, model, contextWindowTokens } };
+      return { noteText, rootPosition, nonStreaming, connection: { protocol, baseUrl, secretId, model, contextWindowTokens } };
     },
-    close() { controller.abort(); notePromise = null; noteText = null; },
+    close() { controller.abort(); notePromise = null; noteText = null; rootPosition = null; },
   };
 }
 

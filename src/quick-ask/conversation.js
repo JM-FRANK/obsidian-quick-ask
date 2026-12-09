@@ -25,6 +25,7 @@ const {
 const { renderTurn, renderContextEnvelope, renderSearchState, RENDERER_VERSION, buildInstructions, getFullFileTool } = require("./prompt-renderer");
 const { createContextProjection } = require('./context-projection');
 const { withSelectionUnits } = require('./selection-position');
+const { acceptedExplorations } = require('./selection-transfer');
 const { validateQuickAskSettings, normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS } = require("./settings");
 const { createToolLoop, TOOL_NAMES } = require("./tool-loop");
 const { createToolExecutor, GET_IMAGE_TOOL } = require("./tool");
@@ -247,10 +248,26 @@ function createConversation(options) {
     return { state, parsed };
   }
 
+  function renderTurnInput(state, staged) {
+    const { userMessage } = protocolFor(state.config);
+    const items = [...turnLeadItems(state, staged), ...renderTurn({
+      mutations: staged.additions, question: staged.question, userMessage,
+      rendererVersion: staged.rendererVersion ?? RENDERER_VERSION,
+    })];
+    const question = items.pop();
+    const explorations = (staged.explorations ?? []).map(({ path, turns, text }) => {
+      const index = items.length;
+      items.push(userMessage(text));
+      return { index, path, turns };
+    });
+    items.push(question);
+    return { items, explorations };
+  }
+
   function requestInput(state, staged) {
     let turn = staged.continuation
       ? staged.continuation
-      : (staged.question || staged.imagePaths?.length || staged.images?.length ? [...turnLeadItems(state, staged), ...renderTurn({ mutations: staged.additions, question: staged.question, userMessage: protocolFor(state.config).userMessage, rendererVersion: staged.rendererVersion ?? RENDERER_VERSION })] : []);
+      : (staged.question || staged.imagePaths?.length || staged.images?.length ? renderTurnInput(state, staged).items : []);
     if (!staged.continuation && !staged.accepted && staged.images?.length) {
       turn[turn.length - 1] = protocolFor(state.config).imageMessage(staged.question, staged.images);
     }
@@ -423,8 +440,8 @@ function createConversation(options) {
     return { ...local, occupancy: calibratedOccupancy(state.occupancyAnchor, local.estimatedInput, local.measurement.imageKeys) };
   }
 
-  async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [] }) {
-    const local = priceLocalRequest(state, { question, additions, rendererVersion, images });
+  async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [], explorations = [] }) {
+    const local = priceLocalRequest(state, { question, additions, rendererVersion, images, explorations });
     const { settings, budget, price } = local;
     let { occupancy } = local;
     if (!budget.configured) return { blocked: false, needsCompaction: false, price, occupancy };
@@ -436,7 +453,7 @@ function createConversation(options) {
         network: environment.network,
         baseUrl: state.config?.baseUrl ?? settings.baseUrl,
         apiKey: resolveApiKey(state),
-        body: (await buildModelBody(state, { question, additions, rendererVersion, images }, state.activeController?.signal)).body,
+        body: (await buildModelBody(state, { question, additions, rendererVersion, images, explorations }, state.activeController?.signal)).body,
         signal: state.activeController?.signal,
       });
       if (exact.supported === true) {
@@ -665,8 +682,14 @@ function createConversation(options) {
   }
 
   // One user turn: durable pending state, then the streamed attempt.
-  async function send(sessionId, question, { signal = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], editDraft = null } = {}) {
+  async function send(sessionId, question, { signal = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], editDraft = null, explorations = [] } = {}) {
     const state = stateFor(sessionId);
+    // Unaccepted transfers are draft-only. The accepted canonical input holds
+    // everything needed to restore them if the user later withdraws this turn.
+    if (editDraft?.pending?.explorations) {
+      const { explorations: _pendingExplorations, ...pending } = editDraft.pending;
+      editDraft = { ...editDraft, pending };
+    }
     // All asynchronous phases resolve only their owning session's tracker.
     if (!isEnabled()) return { status: "disabled" };
     if (state.reloadRequired) return { status: "failed", accepted: false, error: { code: "SESSION_RELOAD", message: "Reload this conversation before sending." } };
@@ -723,14 +746,14 @@ function createConversation(options) {
       }
       const stagedAdditions = withSelectionUnits(capturedAdditions, path => selectionSources.get(path));
       if (controller.signal.aborted || !isEnabled()) return { status: "disabled" };
-      const preflight = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, images: preparedImages });
+      const preflight = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, images: preparedImages, explorations });
       if (controller.signal.aborted || !isEnabled()) return { status: "disabled" };
       if (preflight.blocked) return preflight;
       const turnId = `turn-${environment.scheduler.now?.() ?? Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       state.usage = createTurnUsage();
       state.usageSamples = [];
       state.pendingMutations = stagedAdditions;
-      const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
+      const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
       state.turn = turn;
       state.contextProjection.beginTurn(stagedAdditions, rendererVersion);
       state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: { ...state.config }, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion });
@@ -758,7 +781,7 @@ function createConversation(options) {
         }
         // Include the checkpoint, file references AND the pending question
         // and additions. Never send an oversized request after shrinking history.
-        const after = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, allowCompaction: false, images: preparedImages });
+        const after = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, allowCompaction: false, images: preparedImages, explorations });
         if (controller.signal.aborted || !isEnabled()) return await finishTurn(state, turn, "stopped");
         if (after.blocked) return await finishTurn(state, turn, "failed", { error: after.error });
       }
@@ -833,6 +856,13 @@ function createConversation(options) {
         state.nonStreaming = true;
         retryAfterNonStreaming = true;
       }
+      if (turn.explorations?.length && turn.accepted) {
+        await acceptQueue;
+        if (turn.transferCommitError) {
+          turn.accepted = false;
+          return await finishTurn(state, turn, "failed", { reasoning: "", error: turn.transferCommitError, usage: result.usageSamples });
+        }
+      }
       if (result.status === "aborted") {
         return await finishTurn(state, turn, "stopped", { text: result.text || turn.text, error: result.error, usage: result.usageSamples, reasoning: turn.reasoning || result.reasoning || "", output: result.output });
       }
@@ -902,9 +932,11 @@ function createConversation(options) {
   async function runToolContinuation(state, turn, result, signal, nonStreaming) {
     if ((!turn.question && !turn.imagePaths?.length) || !isEnabled()) return null;
     await acceptQueue;
-    const ownToolLoop = createToolLoop({ executor: toolExecutor, tracker: trackerFor(state.sessionId), config: { ...state.config, rendererVersion: turn.rendererVersion ?? RENDERER_VERSION } });
+    const tracker = trackerFor(state.sessionId);
+    const ownToolLoop = createToolLoop({ executor: toolExecutor, tracker, config: { ...state.config, rendererVersion: turn.rendererVersion ?? RENDERER_VERSION } });
     const question = turn.toolQuestion ?? (turn.toolQuestion = ownToolLoop.beginQuestion({
-      allowlist: typeof trackerFor(state.sessionId).allowlist === "function" ? trackerFor(state.sessionId).allowlist() : [],
+      allowlist: tracker.allowlist?.() ?? [],
+      documentAllowlist: tracker.contentAllowlist?.(),
       imageAllowlist: [...state.authorizedImagePaths],
     }));
     // The transport reports completed calls on the attempt result; each one
@@ -1064,7 +1096,7 @@ function createConversation(options) {
     if (turn.responseId) state.lastResponseId = turn.responseId;
     // Render before any output of this turn joins the history, so the search
     // state message matches the request that was sent.
-    const rendered = [...turnLeadItems(state, turn), ...renderTurn({ mutations: turn.additions, question: turn.question, userMessage: protocolFor(state.config).userMessage, rendererVersion: turn.rendererVersion ?? RENDERER_VERSION })];
+    const { items: rendered, explorations } = renderTurnInput(state, turn);
     state.effortAnchor = effortAnchorFor(turn);
     acceptQueue = acceptQueue.then(async () => {
       await sessionStore.append(state.sessionId, "turn/response-created", {
@@ -1074,19 +1106,32 @@ function createConversation(options) {
       // become canonical Context and tracking begins.
       trackerFor(state.sessionId).acceptTurn(state.pendingMutations ?? undefined);
       await sessionStore.append(state.sessionId, "turn/accepted", { turnId: turn.turnId });
+      const appendInput = () => {
+        for (const item of rendered) {
+          const isQuestion = item === rendered[rendered.length - 1];
+          if (!isQuestion || turn.question || !turn.imagePaths?.length) appendCanonicalItem(state, item);
+        }
+      };
       // Accepted input precedes every assistant output, including after a
-      // restart. Persist the original request exactly once at its checkpoint.
-      for (const item of rendered) {
-        const isQuestion = item === rendered[rendered.length - 1];
-        if (!isQuestion || turn.question || !turn.imagePaths?.length) appendCanonicalItem(state, item);
-      }
+      // restart. An ordinary turn keeps its input in memory even if the write
+      // below fails, so its answer never appears without the question. A
+      // transfer waits until its input is on disk: a failed write fails the
+      // turn and keeps the pending label, so the transfer must not also stay
+      // in memory, and its note is authorized only after the write.
+      if (!explorations.length) appendInput();
       const searchIndex = rendered.findIndex(item => state.searchStates.has(item));
       await sessionStore.append(state.sessionId, "item/input", { items: rendered,
         ...(searchIndex >= 0 ? { searchState: { index: searchIndex, enabled: state.searchStates.get(rendered[searchIndex]) } } : {}),
+        ...(explorations.length ? { explorations } : {}),
         ...(turn.imagePaths?.length ? { images: turn.imagePaths } : {}) });
+      if (explorations.length) appendInput();
+      for (const transfer of explorations) trackerFor(state.sessionId).authorizeExploration?.(transfer.path);
       rememberImages(state, turn.imagePaths);
-      pushProjection(state, { kind: "accepted", turnId: turn.turnId });
-    }).catch(() => {});
+      pushProjection(state, { kind: "accepted", turnId: turn.turnId,
+        ...(explorations.length ? { explorations: turn.explorations, question: turn.question, images: turn.imagePaths } : {}) });
+    }).catch(error => {
+      if (explorations.length) turn.transferCommitError = normalizeError(error);
+    });
     return acceptQueue;
   }
 
@@ -1309,7 +1354,11 @@ function createConversation(options) {
     return editSession(sessionId, parsed => {
       const turn = latestTurn(parsed.records);
       if (!turn || !recoverableDraft(turn.payload?.editDraft)) throw new Error("Original draft unavailable");
-      return { kind: "session/withdrawn", payload: { turnId: turn.payload.turnId, draft: turn.payload.editDraft } };
+      const input = parsed.records.find(record => record.seq > turn.seq && record.kind === "item/input");
+      const explorations = input ? acceptedExplorations(input.payload).map(({ path, turns, text }) => ({ path, turns, text })) : [];
+      const draft = turn.payload.editDraft;
+      return { kind: "session/withdrawn", payload: { turnId: turn.payload.turnId,
+        draft: explorations.length ? { ...draft, pending: { ...draft.pending, explorations } } : draft } };
     });
   }
 

@@ -2,7 +2,7 @@ const { estimateText } = require("./tokens");
 const { createProfileManager, normalizeProfiles, activeProfile, profileName } = require("./profiles");
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
-const { normalizeQuickAskSettings } = require("./settings");
+const { normalizeQuickAskSettings, sessionConfigSnapshot } = require("./settings");
 const { QuickAskSessionStore, parseLog, isSupportedSession } = require("./sessions");
 const { Plugin, ItemView, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
@@ -12,7 +12,9 @@ const { createPreservedCopy, buildExport, parseExport, planImport, clearQuickAsk
 const { requestResponseDeletion, requestResponseRetrieval } = require("./compaction");
 const { createQuickAskDragExtension, createCaptureHolder } = require("./drag-source");
 const { registerSelectionExploration } = require("./selection-entry");
-const { derivePendingView } = require("./pending-context");
+const { addExploration, createPendingContext, derivePendingView, removeExplorations } = require("./pending-context");
+const { prepareExploration } = require("./selection-transfer");
+const { inheritSessionRole } = require("./session-editing");
 const { t } = require("./i18n");
 const { createSessionActionQueue } = require("./session-navigation");
 const { createProviderManager } = require('./model-discovery');
@@ -101,6 +103,57 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   const trackers = new Map();
   const drafts = new Map();
   const sessionActions = createSessionActionQueue();
+
+  function openSessionId() {
+    return plugin.app.workspace.getLeavesOfType(viewType).length ? sessionStore.index?.activeSessionId ?? null : null;
+  }
+
+  async function transferExploration(transfer, note, sessionId = null) {
+    let reason = null;
+    try {
+      const target = await sessionActions.run(async () => {
+        if (!registered) return null;
+        if (sessionId) {
+          const index = await sessionStore.loadIndex();
+          if (index.activeSessionId !== sessionId || !index.sessions.some(session => session.id === sessionId)) return null;
+          const parsed = await sessionStore.readLog(sessionId);
+          if (!isSupportedSession(parsed)) return null;
+        } else {
+          const activeId = openSessionId();
+          const active = activeId ? await sessionStore.readLog(activeId) : null;
+          const current = isSupportedSession(active)
+            ? active.records.findLast(record => record.kind === "session/configured")?.payload.config ?? active.header.config
+            : null;
+          const config = inheritSessionRole(sessionConfigSnapshot(settings().quickAsk), current);
+          ({ id: sessionId } = await sessionStore.createSession({ config }));
+        }
+        const prepared = prepareExploration(transfer, note);
+        const draft = drafts.get(sessionId) ?? { composer: "", pending: createPendingContext() };
+        drafts.set(sessionId, { ...draft, pending: addExploration(draft.pending, prepared) });
+        return sessionId;
+      });
+      if (target) {
+        const { openViews } = require("./view");
+        for (const view of openViews) if (view.getSettings === settings && view.activeSessionId === target) view.syncPendingExplorations();
+        const leaf = await environment.workspace.revealRightView(viewType);
+        const view = leaf?.view?.controller;
+        if (view) {
+          if (view.activeSessionId !== target && sessionStore.index?.activeSessionId === target) {
+            view.sessions = await sessionStore.listSessions();
+            await view.selectSession(target);
+          }
+          return;
+        }
+      }
+    } catch (error) {
+      // A failed transfer leaves the exploration open; say why it failed.
+      reason = error instanceof Error ? error.message : String(error);
+    }
+    environment.ui.notice(reason
+      ? t(settings(), "explore.transfer.failedReason", { error: reason })
+      : t(settings(), "explore.transfer.failed"));
+  }
+
   function trackerFor(sessionId) {
     let tracker = trackers.get(sessionId);
     if (!tracker) {
@@ -141,8 +194,12 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     // Every open sidebar that shows the owning session receives its
     // projections; background turns keep updating their own session only.
     onSessionChange: (sessionId, projection) => {
+      const draft = drafts.get(sessionId);
+      if (projection.kind === "accepted" && projection.explorations?.length && draft?.pending) {
+        drafts.set(sessionId, { ...draft, pending: removeExplorations(draft.pending, projection.explorations) });
+      }
       const { openViews } = require("./view");
-      for (const view of openViews) view.applySessionProjection(sessionId, projection);
+      for (const view of openViews) if (view.getSettings === settings) view.applySessionProjection(sessionId, projection);
     },
     trackerFor,
     environment,
@@ -217,7 +274,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     });
     registrations.registerEditorExtension(dragExtension.extension);
     selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
-      observeWindowDocuments, isEnabled: () => registered });
+      observeWindowDocuments, isEnabled: () => registered, openSessionId, transferExploration });
     registerVaultTracking(registrations);
     registrations.addRibbonIcon("message-circle-question", t(settings(), "command.openSidebar"), () => {
       if (registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() })) {

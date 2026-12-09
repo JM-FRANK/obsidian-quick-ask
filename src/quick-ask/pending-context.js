@@ -10,6 +10,14 @@ function createPendingContext() {
   return { files: [], selections: [] };
 }
 
+function addExploration(pending, transfer) {
+  return { ...pending, explorations: [...(pending.explorations ?? []), transfer] };
+}
+
+function removeExplorations(pending, transfers) {
+  return { ...pending, explorations: (pending.explorations ?? []).filter(transfer => !transfers.includes(transfer)) };
+}
+
 // File Rows stay ordered by the first time each file was added; a repeated add
 // keeps the original position.
 function addFile(context, path) {
@@ -100,6 +108,8 @@ function selectionRange(text, selection) {
 }
 
 module.exports = {
+  addExploration,
+  removeExplorations,
   MIN_ROWS_FOR_BAR,
   createPendingContext,
   addFile,

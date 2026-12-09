@@ -1842,8 +1842,9 @@ button.scholar-quick-ask-effort-trigger {
   display: flex;
   align-items: center;
   gap: 2px;
+  margin-top: 6px;
 }
-.scholar-quick-ask-exploration-actions:has(button:not([hidden])) { margin-top: 6px; }
+.scholar-quick-ask-exploration-actions[hidden] { display: none; }
 .scholar-quick-ask-exploration-actions .clickable-icon { padding: 4px; color: var(--text-faint); }
 .scholar-quick-ask-exploration-actions .clickable-icon:hover { color: var(--text-normal); }
 
@@ -1931,3 +1932,133 @@ button.scholar-quick-ask-effort-trigger {
   border-bottom: 1px solid currentColor;
   border-bottom-right-radius: 2px;
 }
+/* Selection Exploration transfer (QA-054). The pending row and the history
+   card share one label: the note name, then a muted kind and size. */
+.scholar-quick-ask-transfer-icon {
+  display: flex;
+  flex: 0 0 auto;
+  color: color-mix(in oklch, var(--scholar-user-bubble-tint, var(--color-blue)) 35%, var(--text-muted));
+}
+.scholar-quick-ask-transfer-icon svg { width: 14px; height: 14px; }
+.scholar-quick-ask-transfer-title {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 32px)), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 32px)), transparent);
+}
+.scholar-quick-ask-transfer-name { flex: 0 1 auto; min-width: 0; color: var(--text-normal); }
+.scholar-quick-ask-transfer-meta { flex: 0 0 auto; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+
+/* Composer: the row follows File Rows, centred because it has one line. */
+.scholar-quick-ask-transfer-pending { align-items: center; }
+
+/* History: a chip in the question's turn, sized by the question like the
+   quoted-selection chips, and widened to the whole turn while open. */
+.scholar-quick-ask-transfer-card {
+  width: 0;
+  min-width: max(100%, 14em);
+  box-sizing: border-box;
+  border-radius: 12px;
+  --scholar-transfer-surface: color-mix(in oklch, var(--scholar-user-bubble-tint, var(--color-blue)) 6%, var(--scholar-bubble-base));
+  background: var(--scholar-transfer-surface);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+}
+.scholar-quick-ask-user-turn.has-open-transfer { width: 90%; }
+.scholar-quick-ask-transfer-card[open] { width: 100%; }
+.scholar-quick-ask-transfer-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px 4px 10px;
+  border-radius: 12px;
+  color: var(--text-muted);
+  list-style: none;
+  cursor: pointer;
+}
+.scholar-quick-ask-transfer-summary::-webkit-details-marker { display: none; }
+.scholar-quick-ask-transfer-summary:hover .scholar-quick-ask-transfer-chevron { color: var(--text-muted); }
+.scholar-quick-ask-transfer-summary:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: -2px; }
+.scholar-quick-ask-transfer-chevron {
+  display: flex;
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  transition: transform 120ms ease;
+}
+.scholar-quick-ask-transfer-chevron svg { width: 14px; height: 14px; }
+.scholar-quick-ask-transfer-card[open] .scholar-quick-ask-transfer-chevron { transform: rotate(90deg); }
+
+/* The branch as one thread: a rail with a node per question. */
+.scholar-quick-ask-transfer-thread {
+  margin: 2px 0 0;
+  padding: 0 10px 10px;
+  list-style: none;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+.scholar-quick-ask-transfer-step {
+  position: relative;
+  margin: 0;
+  padding: 6px 0 0 16px;
+}
+.scholar-quick-ask-transfer-step::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: 1px;
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 1.5px solid color-mix(in oklch, var(--scholar-user-bubble-tint, var(--color-blue)) 55%, var(--text-faint));
+  border-radius: 50%;
+  background: var(--scholar-transfer-surface);
+}
+.scholar-quick-ask-transfer-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 22px;
+  bottom: -11px;
+  left: 4px;
+  width: 1px;
+  background: var(--background-modifier-border);
+}
+.scholar-quick-ask-transfer-user {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.scholar-quick-ask-transfer-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--text-muted);
+}
+.scholar-quick-ask-transfer-quote > span:last-child {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.scholar-quick-ask-transfer-question { color: var(--text-normal); font-weight: var(--font-medium); }
+.scholar-quick-ask-transfer-answer {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--scholar-assistant-bubble-tint, #39c5bb) 10%, var(--scholar-bubble-base));
+  color: var(--text-normal);
+  overflow-wrap: anywhere;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scholar-quick-ask-transfer-chevron { transition: none; }
+}
+
+/* The transfer action is unavailable while the branch is still answering. */
+.scholar-quick-ask-exploration-controls .clickable-icon:disabled { opacity: 0.35; cursor: default; }

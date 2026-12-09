@@ -26,6 +26,7 @@ function numberLines(text, start = 1) {
 
 const ENVELOPE_OPEN = '<quick_ask_context>';
 const ENVELOPE_CLOSE = '</quick_ask_context>';
+const SELECTION_QUESTION = "Explain the selected text.";
 
 // XML attribute escaping. `&` is replaced first so the ampersands introduced by
 // the remaining replacements are never escaped twice.
@@ -84,6 +85,19 @@ const ELEMENT_RENDERERS = {
     if (rendererVersion < 2) return element(`<context_selection path="${pathAttribute(mutation.path)}">`, raw, '</context_selection>');
     return element(`<context_selection path="${pathAttribute(mutation.path)}" start_line="${line ?? 'unknown'}" start_column="${Number.isInteger(mutation.startColumn) && mutation.startColumn >= 0 ? mutation.startColumn : 'unknown'}" line_origin="${mutation.lineOrigin === 'current' ? 'current' : 'capture'}">`, body, '</context_selection>');
   },
+  exploration({ path, turns, position }, rendererVersion, positionVersion) {
+    const body = turns.map((turn, index) => {
+      const quote = index === 0
+        ? ELEMENT_RENDERERS.selection({ path, text: turn.quote, ...position }, rendererVersion, positionVersion)
+        : turn.quote == null ? "" : `<answer_quote turn="${index}">${turn.quote}</answer_quote>`;
+      const user = [quote, turn.question ?? SELECTION_QUESTION].filter(Boolean).join("\n");
+      return element(`<turn index="${index + 1}">`, [
+        element("<user>", user, "</user>"),
+        element("<assistant>", turn.answer, "</assistant>"),
+      ].join("\n"), "</turn>");
+    }).join("\n");
+    return element(`<context_exploration path="${pathAttribute(path)}">`, body, "</context_exploration>");
+  },
 };
 
 // The confirmed envelope order: newly introduced complete files in first-added
@@ -97,6 +111,7 @@ const GROUP_ORDER = {
   deleted: 1,
   reference: 2,
   selection: 3,
+  exploration: 3,
 };
 
 function orderedMutations(mutations) {
@@ -252,6 +267,7 @@ function getFullFileTool(rendererVersion = RENDERER_VERSION) {
 module.exports = {
   DEFAULT_ROLE_INSTRUCTIONS,
   RENDERER_VERSION,
+  SELECTION_QUESTION,
   numberLines,
   escapeAttribute,
   renderContextEnvelope,

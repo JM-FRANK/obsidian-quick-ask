@@ -3,6 +3,7 @@ const { citedAnswer } = require("./web-search");
 const { isMessage, messageText, messageReasoning } = require("./protocol");
 const { selectionSnapshots } = require("./history-selections");
 const { toolHistory } = require('./tool-history');
+const { acceptedExplorations } = require('./selection-transfer');
 // Reconstruct visible turns without losing their original Markdown or moving
 // readable reasoning into a separate, later assistant message.
 function questionFromInput(text) {
@@ -28,8 +29,14 @@ function legacyConversationFromRecords(records) {
     if (record.kind === "item/output") nativeReasoning += messageReasoning(payload.item);
     if (record.kind === "item/input") {
       const items = payload.items ?? (payload.item ? [payload.item] : []);
+      const explorations = new Map(acceptedExplorations(payload).map(transfer => [transfer.index, transfer]));
       for (const [position, item] of items.entries()) {
         if (!isMessage(item)) continue;
+        const transfer = explorations.get(position);
+        if (transfer) {
+          messages.push({ kind: "exploration", turnId, path: transfer.path, turns: transfer.turns });
+          continue;
+        }
         const text = messageText(item);
         // Context envelopes are data, even when a selection contains tag-like text.
         if (String(text).trim().startsWith("<quick_ask_context>") || payload.searchState?.index === position) continue;

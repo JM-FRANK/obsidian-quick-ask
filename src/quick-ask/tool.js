@@ -35,8 +35,9 @@ function createToolExecutor({
   void t;
   const scheduler = createToolScheduler(getMaxConcurrent);
 
-  function createQuestionState({ allowlist = [], imageAllowlist = [] } = {}) {
-    return { allowlist: new Set(allowlist), imageAllowlist: new Set(imageAllowlist), reads: new Map(), pendingReads: new Map() };
+  function createQuestionState({ allowlist = [], imageAllowlist = [], documentAllowlist = allowlist } = {}) {
+    return { allowlist: new Set(allowlist), imageAllowlist: new Set(imageAllowlist), documentAllowlist: new Set(documentAllowlist),
+      reads: new Map(), pendingReads: new Map() };
   }
 
   function cancelled(call) {
@@ -86,7 +87,7 @@ function createToolExecutor({
       // normalize into an allowed path. Never reveal unrelated file state.
       const sourcePath = call.arguments?.sourcePath;
       if (sourcePath != null) {
-        if (!exactMarkdownPath(sourcePath) || !question.allowlist.has(sourcePath)) return failure('Image unavailable or not authorized in this session.');
+        if (!exactMarkdownPath(sourcePath) || !question.documentAllowlist.has(sourcePath)) return failure('Image unavailable or not authorized in this session.');
         let text;
         try { text = await vault.readText(sourcePath); }
         catch { return failure(imageReadFailure({ code: 'IMAGE_MISSING' })); }

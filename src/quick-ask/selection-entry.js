@@ -25,7 +25,7 @@ function documentSelection(doc) {
 }
 
 function registerSelectionExploration(owner, {
-  environment, settings, EditorView, editorInfoField, observeWindowDocuments, isEnabled,
+  environment, settings, EditorView, editorInfoField, observeWindowDocuments, isEnabled, openSessionId, transferExploration,
 }) {
   const workspace = owner.app.workspace;
   const documents = new Map();
@@ -75,7 +75,8 @@ function registerSelectionExploration(owner, {
     const { main } = cm.state.selection;
     const rect = cm.coordsAtPos(main.head, main.head > main.anchor ? -1 : 1)
       ?? cm.coordsAtPos(main.anchor) ?? cm.dom.getBoundingClientRect();
-    return { ...source, text: capture.text, rect };
+    const { text, from, to, startLine, startColumn } = capture;
+    return { ...source, text, rect, capture: { from, to, startLine, startColumn } };
   }
 
   function refreshTrays() {
@@ -254,9 +255,14 @@ function registerSelectionExploration(owner, {
       entry.sourcePosition = saved?.sourcePosition ?? { mode: note.mode, top: note.scroller.scrollTop,
         left: note.scroller.scrollLeft, line: note.view.currentMode?.getScroll?.() };
       lastMarkdownView = note.view;
-      entry.popup = createSelectionPopup({ path: note.path, readNote: note.read, text: note.text, saved,
+      entry.popup = createSelectionPopup({ path: note.path, readNote: note.read, text: note.text, capture: note.capture, saved,
         anchor: note.rect ?? note.origin.getBoundingClientRect(), doc, environment, settings, translate,
         container: panelLayer(),
+        openSessionId,
+        async onTransfer(transfer, sessionId) {
+          const text = await Promise.resolve().then(() => entry.source.read()).catch(() => null);
+          await transferExploration(transfer, text, sessionId);
+        },
         admit: () => store.admit(entry.id),
         onChange: turn => activity(entry, turn),
         // The panel focuses itself while it is created, before entry.popup exists.

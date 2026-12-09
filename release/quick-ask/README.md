@@ -102,7 +102,7 @@ If Quick Ask helps your reading, you can support its development on [Ko-fi](http
 
 ## Acknowledgments
 
-Thanks to MoonL (@Vuiora) for the interaction design that inspired Selection Exploration.
+Thanks to MoonL ([@Vuiora](https://github.com/Vuiora)) for the interaction design that inspired Selection Exploration.
 
 ## License
 

@@ -11,6 +11,7 @@ function recoverSubmittedDraft(current, submission, { restoreDraft = true } = {}
     ...current,
     ...(untouched ? { composer: submission.draft, ...(current.images ? { images: [...(submission.images ?? [])] } : {}), pending: {
       files: current.pending.files,
+      ...(current.pending.explorations ? { explorations: current.pending.explorations } : {}),
       selections: [...submission.pending.selections],
       ...(submission.images?.length ? { images: [...submission.images] } : {}),
     } } : {}),

@@ -10,7 +10,8 @@
 // inclusion, a fifth-change refresh, or a `get-full-file` result.
 
 const { createTwoFilesPatch } = require("diff");
-const { selectionUnitPosition } = require('./selection-position');
+const { resolveSelectionPosition } = require('./selection-position');
+const { acceptedExplorations } = require('./selection-transfer');
 
 // The fifth effective change refreshes the complete original text.
 const RENDERER_MAX_EFFECTIVE_CHANGES = 5;
@@ -669,6 +670,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
   const selections = [];
   const lifecycle = [];
   const allowlisted = new Set();
+  const transferred = new Set();
   // Paths the user removed or that left the Vault while a request carrying them
   // could still be in flight. Their content may already be canonical Context,
   // but tracking is never silently resumed for them.
@@ -995,14 +997,25 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     return result;
   }
 
-  // A successful `get-full-file` result becomes the exact synchronization
-  // baseline of a still-tracked file, with its count reset, while tracking
-  // continues. An untracked path is returned unchanged: tracking is never
-  // resumed and no visible file state is recreated.
+  function authorizeExploration(path) {
+    const normalized = normalizePath(path);
+    if (normalized === null || allowlisted.has(normalized)) return;
+    allowlisted.add(normalized);
+    transferred.add(normalized);
+  }
+
+  // The first successful read starts tracking a transferred note. Subsequent
+  // reads refresh its baseline, unless the user has removed the File Row.
   function applyFullFileResult(path, text) {
     const normalized = normalizePath(path);
     if (normalized === null) return { path, tracked: false, text };
-    const record = files.get(normalized);
+    let record = files.get(normalized);
+    if (transferred.has(normalized) && !removedPaths.has(normalized)) {
+      transferred.delete(normalized);
+      record = ensureRecord(normalized, "stage");
+      record.tracked = true;
+      record.stagedText = null;
+    }
     if (!record || !record.tracked) return { path: normalized, tracked: false, text };
     setBaseline(record, String(text ?? ""));
     setObserved(record, record.rawText);
@@ -1068,19 +1081,10 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     }
     for (const selection of selections) {
       const raw = files.get(selection.path)?.observedRawText;
-      const current = typeof raw === "string" && Number.isInteger(selection.from) && raw.slice(selection.from, selection.to) === selection.text;
-      const before = current ? raw.slice(0, selection.from).split(/\r\n|\n|\r/) : null;
       mutations.push({
         kind: "selection",
-        id: selection.id,
-        path: selection.path,
-        from: selection.from,
-        to: selection.to,
-        text: selection.text,
-        startLine: before ? before.length : selection.startLine,
-        startColumn: before ? before.at(-1).length : selection.startColumn,
-        startUnit: current ? selectionUnitPosition(raw, selection.from, selection.to)?.startUnit ?? null : selection.startUnit,
-        lineOrigin: current ? "current" : "capture",
+        ...selection,
+        ...resolveSelectionPosition(raw, selection),
       });
     }
     pendingSend = mutations;
@@ -1102,6 +1106,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
         if (removedPaths.has(mutation.path) || removedPaths.has(target)) {
           const text = String(mutation.text ?? "");
           allowlisted.add(target);
+          transferred.delete(target);
           emit({ kind: "context/file-added", path: target, text });
           emit({ kind: "context/file-removed", path: target, wasSent: true });
           continue;
@@ -1116,6 +1121,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
         record.stagedText = null;
         refreshStatus(record);
         allowlisted.add(record.path);
+        transferred.delete(record.path);
         emit({ kind: "context/file-added", path: record.path, text: record.rawText });
       } else if (mutation.kind === "diff") {
         const record = files.get(mutation.path) ?? files.get(redirects.get(mutation.path));
@@ -1132,6 +1138,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
       } else if (mutation.kind === "renamed") {
         if (allowlisted.has(mutation.oldPath)) {
           allowlisted.delete(mutation.oldPath);
+          if (transferred.delete(mutation.oldPath) && !allowlisted.has(mutation.newPath)) transferred.add(mutation.newPath);
           allowlisted.add(mutation.newPath);
         }
         consumeLifecycle(mutation);
@@ -1189,6 +1196,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
       try {
         files.clear();
         allowlisted.clear();
+        transferred.clear();
         removedPaths.clear();
         redirects.clear();
         references.splice(0);
@@ -1209,6 +1217,9 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
             }
           }
           else if (record.kind === "turn/accepted") acceptTurn(turns.get(payload.turnId) ?? []);
+          else if (record.kind === "item/input") {
+            for (const transfer of acceptedExplorations(payload)) authorizeExploration(transfer.path);
+          }
           else if (record.kind === "context/file-removed" && payload.path) removedFile(payload.path);
           else if (record.kind === "context/file-renamed" && payload.oldPath && payload.newPath) renamedFile(payload.oldPath, payload.newPath);
           else if (record.kind === "context/file-deleted" && payload.path) deletedFile(payload.path);
@@ -1236,11 +1247,13 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     renamedFile,
     deletedFile,
     reconcile,
+    authorizeExploration,
     applyFullFileResult,
     mutationsForSend,
     acceptTurn,
     rejectTurn,
     allowlist,
+    contentAllowlist: () => allowlist().filter(path => !transferred.has(path)),
     trackedFiles,
   };
 }

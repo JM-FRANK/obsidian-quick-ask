@@ -260,6 +260,16 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
     },
 
     workspace: {
+      async revealRightView(viewType) {
+        let leaf = workspace.getLeavesOfType(viewType).find(candidate => candidate.getRoot() === workspace.rightSplit);
+        if (!leaf) {
+          leaf = workspace.getRightLeaf(false);
+          if (!leaf) return null;
+          await leaf.setViewState({ type: viewType, active: true });
+        }
+        await workspace.revealLeaf(leaf);
+        return leaf;
+      },
       openView(viewType) {
         const existing = workspace.getLeavesOfType(viewType);
         if (existing.length > 0) {

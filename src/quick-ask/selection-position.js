@@ -22,6 +22,29 @@ function selectionUnitPosition(source, from, to) {
   return { startLine: prefix.length, startUnit: null };
 }
 
+function selectionMatches(source, { from, to, text }) {
+  return typeof source === 'string' && Number.isInteger(from) && source.slice(from, to) === text;
+}
+
+function resolveSelectionPosition(source, selection) {
+  if (!selectionMatches(source, selection)) {
+    return {
+      startLine: selection.startLine ?? null,
+      startColumn: selection.startColumn ?? null,
+      startUnit: selection.startUnit ?? null,
+      lineOrigin: 'capture',
+    };
+  }
+  const { from, to } = selection;
+  const before = source.slice(0, from).split(/\r\n|\n|\r/);
+  return {
+    startLine: before.length,
+    startColumn: before.at(-1).length,
+    startUnit: selectionUnitPosition(source, from, to)?.startUnit ?? null,
+    lineOrigin: 'current',
+  };
+}
+
 function withSelectionUnits(additions = [], sourceFor = () => null) {
   const local = new Map();
   for (const mutation of additions) {
@@ -31,12 +54,11 @@ function withSelectionUnits(additions = [], sourceFor = () => null) {
   return additions.map(mutation => {
     if (mutation.kind !== 'selection') return mutation;
     const source = local.get(mutation.path) ?? sourceFor(mutation.path);
-    const matches = typeof source === 'string' && Number.isInteger(mutation.from) && Number.isInteger(mutation.to)
-      && source.slice(mutation.from, mutation.to) === mutation.text;
+    const matches = Number.isInteger(mutation.to) && selectionMatches(source, mutation);
     const position = matches ? selectionUnitPosition(source, mutation.from, mutation.to) : null;
     return { ...mutation, ...(position ?? {}),
       startUnit: position ? position.startUnit : Number.isInteger(mutation.startUnit) && mutation.startUnit > 0 ? mutation.startUnit : null };
   });
 }
 
-module.exports = { selectionUnitPosition, withSelectionUnits };
+module.exports = { selectionUnitPosition, resolveSelectionPosition, withSelectionUnits };
