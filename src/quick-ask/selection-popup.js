@@ -6,6 +6,7 @@ const { createScrollFollow, updateStreamText } = require("./stream-presentation"
 const { createAbortController } = require("./transport");
 const { createExplorationTreeView, treeIcon } = require("./selection-tree");
 const { labelWithHiddenText, hiddenHint } = require("./hidden-label");
+const { REASONING_LEVELS } = require("./reasoning");
 
 const EDGE = 12;
 const GAP = 8;
@@ -113,7 +114,7 @@ function createSelectionPopup({
 }) {
   const { ui, network, secrets, scheduler } = environment;
   const win = doc.defaultView;
-  const runtime = createSelectionExploration({ path, readNote, settings: settings().quickAsk, secrets, network, scheduler,
+  const runtime = createSelectionExploration({ path, readNote, getSettings: () => settings().quickAsk, secrets, network, scheduler,
     snapshot: saved?.request });
   const history = createSelectionHistory(text, saved?.history, capture);
   const markBranchRanges = highlightSlot(win, BRANCH_HIGHLIGHT);
@@ -157,6 +158,37 @@ function createSelectionPopup({
   // running, close ends the exploration.
   const stopButton = iconButton(controls, "square", translate("explore.stop"), () => stops.get(current?.turn.id)?.abort());
   stopButton.hidden = true;
+  // Model and effort belong to this exploration and stay open while an answer
+  // runs: that answer keeps what it was asked with, the next question uses
+  // the new choice. The name shows only on hover, never in the title bar.
+  let closeModelMenu;
+  const chooseLabel = translate("editing.chooseModelEffort");
+  const effortLabel = value => value === null ? translate("reasoning.providerDefault") : REASONING_LEVELS[value] ?? value;
+  const modelButton = iconButton(controls, "sliders-horizontal", chooseLabel, () => {
+    closeModelMenu?.();
+    const options = runtime.modelOptions(translate("providers.default"));
+    // A model can disappear or lose its key between opening and choosing.
+    const pick = (change, failure) => {
+      if (closed) return;
+      if (change()) describeSelection();
+      else if (failure) ui.notice(translate(failure));
+    };
+    closeModelMenu = ui.modelMenu(modelButton, [
+      { label: translate("providers.chooseModel"), entries: options.models.map(choice => ({
+        label: choice.label, current: choice.current, choose: () => pick(() => runtime.selectModel(choice.profileId, choice.model), "explore.modelUnavailable"),
+      })) },
+      { label: translate("reasoning.effort"), entries: [null, ...options.efforts].map(value => ({
+        label: effortLabel(value), current: value === options.effort, choose: () => pick(() => runtime.setReasoningEffort(value)),
+      })) },
+    ], chooseLabel);
+  });
+  modelButton.setAttribute("aria-haspopup", "menu");
+  modelButton.setAttribute("aria-expanded", "false");
+  function describeSelection() {
+    const { connection, reasoningEffort } = runtime.selection();
+    ui.setTooltip(modelButton, `${chooseLabel}\n${connection.model} · ${effortLabel(reasoningEffort)}`);
+  }
+  describeSelection();
   let closeTransferMenu;
   const transferButton = iconButton(controls, "corner-down-right", translate("explore.transfer"), () => {
     const branch = history.ancestors(history.active.id);
@@ -165,7 +197,7 @@ function createSelectionPopup({
     closeTransferMenu?.();
     const sessionId = openSessionId();
     closeTransferMenu = ui.choiceMenu(transferButton, [{ entries: [
-      { label: translate("explore.transfer.new"), choose: () => { if (!closed) void onTransfer(transfer, null); } },
+      { label: translate("explore.transfer.new"), choose: () => { if (!closed) void onTransfer(transfer, null, runtime.selection()); } },
       { label: translate("explore.transfer.current"), disabled: !sessionId,
         choose: () => { if (!closed && sessionId) void onTransfer(transfer, sessionId); } },
     ] }]);
@@ -218,7 +250,9 @@ function createSelectionPopup({
   }
   layout();
   win.addEventListener("resize", layout);
-  pointerGesture(header, event => !event.target.closest("button"), () => panel.getBoundingClientRect(), (origin, dx, dy) => {
+  // The model menu is a popover inside the title bar: pressing its headings
+  // must not drag the panel.
+  pointerGesture(header, event => !event.target.closest("button, .scholar-quick-ask-model-menu"), () => panel.getBoundingClientRect(), (origin, dx, dy) => {
     left = clamp(origin.left + dx, EDGE, win.innerWidth - origin.width - EDGE);
     top = clamp(origin.top + dy, EDGE, win.innerHeight - origin.height - EDGE);
     layout();
@@ -724,6 +758,7 @@ function createSelectionPopup({
     if (closed) return;
     closed = true;
     closeTransferMenu?.();
+    closeModelMenu?.();
     runtime.close();
     stops.clear();
     leave();
@@ -746,6 +781,8 @@ function createSelectionPopup({
     // Minimizing only hides the panel. Requests, streaming and layout carry
     // on, so restoring shows the answer as far as it has come.
     minimize() {
+      // A hidden panel would leave its open menu invisible but still open.
+      closeModelMenu?.();
       panel.classList.add("is-minimized");
       panel.inert = true;
       panel.setAttribute("aria-hidden", "true");

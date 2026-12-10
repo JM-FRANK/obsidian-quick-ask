@@ -3,6 +3,15 @@ const { escapeAttribute, renderContextEnvelope, RENDERER_VERSION } = require("./
 const { isUserMessage, messageText } = require("./protocol");
 const { exactMarkdownPath } = require("./image-link");
 
+const { sessionConfigSnapshot } = require("./settings");
+const { inheritSessionRole } = require("./session-editing");
+
+function newExplorationSessionConfig(settings, current, selection) {
+  const config = inheritSessionRole({ ...sessionConfigSnapshot(settings), ...selection?.connection }, current);
+  if (selection?.reasoningEffort != null) config.reasoningEffort = selection.reasoningEffort;
+  return config;
+}
+
 const INTRO = "Selection Exploration is a popup beside a note where the user selects a passage and asks about it. Each follow-up, whether on a highlighted part of an answer or typed freely, opens a branch, so the exploration grows into a tree of questions. This is one branch of that tree, from the first question to the point where the user moved it here. The note's full text is not included. The user has authorized its path for get-full-file if you need it.";
 const NOTE_EXTENSION = /\.(?:md|markdown)$/i;
 const isNotePath = path => typeof path === "string" && exactMarkdownPath(path.replace(NOTE_EXTENSION, ".md"));
@@ -54,4 +63,4 @@ function explorationTitle(path) {
   return path.split("/").at(-1).replace(NOTE_EXTENSION, "");
 }
 
-module.exports = { captureExploration, prepareExploration, acceptedExplorations, explorationTitle };
+module.exports = { newExplorationSessionConfig, captureExploration, prepareExploration, acceptedExplorations, explorationTitle };

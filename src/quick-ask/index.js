@@ -2,7 +2,7 @@ const { estimateText } = require("./tokens");
 const { createProfileManager, normalizeProfiles, activeProfile, profileName } = require("./profiles");
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
-const { normalizeQuickAskSettings, sessionConfigSnapshot } = require("./settings");
+const { normalizeQuickAskSettings } = require("./settings");
 const { QuickAskSessionStore, parseLog, isSupportedSession } = require("./sessions");
 const { Plugin, ItemView, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
@@ -13,8 +13,7 @@ const { requestResponseDeletion, requestResponseRetrieval } = require("./compact
 const { createQuickAskDragExtension, createCaptureHolder } = require("./drag-source");
 const { registerSelectionExploration } = require("./selection-entry");
 const { addExploration, createPendingContext, derivePendingView, removeExplorations } = require("./pending-context");
-const { prepareExploration } = require("./selection-transfer");
-const { inheritSessionRole } = require("./session-editing");
+const { newExplorationSessionConfig, prepareExploration } = require("./selection-transfer");
 const { t } = require("./i18n");
 const { createSessionActionQueue } = require("./session-navigation");
 const { createProviderManager } = require('./model-discovery');
@@ -108,7 +107,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     return plugin.app.workspace.getLeavesOfType(viewType).length ? sessionStore.index?.activeSessionId ?? null : null;
   }
 
-  async function transferExploration(transfer, note, sessionId = null) {
+  async function transferExploration(transfer, note, sessionId = null, selection) {
     let reason = null;
     try {
       const target = await sessionActions.run(async () => {
@@ -124,7 +123,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
           const current = isSupportedSession(active)
             ? active.records.findLast(record => record.kind === "session/configured")?.payload.config ?? active.header.config
             : null;
-          const config = inheritSessionRole(sessionConfigSnapshot(settings().quickAsk), current);
+          const config = newExplorationSessionConfig(settings().quickAsk, current, selection);
           ({ id: sessionId } = await sessionStore.createSession({ config }));
         }
         const prepared = prepareExploration(transfer, note);

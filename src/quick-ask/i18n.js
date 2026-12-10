@@ -146,6 +146,8 @@ const EN = {
 
   "command.reasoningEffort": "Quick Ask: Set reasoning effort",
   "reasoning.effort": "Reasoning effort",
+  "reasoning.providerDefault": "Provider default",
+  "explore.modelUnavailable": "This model can't be used now. Check its connection and API key in settings.",
   "reasoning.cycle": "Change reasoning effort for the next request",
 
   "settings.quickAsk.protocol.name": "Request protocol",
@@ -526,6 +528,8 @@ const ZH_CN = {
 
   "command.reasoningEffort": "快速提问：切换思考程度",
   "reasoning.effort": "思考程度",
+  "reasoning.providerDefault": "服务商默认",
+  "explore.modelUnavailable": "暂时无法使用这个模型，请在设置中检查它的连接和 API 密钥。",
   "reasoning.cycle": "切换下一次请求的思考程度",
 
   "settings.quickAsk.protocol.name": "请求协议",

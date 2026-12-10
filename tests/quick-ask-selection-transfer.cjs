@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { EditorState } = require("@codemirror/state");
 const { captureFromState } = require("../src/quick-ask/drag-source");
 const { createSelectionHistory } = require("../src/quick-ask/selection-state");
-const { captureExploration, prepareExploration } = require("../src/quick-ask/selection-transfer");
+const { newExplorationSessionConfig, captureExploration, prepareExploration } = require("../src/quick-ask/selection-transfer");
 const { createPendingContext, addExploration, removeExplorations } = require("../src/quick-ask/pending-context");
 const { createConversation } = require("../src/quick-ask/conversation");
 const { createContextTracker } = require("../src/quick-ask/tracking");
@@ -141,6 +141,31 @@ async function setup(protocol, contextWindowTokens = 100000) {
   return { ...live, open, id, store, requests, projections, reads, notes,
     respond: value => { respond = value; }, failInput: value => { failInput = value; } };
 }
+
+test("new sidebar sessions inherit exploration connection and explicit effort through reload and export", async () => {
+  const h = await setup("responses");
+  h.respond(() => response("chat-completions"));
+  const current = { systemProfileId: "role", systemProfileName: "Saved role", systemPrompt: "Existing prompt" };
+  const connection = { protocol: "chat-completions", providerProfileId: "other", baseUrl: "https://other.invalid",
+    model: "selected", secretId: "other-key", contextWindowTokens: 140000 };
+  for (const reasoningEffort of ["none", "low", null]) {
+    const config = newExplorationSessionConfig({}, current, { connection, reasoningEffort });
+    assert.equal(config.model, "selected");
+    assert.equal(config.systemPrompt, current.systemPrompt);
+    const { id } = await h.store.createSession({ config });
+    const parsed = await h.store.readLog(id);
+    const backup = buildExport({ settings: {}, index: await h.store.loadIndex(), sessions: [{ id, ...parsed }] });
+    const exported = backup.sessions[0].header.config;
+    assert.equal(exported.reasoningEffort, reasoningEffort ?? undefined);
+    const { runtime } = h.open(id);
+    await runtime.load(id);
+    assert.equal(runtime.reasoningEffort(id), reasoningEffort ?? "high");
+    assert.equal((await runtime.send(id, "Continue")).status, "complete");
+    assert.equal(h.requests.at(-1).model, connection.model);
+    assert.equal(h.requests.at(-1).reasoning_effort, reasoningEffort ?? "high");
+  }
+  assert.equal(h.runtime.reasoningEffort(h.id), "high");
+});
 
 function inputMessages(protocol, body) {
   return (protocol === "responses" ? body.input : body.messages).filter(item => item.role === "user").map(messageText);

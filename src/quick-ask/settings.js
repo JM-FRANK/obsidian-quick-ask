@@ -3,6 +3,7 @@ const { normalizeProfiles, applyProfileAction, activeProfile } = require("./prof
 const { normalizeSearchSettings } = require("./web-search");
 const { DEFAULT_LANGUAGE, LANGUAGES, t } = require("./i18n");
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, CONNECTION_FIELDS, normalizeProviderProfiles, providerValues, providerPatch, activeProvider } = require('./provider-profiles');
+const { REASONING_LEVELS } = require("./reasoning");
 const DISPLAY_FIELDS = {
   fontSize: { default: 14, min: 12, max: 24, step: 1 },
   lineHeight: { default: 1.5, min: 1.2, max: 2, step: 0.1 },
@@ -203,6 +204,8 @@ function redactQuickAskSettings(settings) {
       providerProfileId: settings.providerProfileId,
       providerSearchMode: settings.providerSearchMode === 'independent' ? 'independent' : 'mixed',
     } : {}),
+    ...(Object.hasOwn(REASONING_LEVELS, settings?.reasoningEffort)
+      ? { reasoningEffort: settings.reasoningEffort } : {}),
     ...(Number.isInteger(settings?.configurationVersion) ? { configurationVersion: settings.configurationVersion } : {}),
     ...(typeof settings?.systemProfileId === "string" ? { systemProfileId: settings.systemProfileId, systemProfileName: settings.systemProfileName ?? null } : {}),
     ...(Object.hasOwn(settings ?? {}, "providerProfileName") ? { providerProfileName: settings.providerProfileName } : {}),

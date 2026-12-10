@@ -42,7 +42,7 @@ Selection exploration explains a passage in a popup beside your note. You keep y
 2. The answer appears in a popup beside the selection and ends with suggested follow-up questions.
 3. To go deeper, select a phrase in the answer and choose **Explain this passage**. You can also choose **Quote in follow-up** and type your own question about that phrase, or ask about the whole answer in the follow-up box. Press Enter to send and Shift+Enter for a new line.
 
-Each request sends the selected text and the full note to your **default model connection**. A follow-up also includes the question and answer it starts from. Quick Ask reads the note once, when the exploration starts; later edits to the note do not reach that exploration. When the provider returns reasoning, it appears in the same process list as in the sidebar. You can't select reasoning text, and it is never sent with follow-ups.
+The first answer uses your default model connection and leaves reasoning effort to the provider. Use **Choose model and reasoning effort** in the popup title bar to select a saved model with the same protocol and set the effort for this exploration. The next question or manual retry uses that choice. Each answer request sends the selected text and the full note to the selected model. A follow-up also includes the question and answer it starts from. Quick Ask reads the note once, when the exploration starts; later edits to the note do not reach that exploration. When the provider returns reasoning, it appears in the same process list as in the sidebar. You can't select reasoning text, and it is never sent with follow-ups.
 
 ### Follow the branches
 

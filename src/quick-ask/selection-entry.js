@@ -259,9 +259,9 @@ function registerSelectionExploration(owner, {
         anchor: note.rect ?? note.origin.getBoundingClientRect(), doc, environment, settings, translate,
         container: panelLayer(),
         openSessionId,
-        async onTransfer(transfer, sessionId) {
+        async onTransfer(transfer, sessionId, selection) {
           const text = await Promise.resolve().then(() => entry.source.read()).catch(() => null);
-          await transferExploration(transfer, text, sessionId);
+          await transferExploration(transfer, text, sessionId, selection);
         },
         admit: () => store.admit(entry.id),
         onChange: turn => activity(entry, turn),

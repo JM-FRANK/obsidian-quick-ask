@@ -59,6 +59,84 @@ function setup(protocol, fetch, readNote, snapshot, request = () => assert.fail(
   });
 }
 
+for (const protocol of ["responses", "chat-completions"]) {
+  test(`exploration pins each request and restores its independent model and effort with ${protocol}`, async () => {
+    const other = protocol === "responses" ? "chat-completions" : "responses";
+    const profile = (id, hidden) => ({ id, name: id, baseUrl: BASE + "/" + id, secretId: id,
+      hiddenReasoningEfforts: hidden, selectedModelId: "shared",
+      models: [{ id: "shared", protocol }, { id: "wrong", protocol: other }] });
+    const settings = { activeProviderProfileId: "A", providerProfiles: [profile("A", []), profile("B", ["high"])] };
+    let release;
+    const note = new Promise(resolve => { release = resolve; });
+    const sent = [];
+    const open = snapshot => createSelectionExploration({ path: PATH, readNote: () => note, getSettings: () => settings,
+      secrets: { resolve: id => "key-" + id }, snapshot, scheduler: retryTimers(),
+      network: {
+        async fetch(url, options) {
+          const body = JSON.parse(options.body);
+          sent.push({ url, key: options.headers.Authorization, body });
+          if (sent.length === 1) throw new TypeError("Failed to fetch");
+          return { status: 200, body: stream(protocol, ["Answer"]) };
+        },
+        async request(options) {
+          sent.push({ url: options.url, key: options.headers.Authorization, body: JSON.parse(options.body) });
+          return { status: 200, json: completed(protocol, "Answer") };
+        },
+      } });
+    const runtime = open();
+    const independent = open();
+    const options = runtime.modelOptions("Default");
+    assert.deepEqual(options.models.map(x => [x.profileId, x.label, x.current]), [
+      ["A", "A · shared", true], ["B", "B · shared", false],
+    ]);
+    assert.equal(options.effort, null);
+    const first = runtime.answer(ROOT);
+    assert.equal(runtime.selectModel("B", "shared"), true);
+    assert.equal(runtime.setReasoningEffort("high"), false);
+    assert.equal(runtime.setReasoningEffort("low"), true);
+    release(NOTE);
+    assert.equal((await first).status, "completed");
+    assert.equal((await runtime.answer({ kind: "question", text: "Next?" })).status, "completed");
+    const field = protocol === "responses" ? "reasoning" : "reasoning_effort";
+    assert.deepEqual(sent.map(req => req.key), ["Bearer key-A", "Bearer key-A", "Bearer key-B"]);
+    assert.ok(sent[0].url.includes("/A/") && sent[1].url.includes("/A/") && sent[2].url.includes("/B/"));
+    assert.equal(Object.hasOwn(sent[0].body, field), false);
+    assert.equal(Object.hasOwn(sent[1].body, field), false);
+    assert.deepEqual(sent[2].body[field], protocol === "responses" ? { effort: "low", summary: "auto" } : "low");
+    assert.equal(sent[2].body.stream, true);
+    await runtime.suggest(ROOT);
+    assert.equal(sent.at(-1).key, "Bearer key-A");
+    assert.equal(Object.hasOwn(sent.at(-1).body, field), false);
+    assert.equal(independent.selection().connection.providerProfileId, "A");
+    const stored = JSON.stringify(runtime.snapshot());
+    assert.ok(!stored.includes("key-B"));
+    const restored = open(JSON.parse(stored));
+    assert.deepEqual(restored.selection(), runtime.selection());
+    assert.equal(restored.setReasoningEffort("none"), true);
+    assert.equal((await restored.answer(ROOT)).status, "completed");
+    assert.deepEqual(sent.at(-1).body[field], protocol === "responses" ? { effort: "none" } : "none");
+    assert.equal(restored.setReasoningEffort(null), true);
+    assert.equal((await restored.answer(ROOT)).status, "completed");
+    assert.equal(Object.hasOwn(sent.at(-1).body, field), false);
+    assert.equal(restored.selectModel("A", "wrong"), false);
+    assert.equal(restored.selectModel("A", "shared"), true);
+    assert.equal(restored.setReasoningEffort("high"), true);
+    assert.equal(restored.selectModel("B", "shared"), true);
+    assert.equal(restored.selection().reasoningEffort, null);
+    settings.providerProfiles.pop();
+    assert.equal(restored.selectModel("B", "shared"), false);
+    assert.equal(restored.selection().connection.providerProfileId, "B");
+    const legacy = independent.snapshot();
+    delete legacy.connection.providerProfileId;
+    delete legacy.reasoningEffort;
+    settings.providerProfiles.push({ ...settings.providerProfiles[0], id: "alias" });
+    const old = open(legacy);
+    assert.equal(old.selection().reasoningEffort, null);
+    assert.equal(old.modelOptions().models.some(option => option.current), false);
+    for (const exploration of [runtime, restored, independent, old]) exploration.close();
+  });
+}
+
 function messages(protocol, body, instructions) {
   if (protocol === "responses") {
     assert.deepEqual(body.input[0], { type: "message", role: "system", content: [{ type: "input_text", text: instructions }] });

@@ -1513,6 +1513,8 @@ button.scholar-quick-ask-effort-trigger {
   user-select: none;
 }
 .scholar-quick-ask-exploration-header:active { cursor: grabbing; }
+/* The model menu opens inside the title bar; keep the drag cursor off it. */
+.scholar-quick-ask-exploration-header .scholar-quick-ask-model-menu { cursor: default; }
 .scholar-quick-ask-exploration-header > strong {
   min-width: 0;
   overflow: hidden;
