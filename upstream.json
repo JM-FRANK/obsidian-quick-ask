@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "45cdca80603a70cd361daeb7bb9bde0d0d547d24",
+  "upstreamCommit": "45ce428aa63d65c9c1ede6b74758e162555c4593",
   "preview": false,
-  "sourceTreeSha256": "87cb5979c9d11c9d6377912c64a7dff45e93ad33f3fe9a050614783b5800dbc7",
+  "sourceTreeSha256": "979417e315ad2fac2d28812f8d20b790c3e8b60e9d1fb1d1b6a8da52ac112c25",
   "files": {
     "release/quick-ask/CHANGELOG.md": "dfbc1538ed596b5aa994ec2a3af65f24fce3d5e3ae396d0e532bab5ce492ba9c",
     "release/quick-ask/CONTRIBUTING.md": "90f9a7bb164a4234786658fa31b1f6064284c4f0c7a4daf74b4c30a91de437b5",
@@ -50,7 +50,7 @@
     "src/quick-ask/conversation.js": "4f7d47c18c7b73c2a0b39013915c670482f02160a8734f23e91ce3bb1b0b77ce",
     "src/quick-ask/diagram-preview.js": "b2ffb91b3ad1d9ef19e153c30db471144edcbdb2e4ea9c5641c330cc61946416",
     "src/quick-ask/drag-source.js": "eb974553f744bbe9bf4c832729f404a6ddd6c73ee4db295332444c5088a022eb",
-    "src/quick-ask/environment.js": "a48d9c73ee3197413da189982c17861e3b1b57a104a2047707772cd02ea6b2b2",
+    "src/quick-ask/environment.js": "8b1499fa51bfb569d10d4d33ea1c24dccee448d8b589678345f18d0b19de1881",
     "src/quick-ask/file-input.js": "a7d937e708f71ec71f2f3e6c0acc456382f23bd9027aa42122965bb132271c43",
     "src/quick-ask/file-picker.js": "e1fa02f17bfca86d0ec6299c5a628b7d5a2dd4ce2a8e89db31669f8601c8c7cc",
     "src/quick-ask/gemini-search.js": "f622c030aa6645f321ce8be556306352b40fff678412108cf5c6155662971850",
@@ -69,7 +69,7 @@
     "src/quick-ask/index.js": "1e9fb86862e65d00e193deac6c14f64b6c54834d8f7cc39d660ae9722b10ca17",
     "src/quick-ask/layout-batch.js": "03ce00719163b66278d022ced3eeac77a3f0d5409250ea00e1396dfee414a3db",
     "src/quick-ask/markdown-tables.js": "096569a4c1b244fd09dcddaea50781f693d44b30d87b68ed7a61f79973e876b6",
-    "src/quick-ask/markdown-visuals.js": "92a75dbcb30228263c3e2aab8232288265e25baeb44cc78f4ba6382c8e5f7c3c",
+    "src/quick-ask/markdown-visuals.js": "aeab077e56ca33d74e6231734394c1c5d3f19be33d49cf979b18c8ff94e65d8b",
     "src/quick-ask/math-overflow.js": "489c3346ba0b105df85b40e6be4e33ec90279055c91c93300a5d65f225804c6e",
     "src/quick-ask/model-discovery.js": "60944b6856ed0d8239b30e534a1692f551d302c211992300dc541b5d11236381",
     "src/quick-ask/model-menu.js": "8d9b6d7547ba16397b8e7e717d06c7beeffea94a2cc9e4ad1399968cbb9172f0",

@@ -4,8 +4,9 @@ const { createMathOverflow } = require('./math-overflow');
 // Decorate only this host's settled assistant Markdown. Capture source before
 // the native postprocessors replace math/code; keep native rendering and its
 // lifecycle, rather than guessing source from MathJax/SVG output.
-function createMarkdownVisuals({ ui, translate, tableSources = () => [], onLayout = () => {} }) {
+function createMarkdownVisuals({ ui, translate, tableSources = () => [], onLayout = () => {}, renderMarkdown = null }) {
   const diagrams = new Set();
+  const guardedDiagrams = new Set();
   const observers = new Set();
   const copies = new Set();
   const mathOverflow = createMathOverflow();
@@ -92,12 +93,17 @@ function createMarkdownVisuals({ ui, translate, tableSources = () => [], onLayou
       error.hidden = true;
       let settled = false, fallback = false, userChoice = false;
       toggle.addEventListener('click', () => { userChoice = true; });
+      // An untrusted vault gets Obsidian's "Display Mermaid diagrams?" prompt
+      // instead of an SVG. The prompt is not a failure: keep it visible so
+      // its Allow button can be used here.
+      const guarded = () => !!rendered.querySelector('.mermaid-guard-actions');
       const update = () => {
         if (disposed) return;
         const ready = !!renderedDiagram();
-        error.hidden = !settled || ready;
-        if (!ready && settled && !userChoice && !fallback) { fallback = true; displaySource(true); }
-        if (ready && fallback && !userChoice) { fallback = false; displaySource(false); }
+        const waiting = !ready && guarded();
+        error.hidden = !settled || ready || waiting;
+        if (!ready && !waiting && settled && !userChoice && !fallback) { fallback = true; displaySource(true); }
+        if ((ready || waiting) && fallback && !userChoice) { fallback = false; displaySource(false); }
         if (zoom) zoom.hidden = !ready || showingSource;
         onLayout();
       };
@@ -106,6 +112,14 @@ function createMarkdownVisuals({ ui, translate, tableSources = () => [], onLayou
       observer.observe(rendered, { childList: true, subtree: true });
       observers.add(observer);
       diagrams.add(() => { settled = true; update(); });
+      // Rendered once more after the vault is trusted; native views re-render
+      // themselves, this answer's already-rendered prompt does not.
+      if (renderMarkdown) guardedDiagrams.add(async () => {
+        if (disposed || !guarded()) return;
+        ui.clear(rendered);
+        await renderMarkdown(ui.createEl(rendered, 'div'), mermaidFence(source));
+        if (!disposed) update();
+      });
     }
   }
 
@@ -143,15 +157,27 @@ function createMarkdownVisuals({ ui, translate, tableSources = () => [], onLayou
       for (const update of diagrams) update();
       mathOverflow.refresh();
     },
+    // Re-render diagrams still showing the trust prompt, e.g. after Allow.
+    retrust() {
+      if (disposed) return;
+      for (const rerender of guardedDiagrams) void rerender();
+    },
     dispose() {
       disposed = true;
       mathOverflow.dispose();
       for (const observer of observers) observer.disconnect();
       for (const copying of copies) copying.dispose();
       copies.clear();
-      observers.clear(); diagrams.clear();
+      observers.clear(); diagrams.clear(); guardedDiagrams.clear();
     },
   };
+}
+
+// A fence longer than any backtick run in the diagram source.
+function mermaidFence(source) {
+  const longest = Math.max(2, ...[...source.matchAll(/`+/g)].map(match => match[0].length));
+  const fence = '`'.repeat(longest + 1);
+  return `${fence}mermaid\n${source}\n${fence}`;
 }
 
 module.exports = { createMarkdownVisuals };

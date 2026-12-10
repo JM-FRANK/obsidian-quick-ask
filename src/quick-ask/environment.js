@@ -69,6 +69,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
   const markdownComponents = new WeakMap();
   const markdownRoots = new WeakMap();
   const markdownVisuals = new WeakMap();
+  const liveVisuals = new Set();
   let markdownProcessorRegistered = false;
   const imageDirectory = `${pluginDirectory}/quick-ask/image-cache`;
   const imageCache = createImageCache({ adapter: vault.adapter, directory: imageDirectory });
@@ -444,13 +445,22 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
             // answer's table/source mapping.
             markdownVisuals.get(section)?.prepare(section);
           }, -1000);
+          // Obsidian's Mermaid trust prompt saves the choice and triggers
+          // this workspace event so native views re-render. It is not in the
+          // public typings; the prompt it serves is not either. Answers that
+          // still show the prompt re-render their diagrams in place.
+          plugin.registerEvent(plugin.app.workspace.on('post-processor-change', () => {
+            for (const visuals of liveVisuals) visuals.retrust();
+          }));
           markdownProcessorRegistered = true;
         }
         const visuals = createMarkdownVisuals({ ui: environment.ui, translate: key => t(language, key),
           tableSources: () => require('./composer-view').tableSources(markdown),
-          onLayout: () => element.dispatchEvent(new element.ownerDocument.defaultView.Event('quick-ask-render-layout', { bubbles: true })) });
+          onLayout: () => element.dispatchEvent(new element.ownerDocument.defaultView.Event('quick-ask-render-layout', { bubbles: true })),
+          renderMarkdown: (target, text) => MarkdownRenderer.render(plugin.app, text, target, sourcePath ?? "", component) });
         markdownVisuals.set(element, visuals);
-        component.register(() => { visuals.dispose(); markdownVisuals.delete(element); });
+        liveVisuals.add(visuals);
+        component.register(() => { visuals.dispose(); markdownVisuals.delete(element); liveVisuals.delete(visuals); });
         await MarkdownRenderer.render(plugin.app, markdown, element, sourcePath ?? "", component);
         if (active) visuals.settled(element);
       },
