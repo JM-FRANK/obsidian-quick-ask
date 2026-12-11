@@ -463,6 +463,13 @@ button.scholar-quick-ask-effort-trigger {
   flex: none;
   gap: var(--scholar-chat-message-spacing, 12px);
 }
+@supports (contain-intrinsic-block-size: auto 1lh) {
+  /* Keep the last measured height of settled replies when they leave view. */
+  .scholar-quick-ask-history > .scholar-quick-ask-message-assistant > .scholar-quick-ask-message-body[data-quick-ask-markdown-root] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 1lh;
+  }
+}
 .scholar-quick-ask-live { flex: none; }
 /* Explicit anchoring includes late Markdown/image layout in prepended pages. */
 .scholar-quick-ask-conversation.is-history-anchored { overflow-anchor: none; }
@@ -833,6 +840,37 @@ button.scholar-quick-ask-effort-trigger {
 
 .scholar-quick-ask-compaction-divider {
   border-top: 1px solid var(--background-modifier-border);
+}
+
+/* The line takes at most four fifths of the row. The name gives way first
+   and fades like other truncated titles; the words and effort stay whole. */
+.scholar-quick-ask-switch-content {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  max-width: 80%;
+  min-width: 0;
+  white-space: nowrap;
+}
+.scholar-quick-ask-switch-content > svg,
+.scholar-quick-ask-switch-fixed {
+  flex: none;
+}
+.scholar-quick-ask-switch-text {
+  display: flex;
+  min-width: 0;
+}
+.scholar-quick-ask-switch-fixed {
+  white-space: pre;
+}
+.scholar-quick-ask-switch-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.scholar-quick-ask-switch-name.is-truncated {
+  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 32px)), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 32px)), transparent);
 }
 
 .scholar-quick-ask-view {

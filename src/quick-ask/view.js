@@ -13,6 +13,7 @@ const { processParts } = require("./turn-process");
 const { normalizeDisplaySettings } = require("./settings");
 const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, questionFromInput } = require("./conversation-messages");
+const { switchEntries } = require("./session-switch");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
 const { explorationTitle } = require("./selection-transfer");
@@ -862,7 +863,10 @@ class QuickAskView {
       const level = this.runtime?.reasoningEffort(this.activeSessionId) ?? "high";
       this.roots.effort.textContent = selectionLabel(this.getConfig?.(this.activeSessionId)?.model ?? "", REASONING_LEVELS[level]);
       this.roots.effort.setAttribute("aria-label", `${this.t(this.getSettings(), "reasoning.effort")}: ${REASONING_LEVELS[level]}`);
-      this.ui.setTooltip(this.roots.effort, this.t(this.getSettings(), "editing.chooseModelEffort"), { placement: "top" });
+      // The collapsed entry shows only the effort; the tooltip names the model too, as in the exploration popup.
+      const model = this.getConfig?.(this.activeSessionId)?.model;
+      const choose = this.t(this.getSettings(), "editing.chooseModelEffort");
+      this.ui.setTooltip(this.roots.effort, model ? `${choose}\n${model} · ${REASONING_LEVELS[level]}` : choose, { placement: "top" });
     }
     // One rebuild of the whole action row keeps the ring and the action from
     // accumulating duplicates across repeated renders.
@@ -1019,6 +1023,12 @@ class QuickAskView {
     this.saveDraft();
     let entry = prepared.entry;
     this.messages = prepared.messages;
+    if (!retrySubmission) {
+      // Mark a model or role change above the question that first uses it.
+      const snapshot = this.runtime.snapshot?.(sessionId);
+      const switches = switchEntries(snapshot?.editableTurn?.payload, { config: snapshot?.config, reasoningEffort: reasoning });
+      if (switches.length) this.messages.splice(this.messages.indexOf(entry), 0, ...switches);
+    }
     this.lastSubmission = submission;
     this.streaming = { status: "running", reasoning: "", text: "", error: null };
     this.conversationRenderer.resetLive(this.roots.live);

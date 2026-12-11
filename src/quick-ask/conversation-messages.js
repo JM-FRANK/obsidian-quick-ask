@@ -4,6 +4,7 @@ const { isMessage, messageText, messageReasoning } = require("./protocol");
 const { selectionSnapshots } = require("./history-selections");
 const { toolHistory } = require('./tool-history');
 const { acceptedExplorations } = require('./selection-transfer');
+const { switchesByTurn } = require("./session-switch");
 // Reconstruct visible turns without losing their original Markdown or moving
 // readable reasoning into a separate, later assistant message.
 function questionFromInput(text) {
@@ -12,7 +13,7 @@ function questionFromInput(text) {
   return trimmed || null;
 }
 
-function legacyConversationFromRecords(records) {
+function legacyConversationFromRecords(records, switches = null) {
   const messages = [];
   let assistant = null;
   let nativeReasoning = "";
@@ -23,6 +24,7 @@ function legacyConversationFromRecords(records) {
     if (tools.has(index)) messages.push(tools.get(index));
     const payload = record.payload ?? {};
     if (record.kind === "turn/started") {
+      messages.push(...(switches?.get(payload.turnId) ?? []));
       assistant = null; nativeReasoning = ""; turnId = payload.turnId; config = payload.config ?? null; editable = Boolean(payload.editDraft);
       selections = selectionSnapshots(payload.additions);
     }
@@ -79,13 +81,15 @@ function legacyConversationFromRecords(records) {
 // ordered display projection; old records keep their original interpretation.
 function conversationFromRecords(records = []) {
   records = effectiveRecords(records);
+  const switches = switchesByTurn(records);
   if (!(records ?? []).some(record => record.kind === "turn/started" && record.payload?.processVersion === 1))
-    return legacyConversationFromRecords(records);
+    return legacyConversationFromRecords(records, switches);
   const messages = [];
   let chunk = [];
   const flush = () => {
     if (!chunk.length) return;
     const start = chunk.find(record => record.kind === 'turn/started');
+    messages.push(...(switches.get(start?.payload?.turnId) ?? []));
     messages.push(...(start?.payload?.processVersion === 1 ? processConversation(chunk) : legacyConversationFromRecords(chunk)));
     chunk = [];
   };

@@ -7,8 +7,27 @@ const { createToolHistoryView } = require("./tool-history-view");
 const { processParts } = require("./turn-process");
 const { safeSourceUrl } = require("./web-search");
 const { explorationTitle } = require("./selection-transfer");
+const { REASONING_LEVELS } = require("./reasoning");
+const { STUDY_PROFILE_ID } = require("./profiles");
 
 let messageLabelId = 0;
+
+// Lucide's chevrons-right-left-offset (ISC; see release/quick-ask/notices),
+// which Obsidian does not bundle yet. Drawn with setIcon's own attributes so
+// the theme sizes and strokes it like the built-in icons.
+const MODEL_SWITCH_ICON = Object.freeze(["m17 13-5-5 5-5", "m7 21 5-5-5-5"]);
+function appendLucideIcon(parent, name, paths) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = parent.ownerDocument.createElementNS(NS, "svg");
+  for (const [key, value] of Object.entries({ width: "24", height: "24", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+    "stroke-width": "2", "stroke-linecap": "round", "stroke-linejoin": "round", class: `svg-icon lucide-${name}` })) svg.setAttribute(key, value);
+  for (const d of paths) {
+    const path = parent.ownerDocument.createElementNS(NS, "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+  }
+  parent.appendChild(svg);
+}
 
 function createConversationRenderer({
   environment, translate, onLayout, onToggle, onRetry, onRetryFailed, registerTokenPanel,
@@ -42,6 +61,7 @@ function createConversationRenderer({
         continue;
       }
       if (entry.kind === "compaction") { renderCompactionDivider(area, entry); continue; }
+      if (entry.kind === "switch") { renderSwitchDivider(area, entry); continue; }
       if (entry.kind === "tools") {
         const view = createToolHistoryView(area, { ui, translate, onLayout, onToggle });
         toolHistoryViews.set(entry.id, view);
@@ -307,12 +327,49 @@ function createConversationRenderer({
     }));
   }
 
+  // A model or role change that the next question used, styled as the
+  // compaction divider. The name truncates first, with the shared fade; the
+  // surrounding words and the effort stay whole.
+  function renderSwitchDivider(area, entry) {
+    const divider = ui.createEl(area, "div", { cls: "scholar-quick-ask-compaction-divider scholar-quick-ask-switch-divider" });
+    const content = ui.createEl(divider, "div", { cls: "scholar-quick-ask-switch-content" });
+    const role = entry.change === "role";
+    if (role) ui.setIcon(content, "arrow-left-right");
+    else appendLucideIcon(content, "chevrons-right-left-offset", MODEL_SWITCH_ICON);
+    const name = role ? entry.profileName ?? (entry.profileId === STUDY_PROFILE_ID ? translate("profiles.studyQuiz")
+      : entry.profileId ? translate("profiles.default") : translate("editing.savedRole")) : entry.model;
+    const effort = role ? null : REASONING_LEVELS[entry.effort];
+    // Split the translated sentence around its name so each language keeps its word order.
+    const marker = "\u0000";
+    const [before, after = ""] = translate(role ? "switch.role" : "switch.model", role ? { role: marker } : { model: marker }).split(marker);
+    const suffix = `${after}${effort ? ` · ${effort}` : ""}`;
+    const line = ui.createEl(content, "span", { cls: "scholar-quick-ask-switch-text" });
+    if (before) ui.createEl(line, "span", { cls: "scholar-quick-ask-switch-fixed", text: before });
+    observeTruncation(ui.createEl(line, "span", { cls: "scholar-quick-ask-switch-name", text: name }));
+    if (suffix) ui.createEl(line, "span", { cls: "scholar-quick-ask-switch-fixed", text: suffix });
+    // The tooltip keeps the whole line, and the connection for a model.
+    const text = `${before}${name}${suffix}`;
+    ui.setTooltip(divider, !role && entry.connection ? `${text}\n${translate("switch.connection", { connection: entry.connection })}` : text);
+  }
+
+  // The fade marks only a name that is actually cut, and follows sidebar resizes.
+  let truncation = null;
+  function observeTruncation(element) {
+    const Observer = element.ownerDocument?.defaultView?.ResizeObserver;
+    if (!Observer) return;
+    truncation ??= new Observer(entries => {
+      for (const { target } of entries) target.classList.toggle("is-truncated", target.scrollWidth > target.clientWidth);
+    });
+    truncation.observe(element);
+  }
+
   function resetHistory() {
     for (const view of processViews.values()) view.destroy();
     processViews.clear();
     for (const view of reasoningViews) view.destroy();
     reasoningViews.clear();
     toolHistoryViews.clear();
+    truncation?.disconnect();
     historyGeneration += 1;
   }
 
