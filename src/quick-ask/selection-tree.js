@@ -1,5 +1,7 @@
 const { sourceKey } = require("./selection-state");
 const { labelWithHiddenText } = require("./hidden-label");
+const { createTreeGestures, nodesInBox } = require("./selection-tree-gestures");
+const { impliedAncestors } = require("./selection-note-export");
 
 // The exploration tree view: every answer of one exploration drawn as a
 // top-down node diagram. The layout is a pure function of the tree, so it is
@@ -95,50 +97,94 @@ function treeIcon(parent) {
   return svg;
 }
 
-// Dragging the empty canvas with a mouse or pen pans the tree, like a map.
-// Nodes stay plain buttons, the scrollbars keep their own drag, and touch
-// keeps the browser's native scrolling.
-function panOnDrag(pane) {
-  let pan = null;
-  pane.addEventListener("pointerdown", event => {
-    if (event.button !== 0 || event.pointerType === "touch" || pan) return;
-    if (event.target.closest?.(".scholar-quick-ask-exploration-tree-node")) return;
-    const box = pane.getBoundingClientRect();
-    if (event.clientX - box.left - pane.clientLeft >= pane.clientWidth
-      || event.clientY - box.top - pane.clientTop >= pane.clientHeight) return;
-    pan = { id: event.pointerId, x: event.clientX, y: event.clientY, left: pane.scrollLeft, top: pane.scrollTop };
-    pane.setPointerCapture(event.pointerId);
-    pane.classList.add("is-panning");
-    // No text selection and no focus change while dragging.
-    event.preventDefault();
-  });
-  pane.addEventListener("pointermove", event => {
-    if (pan?.id !== event.pointerId) return;
-    pane.scrollLeft = pan.left - (event.clientX - pan.x);
-    pane.scrollTop = pan.top - (event.clientY - pan.y);
-  });
-  pane.addEventListener("lostpointercapture", () => {
-    pan = null;
-    pane.classList.remove("is-panning");
-  });
-}
-
 // `describe(turn)` gives { title, detail, state } for a node: the full text
 // shown (clamped by CSS), an optional quoted passage under it, and
 // running/stopped/failed or null. The tooltip carries the same full text.
-function createExplorationTreeView({ parent, ui, translate, onOpen }) {
+//
+// Nodes can be selected for export (see selection-tree-gestures.js): a plain
+// click opens a node, Ctrl/Cmd-click toggles it, Shift-click selects the run
+// of nodes between it and the last one picked in pre-order, and Space
+// toggles the focused node. The popup's Esc clears the selection first. A plain click on a lighter
+// implied ancestor selects it instead of opening it.
+function createExplorationTreeView({ parent, ui, translate, onOpen, onSelectionChange = () => {} }) {
   const doc = parent.ownerDocument;
+  const mac = /Mac|iPhone|iPad/.test(doc.defaultView?.navigator?.platform ?? "");
   const pane = ui.createEl(parent, "div", { cls: "scholar-quick-ask-exploration-tree",
     attributes: { role: "group", tabindex: "-1" } });
   // The pane is cleared on every rebuild, so its name lives beside it.
   labelWithHiddenText(ui, pane, translate("explore.tree"), parent);
   pane.hidden = true;
-  panOnDrag(pane);
+  // A sibling of the pane, so it stays put while the tree scrolls; CSS hides
+  // it together with the pane.
+  const hint = ui.createEl(parent, "div", { cls: "scholar-quick-ask-exploration-tree-hint", attributes: { "aria-live": "polite" } });
   let size = 0;
   let canvas = null;
   let elements = new Map();
+  let history = null;
+  let selected = new Set();
+  let implied = new Set();
+  let anchor = null;
+  let current = null;
+  // The selection a marquee started from: it adds to this, or replaces it.
+  let marqueeBase = null;
 
-  function build(history, layout) {
+  const gestures = createTreeGestures({ pane, ui,
+    onMarquee(box, add) {
+      if (!canvas) return;
+      marqueeBase ??= add ? new Set(selected) : new Set();
+      const nodes = [...elements].map(([id, item]) => [id, item.left, item.top]);
+      const hits = nodesInBox(nodes, { left: canvas.offsetLeft, top: canvas.offsetTop }, box, NODE_WIDTH, NODE_HEIGHT);
+      setSelection([...marqueeBase, ...hits]);
+      if (hits.length) anchor = hits.at(-1);
+    },
+    onMarqueeEnd() { marqueeBase = null; },
+    onClear() { setSelection([]); },
+  });
+
+  function setSelection(ids) {
+    const next = new Set(ids.filter(id => elements.has(id)));
+    if (next.size === selected.size && [...next].every(id => selected.has(id))) return;
+    selected = next;
+    if (anchor !== null && !selected.has(anchor)) anchor = null;
+    paintSelection();
+    onSelectionChange([...selected]);
+  }
+
+  function paintSelection() {
+    // Unselected ancestors of the selection are exported question-only.
+    implied = history ? impliedAncestors(history.view().turns, selected) : new Set();
+    for (const [id, item] of elements) {
+      const mark = selected.has(id) ? "selected" : implied.has(id) ? "implied" : null;
+      if (item.selection === mark) continue;
+      item.el.classList.toggle("is-selected", mark === "selected");
+      item.el.classList.toggle("is-implied", mark === "implied");
+      item.el.setAttribute("aria-pressed", String(mark === "selected"));
+      item.selection = mark;
+    }
+    hint.textContent = selected.size
+      ? translate("explore.tree.selected", { count: selected.size })
+      : translate(mac ? "explore.tree.hintMac" : "explore.tree.hint");
+  }
+
+  function pick(id, event) {
+    if (event.shiftKey) {
+      const order = [...elements.keys()];
+      const from = order.indexOf(anchor ?? current ?? id);
+      const to = order.indexOf(id);
+      const range = order.slice(Math.min(from, to), Math.max(from, to) + 1);
+      setSelection(event.ctrlKey || event.metaKey ? [...selected, ...range] : range);
+      return;
+    }
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelection([...next]);
+    if (selected.has(id)) anchor = id;
+  }
+
+  function build(layout) {
+    gestures.cancel();
+    marqueeBase = null;
     const geometry = treeGeometry(layout);
     ui.clear(pane);
     elements = new Map();
@@ -173,14 +219,26 @@ function createExplorationTreeView({ parent, ui, translate, onOpen }) {
       const title = ui.createEl(el, "span", { cls: "scholar-quick-ask-exploration-tree-title" });
       const detail = ui.createEl(el, "span", { cls: "scholar-quick-ask-exploration-tree-detail" });
       const state = ui.createEl(el, "span", { cls: "scholar-quick-ask-exploration-tree-state", attributes: { "aria-hidden": "true" } });
-      el.addEventListener("click", () => onOpen(node.id));
-      elements.set(node.id, { el, edge, title, detail, state, turn: history.get(node.id), shown: {} });
+      el.addEventListener("click", event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey) pick(node.id, event);
+        else if (implied.has(node.id)) pick(node.id, {});
+        else onOpen(node.id);
+      });
+      el.addEventListener("keydown", event => {
+        if (event.key !== " ") return;
+        // Space would click the button and open the answer.
+        event.preventDefault();
+        if (!event.repeat) pick(node.id, event);
+      });
+      el.addEventListener("keyup", event => { if (event.key === " ") event.preventDefault(); });
+      elements.set(node.id, { el, edge, title, detail, state, left, top, turn: history.get(node.id), shown: {}, selection: undefined });
     }
+    paintSelection();
   }
 
   // Touches only what changed since the last update, so a status change in a
   // large tree costs one comparison per node rather than DOM writes.
-  function update(history, activeId, describe) {
+  function update(activeId, describe) {
     const path = new Set(history.ancestors(activeId).map(turn => turn.id));
     for (const [id, item] of elements) {
       const { title, detail = null, state } = describe(item.turn);
@@ -212,17 +270,23 @@ function createExplorationTreeView({ parent, ui, translate, onOpen }) {
 
   return {
     root: pane,
+    // Pre-order ids of the selected nodes; empty means none are selected.
+    selectedIds: () => [...elements.keys()].filter(id => selected.has(id)),
+    clearSelection: () => setSelection([]),
     // Turns are only ever appended, never moved or removed, so the shape
     // changes exactly when the count does. Rebuilding only then keeps focus
-    // and hover on the node the reader is on through status updates.
-    render(history, activeId, describe) {
+    // and hover on the node the reader is on through status updates, and the
+    // selection survives a new turn.
+    render(nextHistory, activeId, describe) {
+      history = nextHistory;
+      current = activeId;
       if (history.size() !== size) {
         const focused = [...elements].find(([, item]) => item.el === doc.activeElement)?.[0];
-        build(history, layoutHistory(history));
+        build(layoutHistory(history));
         size = history.size();
         if (focused !== undefined) elements.get(focused)?.el.focus({ preventScroll: true });
       }
-      update(history, activeId, describe);
+      update(activeId, describe);
     },
     // Bring the current node into view, centered where the tree is larger
     // than the pane, and optionally give it focus.
@@ -236,9 +300,14 @@ function createExplorationTreeView({ parent, ui, translate, onOpen }) {
       if (focus) item.el.focus({ preventScroll: true });
     },
     dispose() {
+      gestures.cancel();
       ui.clear(pane);
       elements = new Map();
+      selected = new Set();
+      implied = new Set();
+      anchor = null;
       canvas = null;
+      history = null;
       size = 0;
     },
   };

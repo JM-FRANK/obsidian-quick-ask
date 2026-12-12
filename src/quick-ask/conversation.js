@@ -221,7 +221,8 @@ function createConversation(options) {
     const state = stateFor(sessionId);
     if (state.editing && !editing) throw new Error("Session is being edited");
     if (parsed.missing) throw new Error(`Quick Ask session ${sessionId} does not exist`);
-    if (state.activeController || state.turn?.controller) {
+    // A live send, staged or running, owns the state and its tracker.
+    if (state.activeController || state.turn?.controller || state.staging) {
       if (onParsed) await onParsed(parsed);
       return { state, parsed };
     }
@@ -230,7 +231,7 @@ function createConversation(options) {
     // pricing and tracked-file reconciliation. This never truncates context.
     if (onParsed) await onParsed(parsed);
     // A background run may have started while the preview yielded to paint.
-    if (state.activeController || state.turn?.controller) return { state, parsed };
+    if (state.activeController || state.turn?.controller || state.staging) return { state, parsed };
     replayHistory(state, {
       header: parsed.header,
       records: parsed.records ?? [],
@@ -502,7 +503,7 @@ function createConversation(options) {
   async function compactNow(sessionId) {
     if (!isEnabled()) return { status: "disabled" };
     const state = stateFor(sessionId);
-    if (state.editing || state.preparing || state.turn?.status === "running" || runningTurns() >= MAX_CONCURRENT_TURNS) return { status: "busy" };
+    if (state.editing || state.preparing || state.staging || state.turn?.status === "running" || runningTurns() >= MAX_CONCURRENT_TURNS) return { status: "busy" };
     const validation = validateForSend(state);
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
     const controller = createAbortController(environment.network);
@@ -682,8 +683,10 @@ function createConversation(options) {
   }
 
   // One user turn: durable pending state, then the streamed attempt.
-  async function send(sessionId, question, { signal = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], editDraft = null, explorations = [] } = {}) {
+  async function send(sessionId, question, { signal = null, reservation = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], editDraft = null, explorations = [] } = {}) {
     const state = stateFor(sessionId);
+    if (reservation && state.staging === reservation) reservation.consumed = true;
+    if (reservation?.controller.signal.aborted) return { status: "stopped", accepted: false };
     // Unaccepted transfers are draft-only. The accepted canonical input holds
     // everything needed to restore them if the user later withdraws this turn.
     if (editDraft?.pending?.explorations) {
@@ -693,7 +696,7 @@ function createConversation(options) {
     // All asynchronous phases resolve only their owning session's tracker.
     if (!isEnabled()) return { status: "disabled" };
     if (state.reloadRequired) return { status: "failed", accepted: false, error: { code: "SESSION_RELOAD", message: "Reload this conversation before sending." } };
-    if (state.editing || state.preparing || (state.turn && state.turn.status === "running")) {
+    if (state.editing || state.preparing || (state.turn && state.turn.status === "running") || (state.staging && state.staging !== reservation)) {
       return { status: "busy", error: normalizeError({ kind: "protocol", message: "This session already has a running turn" }) };
     }
     if (runningTurns() >= MAX_CONCURRENT_TURNS) {
@@ -721,6 +724,8 @@ function createConversation(options) {
 
     // Reserve the session before the first read or preflight await. Every
     // network phase shares the same abort lifetime, including compaction.
+    // A reservation's controller already carries a Stop pressed while staging.
+    if (reservation) signal = reservation.controller;
     const controller = signal?.abort ? signal : createAbortController(environment.network);
     const externalSignal = signal?.abort ? null : signal;
     const abort = () => controller.abort();
@@ -729,11 +734,13 @@ function createConversation(options) {
     state.preparing = true;
     state.activeController = controller;
     const prepareAndRun = async () => {
+      if (controller.signal.aborted) return { status: "stopped", accepted: false };
       let paths, preparedImages;
       try {
         paths = normalizeImagePaths(images);
         preparedImages = paths.length ? await environment.images.readForSend(paths) : [];
       } catch (error) {
+        if (controller.signal.aborted) return { status: "stopped", accepted: false };
         return { status: "failed", accepted: false, error: { code: error.code ?? "IMAGE_MISSING", path: error.path, message: error.message } };
       }
       const capturedAdditions = additions ?? (typeof trackerFor(sessionId).mutationsForSend === "function"
@@ -745,9 +752,11 @@ function createConversation(options) {
         catch { selectionSources.set(mutation.path, null); }
       }
       const stagedAdditions = withSelectionUnits(capturedAdditions, path => selectionSources.get(path));
-      if (controller.signal.aborted || !isEnabled()) return { status: "disabled" };
+      if (controller.signal.aborted) return { status: "stopped", accepted: false };
+      if (!isEnabled()) return { status: "disabled" };
       const preflight = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, images: preparedImages, explorations });
-      if (controller.signal.aborted || !isEnabled()) return { status: "disabled" };
+      if (controller.signal.aborted) return { status: "stopped", accepted: false };
+      if (!isEnabled()) return { status: "disabled" };
       if (preflight.blocked) return preflight;
       const turnId = `turn-${environment.scheduler.now?.() ?? Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       state.usage = createTurnUsage();
@@ -773,6 +782,7 @@ function createConversation(options) {
       }
       if (preflight.needsCompaction) {
         const compaction = await compactSession(state, { reason: "pressure" });
+        if (controller.signal.aborted) return await finishTurn(state, turn, "stopped");
         if (compaction.status !== "committed") {
           return await finishTurn(state, turn, "failed", { error: compaction.error ?? {
             code: "COMPACTION",
@@ -790,6 +800,9 @@ function createConversation(options) {
     state.task = prepareAndRun();
     try {
       return await state.task;
+    } catch (error) {
+      if (controller.signal.aborted && state.turn?.controller !== controller) return { status: "stopped", accepted: false };
+      throw error;
     } finally {
       state.preparing = false;
       state.activeController = null;
@@ -1209,7 +1222,8 @@ function createConversation(options) {
   // partial answer arrived as a stopped response.
   async function stop(sessionId) {
     const state = sessionStores.get(sessionId)?.getState().state;
-    if (!state?.activeController && state?.turn?.status !== "running") return false;
+    if (!state?.activeController && !state?.staging && state?.turn?.status !== "running") return false;
+    state.staging?.controller.abort();
     state.activeController?.abort?.();
     state.turn?.controller?.abort?.();
     return true;
@@ -1219,7 +1233,7 @@ function createConversation(options) {
   // retrieved; everything else becomes interrupted and requires explicit retry.
   async function recover(sessionId, { retrieve = null } = {}) {
     const { state, parsed } = await load(sessionId);
-    if (state.activeController || state.turn?.controller) return { status: "running" };
+    if (state.activeController || state.turn?.controller || state.staging) return { status: "running" };
     // A compaction bracket that never closed means the transaction died. Its
     // replacement body is discarded, the bracket is closed with an interrupted
     // marker, and the interrupted compaction is never re-run automatically.
@@ -1291,7 +1305,8 @@ function createConversation(options) {
       editableTurn: state.editableTurn ?? null,
       restoredDraft: state.restoredDraft ?? null,
       turnConfig: state.turn?.config ?? state.config,
-      status: state.preparing ? "running" : state.turn?.status ?? "idle",
+      stagedEntry: state.staging?.stagedEntry ?? null,
+      status: (state.staging && !state.staging.consumed) || state.preparing ? "running" : state.turn?.status ?? "idle",
       text: state.turn?.text ?? "",
       reasoning: state.turn?.reasoning ?? "",
       turnId: state.turn?.turnId,
@@ -1311,9 +1326,33 @@ function createConversation(options) {
     };
   }
 
+  // A sidebar send starts before send(): staging reads the question's files
+  // and selections into the session's tracker. A reservation covers that
+  // stage, one per session, so a second send is refused before it touches
+  // the tracker, edits and reloads wait instead of reconfiguring the session
+  // or resetting the tracker, and Stop aborts it. send() continues under the
+  // reservation's controller. null when the session is busy.
+  function reserveSend(sessionId) {
+    const state = stateFor(sessionId);
+    if (state.staging || state.editing || state.preparing || state.turn?.status === "running") return null;
+    let finish;
+    const reservation = {
+      done: new Promise(resolve => { finish = resolve; }),
+      consumed: false,
+      stagedEntry: null,
+      controller: createAbortController(environment.network),
+      release() {
+        if (state.staging === reservation) state.staging = null;
+        finish();
+      },
+    };
+    state.staging = reservation;
+    return reservation;
+  }
+
   function canEdit(sessionId) {
     const state = stateFor(sessionId);
-    return isEnabled() && Boolean(state.config) && !state.reloadRequired && !state.editing && !state.preparing &&
+    return isEnabled() && Boolean(state.config) && !state.reloadRequired && !state.editing && !state.preparing && !state.staging &&
       !state.activeController && !state.manualCompacting && state.turn?.status !== "running";
   }
 
@@ -1370,17 +1409,21 @@ function createConversation(options) {
   }
 
   return {
-    canEdit, configure, withdraw,
+    canEdit, reserveSend, configure, withdraw,
     refreshToolConcurrency: () => toolExecutor.refreshConcurrency?.(),
     suspend() {
       for (const store of sessionStores.values()) {
         const state = store.getState().state;
+        state.staging?.controller.abort();
         state.activeController?.abort?.();
         state.turn?.controller?.abort?.();
       }
     },
     forget(sessionId) { publishers.get(sessionId)?.dispose(); publishers.delete(sessionId); sessionStores.delete(sessionId); },
-    async waitForTurn(sessionId) { await sessionStores.get(sessionId)?.getState().state.task; },
+    async waitForTurn(sessionId) {
+      const state = sessionStores.get(sessionId)?.getState().state;
+      await (state?.staging?.done ?? state?.task);
+    },
     subscribe(sessionId, listener) { stateFor(sessionId); return sessionStores.get(sessionId).subscribe(listener); },
     load,
     send,

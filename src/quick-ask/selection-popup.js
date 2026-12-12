@@ -1,10 +1,12 @@
 const { createSelectionExploration } = require("./selection-exploration");
-const { captureExploration } = require("./selection-transfer");
+const { captureExploration, explorationTitle } = require("./selection-transfer");
 const { createSelectionHistory, createByteMeter } = require("./selection-state");
 const { createProcessView } = require("./process-view");
 const { createScrollFollow, updateStreamText } = require("./stream-presentation");
 const { createAbortController } = require("./transport");
 const { createExplorationTreeView, treeIcon } = require("./selection-tree");
+const { createExportButton } = require("./selection-export-button");
+const { resolveExportScope, renderExplorationNote, blockIdSuffix, rootOffsetFor, turnTitle: exportTurnTitle } = require("./selection-note-export");
 const { labelWithHiddenText, hiddenHint } = require("./hidden-label");
 const { REASONING_LEVELS } = require("./reasoning");
 
@@ -109,7 +111,7 @@ function highlightSlot(win, name) {
 
 function createSelectionPopup({
   path, readNote, text, capture, anchor, doc, environment, settings, translate, saved, onMinimize, onClose,
-  openSessionId, onTransfer,
+  onTransfer, explorationDrag, onPin = () => {},
   container = doc.body, admit = () => null, onChange = () => {}, onActivate = () => {},
 }) {
   const { ui, network, secrets, scheduler } = environment;
@@ -146,25 +148,35 @@ function createSelectionPopup({
   panel.addEventListener("keydown", event => {
     if (!treeOpen || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
     event.preventDefault();
-    setTree(false, { focus: true });
+    // A selection is cleared first, then the next Esc closes the tree.
+    if (tree.selectedIds().length) tree.clearSelection();
+    else setTree(false, { focus: true });
   });
   const header = create(panel, "div", "scholar-quick-ask-exploration-header");
   // Several panels can be open, so each is titled by the passage it explores.
   const rootText = history.get(0)?.text ?? text;
   create(header, "strong", null, shorten(rootText));
+  // A pinned panel can float over another note; this names the note it
+  // belongs to while that note is off screen.
+  const origin = create(header, "span", "scholar-quick-ask-exploration-origin",
+    translate("explore.pinnedFrom", { name: explorationTitle(path) }));
+  origin.hidden = true;
   const controls = create(header, "div", "scholar-quick-ask-exploration-controls");
-  // Windows-style title bar: stop sits beside the window controls while the
-  // shown answer runs; minimize hides the panel and keeps its requests
-  // running, close ends the exploration.
+  // The title bar holds only window controls: stop shows while the shown
+  // answer runs; pin keeps the panel up in other notes; minimize hides the
+  // panel and keeps its requests running; close ends the exploration.
+  // Taking content out lives at the end of the path, the model beside the
+  // question box.
   const stopButton = iconButton(controls, "square", translate("explore.stop"), () => stops.get(current?.turn.id)?.abort());
   stopButton.hidden = true;
-  // Model and effort belong to this exploration and stay open while an answer
-  // runs: that answer keeps what it was asked with, the next question uses
-  // the new choice. The name shows only on hover, never in the title bar.
+  // Model and effort belong to this exploration. The button sits beside the
+  // question box, or beside retry when an answer failed or stopped: the
+  // choice applies to the next request, and the answer already asked keeps
+  // what it was asked with. The name shows only on hover.
   let closeModelMenu;
   const chooseLabel = translate("editing.chooseModelEffort");
   const effortLabel = value => value === null ? translate("reasoning.providerDefault") : REASONING_LEVELS[value] ?? value;
-  const modelButton = iconButton(controls, "sliders-horizontal", chooseLabel, () => {
+  const modelButton = iconButton(doc.createElement("div"), "sliders-horizontal", chooseLabel, () => {
     closeModelMenu?.();
     const options = runtime.modelOptions(translate("providers.default"));
     // A model can disappear or lose its key between opening and choosing.
@@ -189,20 +201,29 @@ function createSelectionPopup({
     ui.setTooltip(modelButton, `${chooseLabel}\n${connection.model} · ${effortLabel(reasoningEffort)}`);
   }
   describeSelection();
-  let closeTransferMenu;
-  const transferButton = iconButton(controls, "corner-down-right", translate("explore.transfer"), () => {
-    const branch = history.ancestors(history.active.id);
-    const transfer = captureExploration(path, branch, runtime.snapshot().rootPosition);
-    if (!transfer) return;
-    closeTransferMenu?.();
-    const sessionId = openSessionId();
-    closeTransferMenu = ui.choiceMenu(transferButton, [{ entries: [
-      { label: translate("explore.transfer.new"), choose: () => { if (!closed) void onTransfer(transfer, null, runtime.selection()); } },
-      { label: translate("explore.transfer.current"), disabled: !sessionId,
-        choose: () => { if (!closed && sessionId) void onTransfer(transfer, sessionId); } },
-    ] }]);
-  });
-  transferButton.setAttribute("aria-haspopup", "menu");
+  // Moves the model button into the shown answer's slot; a menu anchored to
+  // its old place closes first.
+  function dockModel(slot, before = null) {
+    if (modelButton.parentElement === slot && modelButton.nextSibling === before) return;
+    closeModelMenu?.();
+    slot.insertBefore(modelButton, before);
+  }
+  // Pinned, the panel stays on screen when its note does not, for example to
+  // drag an export into another note or to write beside the answers.
+  let pinned = false;
+  const pinButton = iconButton(controls, "pin", translate("explore.pin"), () => {
+    setPinned(!pinned);
+    onPin(pinned);
+  }, "scholar-quick-ask-exploration-pin");
+  pinButton.setAttribute("aria-pressed", "false");
+  function setPinned(value) {
+    pinned = value;
+    pinButton.setAttribute("aria-pressed", String(pinned));
+    pinButton.classList.toggle("is-active", pinned);
+    const label = translate(pinned ? "explore.unpin" : "explore.pin");
+    pinButton.setAttribute("aria-label", label);
+    ui.setTooltip(pinButton, label);
+  }
   iconButton(controls, "minus", translate("explore.minimize"), onMinimize);
   iconButton(controls, "x", translate("explore.close"), onClose);
   const nav = create(panel, "nav", "scholar-quick-ask-exploration-nav");
@@ -213,11 +234,51 @@ function createSelectionPopup({
   treeIcon(treeButton);
   ui.setTooltip(treeButton, translate("explore.tree.toggle"));
   const crumbs = create(nav, "div", "scholar-quick-ask-exploration-crumbs");
+  // One button takes the exploration out of the popup, at the end of the path
+  // it exports. Dropped in a note or the sidebar input it inserts the export,
+  // dropped on the sidebar conversation it moves the active branch there;
+  // clicking copies the export. The export scope follows the view: the
+  // answer's path, or the tree selection.
+  let transferBlocked = false;
+  const exportButton = createExportButton({ parent: nav, ui, translate, exportNote() {
+    const turns = history.view().turns;
+    const request = treeOpen ? { view: "tree", selected: tree.selectedIds() } : { view: "answer", activeId: history.active.id };
+    const scope = resolveExportScope(turns, request);
+    if (!scope.full.size) {
+      ui.notice(translate("explore.export.empty"));
+      return { markdown: "", count: 0 };
+    }
+    const { noteText, rootPosition } = runtime.snapshot();
+    const markdown = renderExplorationNote({ turns, scope, order: settings().quickAsk?.selectionExportOrder, path, noteText,
+      rootOffset: rootOffsetFor(noteText, rootPosition, rootText), translate, suffix: blockIdSuffix() });
+    return { markdown, count: scope.full.size };
+  } });
+  // While the icon is dragged, the sidebar can ask this panel to move its
+  // active branch into a session: the given one, or a new one when null.
+  const dragOffer = {
+    get blocked() { return closed || transferBlocked; },
+    transfer(sessionId) {
+      if (closed || transferBlocked) return;
+      const captured = captureExploration(path, history.ancestors(history.active.id), runtime.snapshot().rootPosition);
+      if (!captured) return;
+      void onTransfer(captured, sessionId, runtime.selection());
+    },
+  };
+  exportButton.el.addEventListener("dragstart", event => {
+    if (!event.defaultPrevented) explorationDrag.set(dragOffer);
+  });
+  exportButton.el.addEventListener("dragend", () => {
+    if (explorationDrag.get() === dragOffer) explorationDrag.clear();
+  });
+  function describeExport() {
+    const count = treeOpen ? tree.selectedIds().length : 0;
+    exportButton.describe(!treeOpen ? "path" : count ? "selection" : "tree", count);
+  }
   // The tree covers the answer instead of replacing it, so a streaming answer
   // keeps rendering and keeps its scroll position underneath.
   const stage = create(panel, "div", "scholar-quick-ask-exploration-stage");
   const content = create(stage, "div", "scholar-quick-ask-exploration-content");
-  const tree = createExplorationTreeView({ parent: stage, ui, translate, onOpen: id => {
+  const tree = createExplorationTreeView({ parent: stage, ui, translate, onSelectionChange: () => describeExport(), onOpen: id => {
     if (id === current?.turn.id) {
       setTree(false);
       current.focusTitle();
@@ -230,6 +291,7 @@ function createSelectionPopup({
   let frame = null;
   let current = null;
   let treeOpen = false;
+  describeExport();
 
   function layout() {
     const actualWidth = Math.min(width, Math.max(0, win.innerWidth - EDGE * 2));
@@ -293,6 +355,7 @@ function createSelectionPopup({
       tree.root.hidden = !open;
       content.inert = open;
       if (open) tree.reveal(history.active.id);
+      describeExport();
     }
     if (!focus) return;
     if (open) tree.reveal(history.active.id, { focus: true });
@@ -389,9 +452,9 @@ function createSelectionPopup({
   }
 
   // A follow-up that explains a passage of its parent is titled by the action;
-  // its passage is already shown as the source.
+  // its passage is already shown as the source. Exports use the same rule.
   function turnTitle(turn) {
-    return turn.kind === "selection" && turn.parentId !== null ? translate("explore.continue") : turn.text;
+    return exportTurnTitle(turn, translate);
   }
 
   function renderPath(turn) {
@@ -662,10 +725,12 @@ function createSelectionPopup({
       // A hidden button cannot keep focus; leave it on the panel instead.
       if (!stoppable && stopButton.contains(doc.activeElement)) panel.focus({ preventScroll: true });
       stopButton.hidden = !stoppable;
-      transferButton.disabled = running || (turn.parentId === null && turn.status === "failed" && !turn.answer.trim());
+      transferBlocked = running || (turn.parentId === null && turn.status === "failed" && !turn.answer.trim());
       const wasHidden = form.hidden;
       form.hidden = !completed;
       if (wasHidden && !form.hidden) syncInput();
+      if (completed) dockModel(form, submit);
+      else if (!retry.hidden) dockModel(actions);
       draftQuote.hidden = !completed || !turn.draftQuote;
 
       answer.classList.toggle("scholar-quick-ask-stream-text", running);
@@ -757,8 +822,9 @@ function createSelectionPopup({
   function close() {
     if (closed) return;
     closed = true;
-    closeTransferMenu?.();
     closeModelMenu?.();
+    if (explorationDrag.get() === dragOffer) explorationDrag.clear();
+    exportButton.dispose();
     runtime.close();
     stops.clear();
     leave();
@@ -766,6 +832,10 @@ function createSelectionPopup({
     win.removeEventListener("resize", layout);
     ui.clear(panel);
     panel.remove();
+  }
+
+  function snapshot(historySnapshot) {
+    return { request: runtime.snapshot(), history: historySnapshot, geometry: { left, top, width, height } };
   }
 
   return {
@@ -794,6 +864,12 @@ function createSelectionPopup({
       layout();
       if (focus) panel.focus({ preventScroll: true });
     },
+    // Whether the panel's note is off screen while the panel stays up.
+    setAway(away) {
+      if (origin.hidden === !away) return;
+      origin.hidden = !away;
+      if (away) origin.classList.toggle("is-truncated", origin.scrollWidth > origin.clientWidth);
+    },
     title: rootText,
     running: () => stops.size > 0,
     bytes: () => meter({ request: runtime.snapshot(), history: history.view() }),
@@ -803,11 +879,15 @@ function createSelectionPopup({
       top += dy;
       layout();
     },
+    snapshot() {
+      const { activeId, turns } = history.view();
+      return snapshot({ activeId, turns: turns.map(turn => turn.id === activeId ? { ...turn, scroll: content.scrollTop } : turn) });
+    },
     suspend() {
       history.active.scroll = content.scrollTop;
-      const snapshot = { request: runtime.snapshot(), history: history.suspend(), geometry: { left, top, width, height } };
+      const saved = snapshot(history.suspend());
       close();
-      return snapshot;
+      return saved;
     },
     close,
   };

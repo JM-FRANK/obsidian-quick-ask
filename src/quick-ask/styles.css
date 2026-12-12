@@ -784,6 +784,36 @@ button.scholar-quick-ask-effort-trigger {
   outline: 2px solid var(--interactive-accent);
   background: var(--background-modifier-hover);
 }
+/* A Selection Exploration dragged over the conversation: the area is
+   outlined and a label says where the drop goes. The input is left alone, it
+   takes the export as text. */
+.scholar-quick-ask-view.is-exploration-drop,
+.scholar-quick-ask-view.is-exploration-blocked { position: relative; }
+.scholar-quick-ask-view.is-exploration-drop .scholar-quick-ask-conversation {
+  outline: 2px dashed var(--interactive-accent);
+  outline-offset: -4px;
+  background: var(--background-modifier-hover);
+}
+.scholar-quick-ask-exploration-drop-hint {
+  position: absolute;
+  top: 40%;
+  left: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  padding: 6px 12px;
+  border-radius: var(--radius-m);
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-small);
+  white-space: nowrap;
+  box-shadow: var(--shadow-s);
+  pointer-events: none;
+}
+.is-exploration-blocked > .scholar-quick-ask-exploration-drop-hint {
+  border: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+}
 
 .scholar-quick-ask-token-pill {
   align-self: flex-start;
@@ -1551,8 +1581,6 @@ button.scholar-quick-ask-effort-trigger {
   user-select: none;
 }
 .scholar-quick-ask-exploration-header:active { cursor: grabbing; }
-/* The model menu opens inside the title bar; keep the drag cursor off it. */
-.scholar-quick-ask-exploration-header .scholar-quick-ask-model-menu { cursor: default; }
 .scholar-quick-ask-exploration-header > strong {
   min-width: 0;
   overflow: hidden;
@@ -1564,6 +1592,27 @@ button.scholar-quick-ask-effort-trigger {
   display: flex;
   flex: 0 0 auto;
   gap: 2px;
+  margin-left: auto;
+}
+/* The note a pinned panel belongs to, shown while that note is off screen.
+   Long names fade out on the right. */
+.scholar-quick-ask-exploration-origin {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  margin-left: -6px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+.scholar-quick-ask-exploration-origin.is-truncated {
+  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 24px)), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 24px)), transparent);
+}
+.scholar-quick-ask-exploration-controls .scholar-quick-ask-exploration-pin.is-active {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-accent);
 }
 
 /* Exploration path, with the tree toggle fixed at its start */
@@ -1634,9 +1683,39 @@ button.scholar-quick-ask-effort-trigger {
   overscroll-behavior: contain;
   background: var(--background-primary);
 }
-.scholar-quick-ask-exploration-tree { cursor: grab; }
+/* Left drag on the canvas draws a marquee, right or middle drag pans. */
+.scholar-quick-ask-exploration-tree.is-marquee,
+.scholar-quick-ask-exploration-tree.is-marquee * { cursor: crosshair; user-select: none; }
 .scholar-quick-ask-exploration-tree.is-panning,
 .scholar-quick-ask-exploration-tree.is-panning * { cursor: grabbing; user-select: none; }
+.scholar-quick-ask-exploration-tree-marquee {
+  position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 1px solid var(--interactive-accent);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--interactive-accent) 8%, transparent);
+  pointer-events: none;
+}
+/* How to select, or how many are selected, pinned to the corner of the
+   tree; it follows the pane's visibility. */
+.scholar-quick-ask-exploration-tree-hint {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  padding: 1px 6px;
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--background-primary) 88%, transparent);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  pointer-events: none;
+}
+.scholar-quick-ask-exploration-tree[hidden] + .scholar-quick-ask-exploration-tree-hint { display: none; }
 .scholar-quick-ask-exploration-tree:focus { outline: none; }
 .scholar-quick-ask-exploration-tree-canvas {
   position: relative;
@@ -1680,6 +1759,35 @@ button.scholar-quick-ask-effort-trigger {
   border-color: var(--interactive-accent);
   box-shadow: 0 0 0 1px var(--interactive-accent);
   background: var(--background-secondary);
+}
+/* Selected for export: an accent tint and a bar on the leading edge. Implied
+   ancestors (exported as question only) get the same marks, lighter. The
+   path keeps its accent outline, so both read at once. */
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node::before {
+  content: "";
+  position: absolute;
+  inset-block: 3px;
+  inset-inline-start: 0;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: transparent;
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-selected {
+  background: color-mix(in srgb, var(--interactive-accent) 14%, var(--background-primary));
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-selected::before { background: var(--interactive-accent); }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-implied {
+  background: color-mix(in srgb, var(--interactive-accent) 5%, var(--background-primary));
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-implied::before {
+  background: color-mix(in srgb, var(--interactive-accent) 40%, transparent);
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-implied .scholar-quick-ask-exploration-tree-title { color: var(--text-muted); }
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-selected:hover {
+  background: color-mix(in srgb, var(--interactive-accent) 20%, var(--background-primary));
+}
+.scholar-quick-ask-exploration button.scholar-quick-ask-exploration-tree-node.is-implied:hover {
+  background: color-mix(in srgb, var(--interactive-accent) 10%, var(--background-primary));
 }
 .scholar-quick-ask-exploration-tree-title,
 .scholar-quick-ask-exploration-tree-detail {
@@ -1950,7 +2058,15 @@ button.scholar-quick-ask-effort-trigger {
   font-size: var(--font-ui-small);
   line-height: 1.4;
 }
-.scholar-quick-ask-exploration-form button { flex: 0 0 auto; height: 30px; font-size: var(--font-ui-small); }
+.scholar-quick-ask-exploration-form > button { flex: 0 0 auto; height: 30px; font-size: var(--font-ui-small); }
+/* The model choice sits quietly beside send; its name shows on hover. */
+.scholar-quick-ask-exploration-form > button.clickable-icon {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+  color: var(--text-faint);
+}
+.scholar-quick-ask-exploration-form > button.clickable-icon:hover { color: var(--text-normal); }
 
 .scholar-quick-ask-exploration-resize {
   position: absolute;
@@ -2100,5 +2216,31 @@ button.scholar-quick-ask-effort-trigger {
   .scholar-quick-ask-transfer-chevron { transition: none; }
 }
 
-/* The transfer action is unavailable while the branch is still answering. */
-.scholar-quick-ask-exploration-controls .clickable-icon:disabled { opacity: 0.35; cursor: default; }
+/* The take-out icon ends the path row: dragged into a note or the sidebar
+   input it inserts the export, onto the sidebar conversation it moves the
+   exploration there; clicked it copies. */
+.scholar-quick-ask-exploration-nav .scholar-quick-ask-exploration-export {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  padding: 3px;
+  cursor: grab;
+}
+.scholar-quick-ask-exploration-nav .scholar-quick-ask-exploration-export.is-dragging {
+  background: var(--background-modifier-active-hover);
+  color: var(--text-accent);
+}
+/* The card shown under the pointer while dragging an export. It is placed
+   off screen; the browser captures it once at drag start. */
+.scholar-quick-ask-exploration-export-ghost {
+  position: fixed;
+  top: -100px;
+  left: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+  white-space: nowrap;
+  box-shadow: var(--shadow-s);
+}

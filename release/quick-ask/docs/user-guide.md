@@ -30,7 +30,7 @@ Open **Settings → Quick Ask → Model connections**. Add a connection with a *
 - When both address and secret are configured, editing either triggers a model-list request. **Refresh models** repeats it. Opening settings, selecting a saved connection and restarting do not fetch model lists. Discovery sends no note content, preserves existing selections and model overrides, and does not verify generation compatibility. You can enter a model ID manually.
 - Existing single-connection settings migrate to a default connection. Settings changes do not automatically refresh existing conversations. Use the current conversation’s effort-label menu to explicitly select another saved model with the same protocol. Removing a connection does not alter saved session snapshots.
 
-Settings are organized into **General**, **Model connections**, **System roles**, **Web search**, **Appearance**, and **Data and backups**. API access comes from your chosen provider; no model access is included with the plugin.
+Settings are organized into **General**, **Selection exploration**, **Model connections**, **System roles**, **Web search**, **Appearance**, and **Data and backups**. API access comes from your chosen provider; no model access is included with the plugin.
 
 Local file, image and web-search tools share a concurrency setting across all sessions (default 3, range 1–10). Same-batch calls can execute in parallel; results return in the model’s original order. There is no per-question total-call limit. Image tool details show the complete Vault-relative image path.
 
@@ -38,37 +38,47 @@ Local file, image and web-search tools share a concurrency setting across all se
 
 Selection exploration explains a passage in a popup beside your note. You keep your place in the note, and the exploration does not create a sidebar conversation.
 
-1. Select text in Reading view or Live Preview, right-click and choose **Quick Ask: Explain selection**. To show a button next to selections as well, turn on **Show Quick Ask button next to note selections** in **Settings → Quick Ask → General**.
+1. Select text in Reading view or Live Preview, right-click and choose **Quick Ask: Explain selection**. To show a button next to selections as well, turn on **Show Quick Ask button next to note selections** in **Settings → Quick Ask → Selection exploration**.
 2. The answer appears in a popup beside the selection and ends with suggested follow-up questions.
 3. To go deeper, select a phrase in the answer and choose **Explain this passage**. You can also choose **Quote in follow-up** and type your own question about that phrase, or ask about the whole answer in the follow-up box. Press Enter to send and Shift+Enter for a new line.
 
-The first answer uses your default model connection and leaves reasoning effort to the provider. Use **Choose model and reasoning effort** in the popup title bar to select a saved model with the same protocol and set the effort for this exploration. The next question or manual retry uses that choice. Each answer request sends the selected text and the full note to the selected model. A follow-up also includes the question and answer it starts from. Quick Ask reads the note once, when the exploration starts; later edits to the note do not reach that exploration. When the provider returns reasoning, it appears in the same process list as in the sidebar. You can't select reasoning text, and it is never sent with follow-ups.
+The first answer uses your default model connection and leaves reasoning effort to the provider. Use **Choose model and reasoning effort** beside the question box, or beside **Retry** when an answer failed, to select a saved model with the same protocol and set the effort for this exploration. The next question or manual retry uses that choice. Each answer request sends the selected text and the full note to the selected model. A follow-up also includes the question and answer it starts from. Quick Ask reads the note once, when the exploration starts; later edits to the note do not reach that exploration. When the provider returns reasoning, it appears in the same process list as in the sidebar. You can't select reasoning text, and it is never sent with follow-ups.
 
 ### Follow the branches
 
 - The popup shows one answer at a time. Use the path at the top to return to any earlier answer. The source bar above a follow-up jumps to the quoted sentence in its parent answer.
 - Under each answer, the **Follow-ups** list groups the questions started there by the sentence they quote. Questions about the whole answer form their own group. Sentences that already have follow-ups are marked in the answer.
 - When one sentence has several follow-ups, a **‹ 1 / 3 ›** switcher next to the title moves between them.
-- Click the tree icon at the left of the path to see the whole exploration as a tree. Drag empty space to pan, or click a node to open its answer. Press Esc or click the icon again to return.
+- Click the tree icon at the left of the path to see the whole exploration as a tree. Click a node to open its answer. Drag with the right mouse button to pan, starting anywhere. Press Esc or click the icon again to return.
 - A suggested question you have already asked shows a check mark. Clicking it opens the existing answer instead of asking again.
+
+### Export to a note
+
+**Export to note**, at the end of the path row, turns the exploration into Markdown for your notes. Drag the icon into a note, or into the sidebar's input box, to insert it where you drop it; Ctrl+Z undoes the insert. Drop it on the sidebar conversation instead to move the current branch into the open session. A session with no questions yet also takes the exploration's model and reasoning effort, as a new session would. Click the icon to copy the Markdown, for example when the note is in Reading view, which does not accept drops. Quick Ask never writes the file itself. To export into another note, **Pin** the popup before switching, or open both notes side by side.
+
+- In the answer view, the export is the path from the first question to the answer you are viewing.
+- In the tree view, the export is the nodes you selected, or the whole tree when nothing is selected. Drag on empty space to select the nodes the box touches. Ctrl-click (Cmd-click on macOS) adds or removes one node, and Shift-click selects every node between it and the last one you picked. Press Space to select the focused node and Esc to clear the selection.
+- The ancestors of selected nodes come along automatically and appear lighter in the tree. They are exported with their question only. Click a lighter node to export its answer too.
+- Each answer becomes a `[!question]` callout with its question as the title and the answer text unchanged. Callouts link to the one they continue, and the export opens with the passage you started from and a link back to its heading. Reasoning, suggested questions you did not ask, and answers that did not finish are left out.
+- **Export order** in the **Selection exploration** settings chooses between **Chronological**, the order you asked in, and **Depth-first**, one branch to its end before the next.
 
 ### Minimize, stop and close
 
 - **Copy answer** copies an answer so you can paste it into your notes.
 - **Stop** in the title bar stops the answer you are viewing. The text received so far stays, and you can retry.
 - **−** minimizes the popup to a tray in the note's lower-right corner, and answers keep generating. Esc does the same when focus is in the popup or outside an editor, so editor shortcuts such as Vim keys still work. A tray card shows a spinner while an answer is generating and a marker when one finished while hidden. Click the card to restore the popup.
-- **×** closes the exploration and clears it immediately, without confirmation. Turn on **Return to the original passage when closing an exploration** in **General** to scroll the note back to where the exploration started. Minimizing never moves the note.
-- You can keep several explorations open, including more than one per note. Switching to another note hides that note's popups while their answers continue; they reappear when you return.
+- **×** closes the exploration and clears it immediately, without confirmation. Turn on **Return to the original passage when closing an exploration** in the **Selection exploration** settings to scroll the note back to where the exploration started. Minimizing never moves the note.
+- You can keep several explorations open, including more than one per note. Switching to another note hides that note's popups while their answers continue; they reappear when you return. Click **Pin** in the title bar to keep a popup on screen in other notes; the title bar then shows which note it belongs to, and once minimized, a pinned exploration appears in every note's tray. Unpin it to send it back to its note.
 
 ### Memory only
 
-Explorations are kept in memory. They are not written to conversation history or to disk, and they are cleared when you quit Obsidian or disable Quick Ask. Closing a secondary Obsidian window moves its explorations to the tray, where you can restore them in another window. To keep an answer, copy it into a note.
+Explorations are kept in memory. They are not written to conversation history or to disk, and they are cleared when you quit Obsidian or disable Quick Ask. Closing a secondary Obsidian window moves its explorations to the tray, where you can restore them in another window. To keep an answer, export it or copy it into a note.
 
 Each exploration can hold up to **8 MiB** of text, and all explorations together up to **32 MiB**. At either limit, new questions are refused with a message until you close an exploration. A draft you were typing is kept.
 
 ## Ask about your notes
 
-1. Open Quick Ask from its ribbon icon or the **Quick Ask: Open sidebar** command.
+1. Open Quick Ask from its ribbon icon or the **Quick Ask: Open sidebar** command. Quick Ask runs in one panel: a second panel, such as a split of its tab, closes and brings the open one forward.
 2. Select text in a Markdown editor and drag it into Quick Ask, or add a file using `[[` or file-explorer drag and drop. `【【` also opens the file picker when using full-width punctuation. Review or remove pending selections and references before sending.
 3. Type your question and submit it. Added Markdown files become tracked context after the request is accepted. The model may use the read-only full-file tool for files already included in that conversation.
 4. Return to a conversation to see its answers and submitted selections. Selection previews keep the original text; hovering shows the full quote. They do not open or navigate to the source file.

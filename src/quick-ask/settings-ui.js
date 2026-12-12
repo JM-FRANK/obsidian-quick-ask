@@ -116,6 +116,20 @@ function quickAskPage(host, SecretComponent) {
             control: { type: "toggle", key: "quickAsk.enable" },
           },
           {
+            name: tr("settings.quickAsk.toolConcurrency.name"),
+            desc: tr("settings.quickAsk.toolConcurrency.desc"),
+            control: {
+              type: "number", key: "quickAsk.toolConcurrency", min: 1, max: 10, step: 1,
+              validate: value => Number.isInteger(value) && value >= 1 && value <= 10
+                ? undefined : tr("settings.quickAsk.validation.toolConcurrency"),
+            },
+          },
+        ],
+      },
+      {
+        type: "group", heading: tr("settings.quickAsk.selectionExplorationGroup"),
+        items: [
+          {
             name: tr("settings.quickAsk.selectionAskButton.name"),
             desc: tr("settings.quickAsk.selectionAskButton.desc"),
             control: { type: "toggle", key: "quickAsk.selectionAskButton" },
@@ -126,12 +140,13 @@ function quickAskPage(host, SecretComponent) {
             control: { type: "toggle", key: "quickAsk.selectionCloseReturnsToNote" },
           },
           {
-            name: tr("settings.quickAsk.toolConcurrency.name"),
-            desc: tr("settings.quickAsk.toolConcurrency.desc"),
+            name: tr("settings.quickAsk.selectionExportOrder.name"),
+            desc: tr("settings.quickAsk.selectionExportOrder.desc"),
             control: {
-              type: "number", key: "quickAsk.toolConcurrency", min: 1, max: 10, step: 1,
-              validate: value => Number.isInteger(value) && value >= 1 && value <= 10
-                ? undefined : tr("settings.quickAsk.validation.toolConcurrency"),
+              type: "dropdown", key: "quickAsk.selectionExportOrder", options: {
+                chronological: tr("settings.quickAsk.selectionExportOrder.chronological"),
+                "depth-first": tr("settings.quickAsk.selectionExportOrder.depthFirst"),
+              },
             },
           },
         ],

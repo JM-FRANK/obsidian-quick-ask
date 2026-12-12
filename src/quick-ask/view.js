@@ -1,4 +1,4 @@
-const { modelChoices, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft } = require("./session-editing");
+const { modelChoices, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft, hasQuestionHistory } = require("./session-editing");
 const { imageMime, imagePaths, imageError, IMAGE_MAX_COUNT } = require("./images");
 const { appendImageDraft, imageDraftPaths } = require("./image-drafts");
 const { renderImages } = require("./image-ui");
@@ -43,7 +43,7 @@ class QuickAskView {
   constructor(leaf, {
     environment, sessionStore, getSettings, t: translate, createComposer = null, viewType = QUICK_ASK_VIEW_TYPE,
     conversation = null, trackerFor = null, getConfig = () => ({}), deleteSessionData = null,
-    captureHolder = null, retrieveResponse = null,
+    captureHolder = null, explorationDrag = null, retrieveResponse = null,
     drafts = new Map(), sessionActions = createSessionActionQueue(),
   }) {
     this.leaf = leaf;
@@ -79,6 +79,7 @@ class QuickAskView {
     this.getConfig = getConfig;
     this.deleteSessionData = deleteSessionData;
     this.captureHolder = captureHolder;
+    this.explorationDrag = explorationDrag;
     this.retrieveResponse = retrieveResponse;
     this.drafts = drafts;
     this.sessionActions = sessionActions;
@@ -87,7 +88,7 @@ class QuickAskView {
     this.roots = {};
     this.mounted = false;
     this.streaming = null;
-    this.sending = false;
+    this.sendReservations = new Map();
     this.scrollFollow = createScrollFollow();
     this.paintFrame = null;
     this.followFrame = null;
@@ -96,6 +97,10 @@ class QuickAskView {
     this.historyLoading = false;
     this.historyAnchor = null;
     this.finishHistoryPaint = null;
+  }
+
+  get sending() {
+    return this.sendReservations?.has(this.activeSessionId) ?? false;
   }
 
   getViewType() {
@@ -733,6 +738,18 @@ class QuickAskView {
     }
     const dropRegion = this.roots.container;
     dropRegion.addEventListener("dragover", event => {
+      // A Selection Exploration's export icon: the input takes its Markdown
+      // as text, like a note; anywhere else moves the exploration into the
+      // open session, or a new one from the blank new-session page.
+      const offer = this.explorationDrag?.get?.();
+      if (offer) {
+        if (this.roots.input.contains(event.target)) return this.showExplorationDrop(null);
+        if (offer.blocked) return this.showExplorationDrop("blocked");
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+        const blank = !(this.hasSessionHistory || this.messages.length || this.streaming || this.sending);
+        return this.showExplorationDrop(this.activeSessionId && !blank ? "current" : "new");
+      }
       const types = Array.from(event.dataTransfer?.types ?? []);
       if (!this.captureHolder?.get?.() && !types.includes("text/uri-list") && !types.includes("Files")) return;
       event.preventDefault();
@@ -740,7 +757,9 @@ class QuickAskView {
       this.roots.composer.classList.add("is-drag-over");
     });
     dropRegion.addEventListener("dragleave", event => {
-      if (!dropRegion.contains(event.relatedTarget)) this.roots.composer.classList.remove("is-drag-over");
+      if (dropRegion.contains(event.relatedTarget)) return;
+      this.roots.composer.classList.remove("is-drag-over");
+      this.showExplorationDrop(null);
     });
     // Capture before CodeMirror handles a URI as plain text. Files may land
     // anywhere in this Quick Ask pane; selected prose keeps its narrower target.
@@ -1014,49 +1033,91 @@ class QuickAskView {
     const searchValidation = this.runtime.validateSearchForSend(sessionId, webSearch);
     if (!searchValidation.valid) { this.showValidationError(searchValidation.errors); return { status: "invalid", errors: searchValidation.errors }; }
     this.roots.validation?.remove?.(); this.roots.validation = null;
-    this.sending = true;
-    const prepared = prepareSubmission(this.messages,
-      { ...this.drafts.get(sessionId), ...captured }, submission, Boolean(retrySubmission));
-    this.pending = prepared.draft.pending;
-    if (prepared.draft.composer !== captured.composer) this.composer.setDraft(prepared.draft.composer);
-    this.drafts.set(sessionId, prepared.draft);
-    this.saveDraft();
-    let entry = prepared.entry;
-    this.messages = prepared.messages;
-    if (!retrySubmission) {
-      // Mark a model or role change above the question that first uses it.
-      const snapshot = this.runtime.snapshot?.(sessionId);
-      const switches = switchEntries(snapshot?.editableTurn?.payload, { config: snapshot?.config, reasoningEffort: reasoning });
-      if (switches.length) this.messages.splice(this.messages.indexOf(entry), 0, ...switches);
+    // One send per session, reserved before the draft or the tracker changes:
+    // another sidebar on this session, or this one after switching away and
+    // back, must not stage over a send that is still reading its files.
+    const originalDraft = { ...this.drafts.get(sessionId), ...captured };
+    const previousMessages = this.messages;
+    const previousSubmission = this.lastSubmission;
+    const reservation = this.runtime.reserveSend?.(sessionId) ?? null;
+    if (!reservation && this.runtime.reserveSend) {
+      this.ui.notice(this.t(this.getSettings(), "composer.busy"));
+      return { status: "busy" };
     }
-    this.lastSubmission = submission;
-    this.streaming = { status: "running", reasoning: "", text: "", error: null };
-    this.conversationRenderer.resetLive(this.roots.live);
-    this.scrollFollow.submit();
-    this.renderPending();
-    this.renderSendButton();
-    this.renderConversation();
-    this.scheduleFollow();
-    let result;
     try {
-      const additions = submission.additions ?? await this.stagedMutations(submission.references, submission.pending.selections, sessionId);
-      submission.additions = additions;
-      // Staging can refresh a selection. Replace the visible snapshot only when
-      // its display changed, preserving append-only painting in the common case.
-      const selections = selectionSnapshots(additions);
-      const index = this.messages.indexOf(entry);
-      if (index >= 0 && JSON.stringify(entry.selections ?? []) !== JSON.stringify(selections)) {
-        entry = { ...entry, selections };
-        this.messages[index] = entry;
-        if (this.activeSessionId === sessionId && this.mounted) this.renderConversation();
+      this.sendReservations.set(sessionId, reservation);
+      let entry, switches = [];
+      try {
+        const prepared = prepareSubmission(this.messages, originalDraft, submission, Boolean(retrySubmission));
+        entry = prepared.entry;
+        if (reservation) reservation.stagedEntry = entry;
+        this.pending = prepared.draft.pending;
+        if (prepared.draft.composer !== captured.composer) this.composer.setDraft(prepared.draft.composer);
+        this.drafts.set(sessionId, prepared.draft);
+        this.saveDraft();
+        this.messages = prepared.messages;
+        if (!retrySubmission) {
+          const snapshot = this.runtime.snapshot?.(sessionId);
+          switches = switchEntries(snapshot?.editableTurn?.payload, { config: snapshot?.config, reasoningEffort: reasoning });
+          if (switches.length) this.messages.splice(this.messages.indexOf(entry), 0, ...switches);
+        }
+        this.lastSubmission = submission;
+        this.streaming = { status: "running", reasoning: "", text: "", error: null };
+        this.conversationRenderer.resetLive(this.roots.live);
+        this.scrollFollow.submit();
+        this.renderPending();
+        this.renderSendButton();
+        this.renderConversation();
+        this.scheduleFollow();
+      } catch {
+        // Setup is synchronous: no newer draft can have arrived yet.
+        this.messages = previousMessages;
+        this.lastSubmission = previousSubmission;
+        this.streaming = null;
+        this.pending = captured.pending;
+        this.drafts.set(sessionId, originalDraft);
+        this.composer.setDraft(captured.composer);
+        this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
+        return { status: "failed", accepted: false };
       }
-      result = await this.runtime.send(sessionId, submission.question, { additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], explorations, editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
-    } catch {
-      result = { status: "failed", accepted: false };
-      this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
+      let result;
+      try {
+        const additions = submission.additions ?? await this.stagedMutations(submission.references, submission.pending.selections, sessionId);
+        submission.additions = additions;
+        // Staging can refresh a selection. Replace the visible snapshot only when
+        // its display changed, preserving append-only painting in the common case.
+        const selections = selectionSnapshots(additions);
+        const index = this.messages.indexOf(entry);
+        if (JSON.stringify(entry.selections ?? []) !== JSON.stringify(selections)) {
+          entry = { ...entry, selections };
+          if (reservation) reservation.stagedEntry = entry;
+          if (index >= 0) this.messages[index] = entry;
+          if (this.activeSessionId === sessionId && this.mounted) this.renderConversation();
+        }
+        result = await this.runtime.send(sessionId, submission.question, { reservation, additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], explorations, editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
+      } catch {
+        if (reservation?.controller.signal.aborted && !reservation.consumed) result = { status: "stopped", accepted: false };
+        else {
+          result = { status: "failed", accepted: false };
+          this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
+        }
+      }
+      return this.finishSubmission(result, { sessionId, reservation, submission, entry, switches, retry: Boolean(retrySubmission) });
+    } finally {
+      reservation?.release();
+      if (this.sendReservations.get(sessionId) === reservation) this.sendReservations.delete(sessionId);
+      if (this.activeSessionId === sessionId && this.mounted) {
+        this.renderSendButton();
+        this.renderPending();
+        this.renderConversation();
+      }
     }
+  }
+
+  finishSubmission(result, { sessionId, reservation, submission, entry, switches, retry }) {
     if (result?.error?.code?.startsWith("IMAGE_")) this.imageError(result.error);
     const accepted = result?.accepted || ["complete", "incomplete"].includes(result?.status);
+    const cancelled = result?.status === "stopped" && !accepted;
     const visible = this.activeSessionId === sessionId && this.mounted;
     if (result?.turnId && visible) {
       const entry = this.messages.find(entry => entry.submission === submission || entry.retry === submission);
@@ -1065,20 +1126,29 @@ class QuickAskView {
     if (!accepted && (visible || this.drafts.has(sessionId))) {
       const current = visible ? { ...this.drafts.get(sessionId), ...this.captureDraft() }
         : this.drafts.get(sessionId) ?? { composer: "", pending: createPendingContext() };
-      const recovered = recoverSubmittedDraft(current, submission, { restoreDraft: !retrySubmission });
+      const recovered = recoverSubmittedDraft(current, submission, { restoreDraft: cancelled || !retry });
+      const restored = recovered.failedSubmission.restored;
+      if (cancelled) recovered.failedSubmission = null;
       this.drafts.set(sessionId, recovered);
-      if (visible && recovered.failedSubmission.restored) {
+      if (visible && restored) {
         this.pending = recovered.pending;
         this.composer.setDraft(recovered.composer);
       }
       // Retain a retry of this exact question even if a different draft is
       // already being typed. It must never send or clear that newer draft.
       const index = this.messages.indexOf(entry);
-      if (index >= 0) this.messages[index] = { ...entry, retry: submission };
+      if (index >= 0 && !cancelled) {
+        entry = { ...entry, retry: submission };
+        this.messages[index] = entry;
+        if (reservation) reservation.stagedEntry = entry;
+      }
     }
     if (!visible) return result;
-    this.sending = false;
-    if (result?.status === "complete" || result?.status === "incomplete" || (result?.status === "stopped" && accepted)) {
+    if (cancelled) {
+      this.streaming = null;
+      this.lastSubmission = null;
+      if (!result.turnId) this.messages = this.messages.filter(item => item !== entry && !switches.includes(item));
+    } else if (result?.status === "complete" || result?.status === "incomplete" || (result?.status === "stopped" && accepted)) {
       this.conversationRenderer.settleReasoning(result.processVersion !== 1);
       if (result.processVersion === 1) this.updateProcess(result.turnId, result.process, result.status, result.text);
       if (result.text || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
@@ -1099,9 +1169,6 @@ class QuickAskView {
     this.refreshPendingFiles();
     this.saveDraft();
     this.refreshTokenFacts();
-    this.renderPending();
-    this.renderConversation();
-    this.renderSendButton();
     return result;
   }
 
@@ -1186,11 +1253,38 @@ class QuickAskView {
     return this.runtime.stop(this.activeSessionId);
   }
 
+  // While a Selection Exploration is dragged over the conversation, outlines
+  // it and says where a drop goes: "current", "new", "blocked" or null.
+  showExplorationDrop(state) {
+    const container = this.roots.container;
+    if (!container) return;
+    container.classList.toggle("is-exploration-drop", state === "current" || state === "new");
+    container.classList.toggle("is-exploration-blocked", state === "blocked");
+    if (!state) {
+      this.roots.dropHint?.remove();
+      this.roots.dropHint = null;
+      return;
+    }
+    this.roots.dropHint ??= this.ui.createEl(container, "div", { cls: "scholar-quick-ask-exploration-drop-hint",
+      attributes: { "aria-hidden": "true" } });
+    const text = this.t(this.getSettings(), `explore.drop.${state}`);
+    if (this.roots.dropHint.textContent !== text) this.roots.dropHint.textContent = text;
+  }
+
   // File explorer URIs stage Composer chips. Editor-selection captures keep
   // their existing exact-text validation and restricted pending/composer targets.
   async handleDrop(event, region) {
     if (this.editingDraftLocked) { event.preventDefault(); return; }
     this.roots.composer.classList.remove("is-drag-over");
+    const offer = this.explorationDrag?.get?.();
+    if (offer) {
+      this.showExplorationDrop(null);
+      // In the input, the editor inserts the exploration's Markdown.
+      if (this.roots.input.contains(event.target)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (!offer.blocked) offer.transfer(this.activeSessionId ?? null);
+      return;
+    }
     const files = this.ui.droppedImages(event);
     if (files.length) {
       event.preventDefault(); event.stopPropagation();
@@ -1309,7 +1403,7 @@ class QuickAskView {
       this.drafts.set(id, { ...recoveredDraft, restoreHandled: true });
       this.restoreDraft();
     }
-    this.hasSessionHistory = (loaded?.parsed?.records ?? []).some(record => ["turn/started", "item/input", "item/output"].includes(record.kind));
+    this.hasSessionHistory = hasQuestionHistory(loaded?.parsed?.records);
     if (recover && this.runtime.recover) {
       // A pending turn with a recoverable stored Response is retrieved; the
       // runtime marks everything else interrupted and retryable.
@@ -1324,6 +1418,16 @@ class QuickAskView {
     this.refreshPendingFiles();
     this.refreshTokenFacts();
     const snapshot = this.runtime.snapshot?.(id);
+    // A question still being sent has no accepted input in the log yet, so
+    // the log alone would show its answer without it. Show the entry the
+    // send is holding until the log has the question.
+    const staged = snapshot?.stagedEntry;
+    if (staged && !this.messages.includes(staged) && !questionAccepted(loaded?.parsed?.records, snapshot.turnId)) {
+      this.messages.push(staged);
+      // The accepted projection finds this question through its submission,
+      // and places a transferred exploration's card before it.
+      this.lastSubmission = staged.submission ?? null;
+    }
     this.processToolGroups = new Map((snapshot?.toolGroups ?? []).map(group => [group.id, group]));
     const modernTurnIds = new Set(this.messages.filter(entry => entry.kind === 'process').map(entry => entry.turnId));
     for (const group of snapshot?.toolGroups ?? []) if (!modernTurnIds.has(group.turnId) && group.turnId !== (snapshot?.processVersion === 1 ? snapshot.turnId : null)) this.updateToolHistory(group);
@@ -1413,7 +1517,6 @@ class QuickAskView {
         this.runtime?.snapshot?.(this.activeSessionId)?.config);
       const created = await this.sessionStore.createSession({ config });
       await this.reloadSessions();
-      this.sending = false;
       this.renderPending();
       this.renderConversation();
       return created.id;
@@ -1435,7 +1538,6 @@ class QuickAskView {
       this.activeSessionId = id;
       this.trackedSessionId = id;
       this.streaming = null;
-      this.sending = false;
       this.restoreDraft();
       await this.activateSession(id, { recover: true });
       this.renderPending();
@@ -1639,6 +1741,15 @@ class QuickAskView {
     if (this.roots.pending) this.renderPending();
   }
 
+  // An exploration moved into `sessionId` through the shared session queue,
+  // which every view saw as busy.
+  afterExplorationTransfer(sessionId) {
+    if (sessionId === this.activeSessionId) this.syncPendingExplorations();
+    if (!this.mounted) return;
+    this.renderHeader();
+    this.renderSendButton();
+  }
+
   refreshPendingFiles() {
     const files = this.currentTracker()?.trackedFiles?.() ?? [];
     for (const file of files) if (file.status !== "staged") this.pending = addFile(this.pending, file.path);
@@ -1649,6 +1760,11 @@ class QuickAskView {
 // Obsidian calls getViewType() during super(leaf). Keep host-facing metadata
 // in the class closure, where it exists before any instance/controller fields.
 function createQuickAskViewClass(ItemView, { viewType = QUICK_ASK_VIEW_TYPE, getDisplayText = () => "Quick Ask" } = {}) {
+  // Quick Ask runs in one panel. Panels share the session list and drafts,
+  // and two panels on one session would overwrite each other's sends, drafts
+  // and loads, so a second panel (a split of the tab, say) closes and the
+  // open one comes forward.
+  const panels = new Set();
   return class QuickAskItemView extends ItemView {
     constructor(leaf, options) {
       super(leaf);
@@ -1659,9 +1775,40 @@ function createQuickAskViewClass(ItemView, { viewType = QUICK_ASK_VIEW_TYPE, get
     getViewType() { return viewType; }
     getDisplayText() { return getDisplayText(); }
     getIcon() { return "message-circle-question"; }
-    async onOpen() { await this.controller.onOpen(); }
-    async onClose() { await this.controller.onClose(); }
+    async onOpen() {
+      panels.add(this);
+      const openPanel = () => [...panels].find(panel => panel !== this && panel.opened);
+      if (openPanel()) {
+        // Decide a moment later, in case the open panel is on its way out.
+        await new Promise(resolve => this.contentEl.ownerDocument.defaultView.setTimeout(resolve, 0));
+        const kept = openPanel();
+        if (kept && panels.has(this)) {
+          const { environment, t, getSettings } = this.controller;
+          environment.ui.notice(t(getSettings(), "sidebar.singlePanel"));
+          void this.app.workspace.revealLeaf(kept.leaf);
+          this.leaf.detach();
+          return;
+        }
+      }
+      if (!panels.has(this)) return;
+      this.opened = true;
+      await this.controller.onOpen();
+    }
+    async onClose() {
+      panels.delete(this);
+      if (!this.opened) return;
+      this.opened = false;
+      await this.controller.onClose();
+    }
   };
+}
+
+// Whether the log holds the accepted question of `turnId`: an input record
+// after that turn's start.
+function questionAccepted(records = [], turnId) {
+  if (!turnId) return false;
+  const start = (records ?? []).findIndex(record => record.kind === "turn/started" && record.payload?.turnId === turnId);
+  return start >= 0 && records.slice(start + 1).some(record => record.kind === "item/input");
 }
 
 // The view's own translation helper reads the whole settings object.

@@ -430,7 +430,7 @@ test('preparation reserves its session before any file reads finish', async () =
   assert.equal((await conversation.send(id, 'duplicate')).status, 'busy');
   conversation.suspend();
   release([]);
-  assert.equal((await first).status, 'disabled');
+  assert.deepEqual(await first, { status: 'stopped', accepted: false });
   assert.equal(environment.network.requests.length, 0);
 });
 
@@ -451,7 +451,7 @@ test('disabling during an input-token preflight aborts it without a Responses se
   await started;
   conversation.suspend();
   assert.equal(seenSignal.aborted, true);
-  assert.equal((await sending).status, 'disabled');
+  assert.deepEqual(await sending, { status: 'stopped', accepted: false });
   assert.equal(environment.network.requests.length, 0);
 });
 

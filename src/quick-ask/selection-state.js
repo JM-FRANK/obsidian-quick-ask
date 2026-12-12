@@ -91,6 +91,11 @@ function createSelectionStore({ treeLimit = SELECTION_TREE_BYTES, totalLimit = S
     return bytes;
   }
 
+  function peek(id) {
+    const entry = saved.get(id);
+    return entry ? { path: entry.path, title: entry.title, snapshot: JSON.parse(decoder.decode(entry.data)) } : null;
+  }
+
   return {
     treeLimit, totalLimit, totalBytes, treeBytes,
     track(id, measure) {
@@ -102,12 +107,13 @@ function createSelectionStore({ treeLimit = SELECTION_TREE_BYTES, totalLimit = S
     save(id, path, title, snapshot) {
       saved.set(id, { path, title, data: encoder.encode(JSON.stringify(snapshot)) });
     },
+    peek,
     take(id) {
-      const entry = saved.get(id);
-      if (!entry) return null;
-      saved.delete(id);
-      return { path: entry.path, title: entry.title, snapshot: JSON.parse(decoder.decode(entry.data)) };
+      const entry = peek(id);
+      if (entry) saved.delete(id);
+      return entry;
     },
+    listSaved: () => Array.from(saved, ([id, { path, title }]) => ({ id, path, title })),
     savedFor: path => [...saved].filter(([, entry]) => entry.path === path).map(([id, entry]) => ({ id, title: entry.title })),
     delete(id) { saved.delete(id); },
     // null when a new request may start, otherwise the limit that blocks it.
@@ -136,7 +142,7 @@ function createSelectionHistory(text, snapshot, capture) {
   let activeId = snapshot?.activeId ?? 0;
 
   function add(kind, nextText, parentId = null, quote = null) {
-    const turn = { id: turns.length, kind, text: nextText, parentId, quote, status: "new",
+    const turn = { id: turns.length, kind, text: nextText, parentId, quote, askedAt: Date.now(), status: "new",
       answer: "", reasoning: "", suggestions: [], draft: "", draftQuote: null, scroll: 0 };
     turns.push(turn);
     activeId = turn.id;

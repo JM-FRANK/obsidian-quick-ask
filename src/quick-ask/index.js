@@ -13,7 +13,7 @@ const { requestResponseDeletion, requestResponseRetrieval } = require("./compact
 const { createQuickAskDragExtension, createCaptureHolder } = require("./drag-source");
 const { registerSelectionExploration } = require("./selection-entry");
 const { addExploration, createPendingContext, derivePendingView, removeExplorations } = require("./pending-context");
-const { newExplorationSessionConfig, prepareExploration } = require("./selection-transfer");
+const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, prepareExploration } = require("./selection-transfer");
 const { t } = require("./i18n");
 const { createSessionActionQueue } = require("./session-navigation");
 const { createProviderManager } = require('./model-discovery');
@@ -97,6 +97,9 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   // One capture holder shared by the registered editor extensions and the
   // sidebar's drop targets.
   const captureHolder = createCaptureHolder();
+  // The exploration whose export icon is being dragged, so the sidebar can
+  // move it into a session when it is dropped on the conversation.
+  const explorationDrag = createCaptureHolder();
   // The conversation runtime and the Context tracker per session; the tracker
   // owns what is actually tracked, the view only renders it.
   const trackers = new Map();
@@ -110,14 +113,23 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   async function transferExploration(transfer, note, sessionId = null, selection) {
     let reason = null;
     try {
-      const target = await sessionActions.run(async () => {
+      let target = null;
+      try { target = await sessionActions.run(async () => {
         if (!registered) return null;
         if (sessionId) {
           const index = await sessionStore.loadIndex();
           if (index.activeSessionId !== sessionId || !index.sessions.some(session => session.id === sessionId)) return null;
           const parsed = await sessionStore.readLog(sessionId);
           if (!isSupportedSession(parsed)) return null;
-        } else {
+          const plan = explorationSessionPlan(parsed, selection, settings().quickAsk);
+          if (plan.adopt) {
+            const outcome = adoptionFallback(await conversation.configure(sessionId, plan.patch));
+            if (outcome === "failed") return null;
+            if (outcome === "new-session") sessionId = null;
+            else if (outcome === "adopted") conversation.setReasoningEffort(sessionId, plan.patch.reasoningEffort);
+          }
+        }
+        if (!sessionId) {
           const activeId = openSessionId();
           const active = activeId ? await sessionStore.readLog(activeId) : null;
           const current = isSupportedSession(active)
@@ -130,10 +142,13 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
         const draft = drafts.get(sessionId) ?? { composer: "", pending: createPendingContext() };
         drafts.set(sessionId, { ...draft, pending: addExploration(draft.pending, prepared) });
         return sessionId;
-      });
-      if (target) {
+      }); } finally {
+        // The queue was busy while the session changed, so every view drew
+        // its controls disabled; redraw them now that it is free.
         const { openViews } = require("./view");
-        for (const view of openViews) if (view.getSettings === settings && view.activeSessionId === target) view.syncPendingExplorations();
+        for (const view of openViews) if (view.getSettings === settings) view.afterExplorationTransfer(target);
+      }
+      if (target) {
         const leaf = await environment.workspace.revealRightView(viewType);
         const view = leaf?.view?.controller;
         if (view) {
@@ -243,6 +258,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       drafts,
       sessionActions,
       captureHolder,
+      explorationDrag,
       retrieveResponse: (sessionId, responseId) => integration.retrieveResponse(sessionId, responseId),
       deleteSessionData: (sessionId) => integration.deleteSession(sessionId),
       // The ring and panels read the active session's own snapshot, never the
@@ -273,7 +289,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     });
     registrations.registerEditorExtension(dragExtension.extension);
     selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
-      observeWindowDocuments, isEnabled: () => registered, openSessionId, transferExploration });
+      observeWindowDocuments, isEnabled: () => registered, transferExploration, explorationDrag });
     registerVaultTracking(registrations);
     registrations.addRibbonIcon("message-circle-question", t(settings(), "command.openSidebar"), () => {
       if (registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() })) {
@@ -369,6 +385,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   function deactivate() {
     registered = false;
     captureHolder.clear();
+    explorationDrag.clear();
     conversation.suspend();
     plugin.app.workspace.detachLeavesOfType(viewType);
     if (registrations) plugin.removeChild(registrations);

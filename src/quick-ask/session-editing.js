@@ -28,6 +28,11 @@ function effectiveRecords(records = []) {
     return !withdrawn.has(record.payload?.turnId ?? owner);
   });
 }
+// Whether a session has asked anything that still counts: a withdrawn turn
+// leaves its records in the log but not in the history.
+function hasQuestionHistory(records) {
+  return effectiveRecords(records).some(record => ["turn/started", "item/input", "item/output"].includes(record.kind));
+}
 function latestTurn(records) { return effectiveRecords(records).findLast(r => r.kind === 'turn/started'); }
 function recoverableDraft(value) {
   return value?.version === 1 && typeof value.composer === 'string' &&
@@ -145,4 +150,4 @@ function portableItems(items, protocol, copy = () => {}, keep = () => false) {
   if (pending.size) throw new Error('HISTORY_INCOMPATIBLE');
   return projected;
 }
-module.exports = { effectiveRecords, latestTurn, recoverableDraft, restoredDraft, sessionUsage, modelChoices, selectionLabel, changedConnection, connectionKey, portableItems, inheritSessionRole, compactionUsage, hasPendingDraft, legacyRoleProfile };
+module.exports = { effectiveRecords, hasQuestionHistory, latestTurn, recoverableDraft, restoredDraft, sessionUsage, modelChoices, selectionLabel, changedConnection, connectionKey, portableItems, inheritSessionRole, compactionUsage, hasPendingDraft, legacyRoleProfile };

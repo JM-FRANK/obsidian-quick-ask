@@ -4,6 +4,7 @@ const { createSelectionPopup, placeSelectionButton } = require("./selection-popu
 const { t } = require("./i18n");
 const { createSelectionStore } = require("./selection-state");
 const { createExplorationTray } = require("./selection-tray");
+const { explorationTitle } = require("./selection-transfer");
 const { labelWithHiddenText } = require("./hidden-label");
 
 const CASCADE = 28;
@@ -25,13 +26,15 @@ function documentSelection(doc) {
 }
 
 function registerSelectionExploration(owner, {
-  environment, settings, EditorView, editorInfoField, observeWindowDocuments, isEnabled, openSessionId, transferExploration,
+  environment, settings, EditorView, editorInfoField, observeWindowDocuments, isEnabled, transferExploration, explorationDrag,
+  inspect,
 }) {
   const workspace = owner.app.workspace;
   const documents = new Map();
   const editors = new WeakMap();
   const store = createSelectionStore();
   let nextExplorationId = 1;
+  const allocateId = () => nextExplorationId++;
   let budgetWarned = false;
   const translate = (key, values) => t(settings(), key, values);
   const showNoteButton = () => settings().quickAsk?.selectionAskButton === true;
@@ -131,8 +134,10 @@ function registerSelectionExploration(owner, {
       entry.popup.root.style.zIndex = String(entry.z);
     }
 
+    // A pinned panel stays up while its note is off screen.
     function display(entry, { focus = false } = {}) {
-      const visible = !entry.minimized && !entry.away;
+      const visible = !entry.minimized && (!entry.away || entry.pinned);
+      entry.popup.setAway(visible && entry.away);
       if (entry.shown === visible) {
         if (visible && focus) entry.popup.restore({ focus });
         return;
@@ -144,7 +149,8 @@ function registerSelectionExploration(owner, {
 
     // A note is on screen when a Markdown view in this window shows it in a
     // visible tab. Panels follow their note: they hide while it is off screen
-    // and come back, in the state they had, when it returns.
+    // and come back, in the state they had, when it returns. Pinned panels
+    // stay up, and their tray chips appear with every note.
     function visibleView(path) {
       const views = workspace.getLeavesOfType("markdown").map(leaf => leaf.view).filter(view =>
         view instanceof MarkdownView && view.containerEl.ownerDocument === doc && view.file?.path === path);
@@ -247,10 +253,10 @@ function registerSelectionExploration(owner, {
       budgetChanged();
     }
 
-    function mount(note, { id = nextExplorationId++, saved = null } = {}) {
+    function mount(note, { id = allocateId(), saved = null } = {}) {
       clearButton();
       const active = doc.activeElement;
-      const entry = { id, source: note, minimized: false, away: false, unread: false, shown: true, z: 0,
+      const entry = { id, source: note, minimized: false, away: false, pinned: false, unread: false, shown: true, z: 0,
         beforePopup: tray.contains(active) ? null : active };
       entry.sourcePosition = saved?.sourcePosition ?? { mode: note.mode, top: note.scroller.scrollTop,
         left: note.scroller.scrollLeft, line: note.view.currentMode?.getScroll?.() };
@@ -258,7 +264,7 @@ function registerSelectionExploration(owner, {
       entry.popup = createSelectionPopup({ path: note.path, readNote: note.read, text: note.text, capture: note.capture, saved,
         anchor: note.rect ?? note.origin.getBoundingClientRect(), doc, environment, settings, translate,
         container: panelLayer(),
-        openSessionId,
+        explorationDrag,
         async onTransfer(transfer, sessionId, selection) {
           const text = await Promise.resolve().then(() => entry.source.read()).catch(() => null);
           await transferExploration(transfer, text, sessionId, selection);
@@ -270,6 +276,13 @@ function registerSelectionExploration(owner, {
         // Window-style controls: minimize keeps the exploration live in the
         // tray; close discards it and, only when the setting is on, returns
         // the note to where the exploration started.
+        onPin(pinned) {
+          entry.pinned = pinned;
+          display(entry);
+          // Unpinned away from its note, the panel goes back to that note.
+          if (!pinned && entry.away) ui.notice(translate("explore.unpinnedAway", { name: explorationTitle(entry.source.path) }));
+          refreshTrays();
+        },
         onMinimize: () => minimize(entry, { restoreFocus: true }),
         onClose: () => closeEntry(entry, {
           returnToNote: settings().quickAsk?.selectionCloseReturnsToNote === true, restoreFocus: true,
@@ -298,11 +311,12 @@ function registerSelectionExploration(owner, {
       if (taken) mount(note, { id, saved: taken.snapshot });
     }
 
-    // The tray lists the current note's minimized explorations, plus ones
-    // saved when another window closed. Each chip restores or closes one.
+    // The tray lists the current note's minimized explorations and every
+    // minimized pinned one, plus ones saved when another window closed. Each
+    // chip restores or closes one.
     function trayItems(note) {
       return [
-        ...[...entries.values()].filter(entry => entry.minimized && entry.source.path === note.path).map(entry => ({
+        ...[...entries.values()].filter(entry => entry.minimized && (entry.pinned || entry.source.path === note.path)).map(entry => ({
           key: `live:${entry.id}`, title: entry.popup.title, running: entry.popup.running(), unread: entry.unread,
           restore: () => restore(entry), close: () => closeEntry(entry),
         })),
@@ -440,6 +454,7 @@ function registerSelectionExploration(owner, {
     const onResize = () => { clearButton(); refreshTray(); };
     win.addEventListener("resize", onResize);
     documents.set(doc, { open, schedule, clearButton, setActiveLeaf, refreshTray, positionTray: tray.position,
+      ...(inspect && { minimizedEntries: () => [...entries.values()].filter(entry => entry.minimized) }),
       layoutChanged() { followNotes(); refreshTray(); },
       refreshPopup() { for (const entry of entries.values()) entry.popup.refresh(); },
       updateEditor(cm) {
@@ -505,7 +520,7 @@ function registerSelectionExploration(owner, {
     for (const state of documents.values()) state.layoutChanged();
   }));
   owner.register(() => store.clear());
-  return { refresh() {
+  const registration = { refresh() {
     for (const state of documents.values()) {
       state.clearButton();
       state.schedule();
@@ -513,6 +528,11 @@ function registerSelectionExploration(owner, {
       state.refreshTray();
     }
   } };
+  inspect?.({
+    store, allocateId, refresh: registration.refresh,
+    minimizedEntries: () => [...documents.values()].flatMap(state => state.minimizedEntries()),
+  });
+  return registration;
 }
 
 module.exports = { registerSelectionExploration };

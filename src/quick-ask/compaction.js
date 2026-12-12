@@ -295,6 +295,7 @@ function capabilityFromResponse(status, body) {
 // answer is a capability result; transport, auth, limit, and server failures
 // stay ordinary errors.
 async function requestOfficialCompaction({ network, baseUrl, apiKey, body, signal = null }) {
+  if (signal?.aborted) return { supported: null, error: { code: "ABORTED", message: "Compaction request did not finish" } };
   let response;
   try { response = await network.request({
     url: responsesCompactUrl(baseUrl),
@@ -387,6 +388,7 @@ function measureText(text) {
 // and only once per endpoint. An unsupported answer falls back to the marked
 // local estimate and lets /responses make the authoritative decision.
 async function requestInputTokens({ network, baseUrl, apiKey, body, signal = null }) {
+  if (signal?.aborted) return { supported: null };
   let response;
   try {
     response = await network.request({

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { EditorState } = require("@codemirror/state");
 const { captureFromState } = require("../src/quick-ask/drag-source");
 const { createSelectionHistory } = require("../src/quick-ask/selection-state");
-const { newExplorationSessionConfig, captureExploration, prepareExploration } = require("../src/quick-ask/selection-transfer");
+const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, captureExploration, prepareExploration } = require("../src/quick-ask/selection-transfer");
 const { createPendingContext, addExploration, removeExplorations } = require("../src/quick-ask/pending-context");
 const { createConversation } = require("../src/quick-ask/conversation");
 const { createContextTracker } = require("../src/quick-ask/tracking");
@@ -106,6 +106,7 @@ function response(protocol, call = false) {
 async function setup(protocol, contextWindowTokens = 100000) {
   const files = new Map();
   let failInput = false;
+  let enabled = true;
   const adapter = {
     exists: async path => files.has(path), mkdir: async () => {},
     read: async path => files.get(path), write: async (path, text) => files.set(path, text),
@@ -130,7 +131,7 @@ async function setup(protocol, contextWindowTokens = 100000) {
   let respond = () => response(protocol);
   function open(sessionId) {
     const tracker = createContextTracker({ vault, onEvent: ({ kind, ...payload }) => void store.append(sessionId, kind, payload) });
-    const runtime = createConversation({ sessionStore: store, tracker, getSettings: () => ({ quickAsk: config }),
+    const runtime = createConversation({ sessionStore: store, tracker, isEnabled: () => enabled, getSettings: () => ({ quickAsk: config }),
       onSessionChange: (_id, projection) => projections.push(projection),
       environment: { vault, scheduler, secrets: { resolve: () => "fixture-key" },
         network: { async fetch(url, options) { requests.push(JSON.parse(options.body)); return await respond(url); } } } });
@@ -139,7 +140,7 @@ async function setup(protocol, contextWindowTokens = 100000) {
   const live = open(id);
   await live.runtime.load(id);
   return { ...live, open, id, store, requests, projections, reads, notes,
-    respond: value => { respond = value; }, failInput: value => { failInput = value; } };
+    setEnabled: value => { enabled = value; }, respond: value => { respond = value; }, failInput: value => { failInput = value; } };
 }
 
 test("new sidebar sessions inherit exploration connection and explicit effort through reload and export", async () => {
@@ -304,4 +305,246 @@ test("an ordinary turn keeps its accepted input in memory when the input write f
   const question = items.findIndex(item => item.role === "user" && messageText(item) === "Plain question");
   assert.ok(question >= 0);
   assert.ok(items.findIndex(item => item.role === "assistant") > question);
+});
+
+test("a dropped exploration adopts its connection and effort only in a session without questions", () => {
+  const connection = { providerProfileId: "p2", providerProfileName: "Second", providerSearchMode: "mixed",
+    baseUrl: "https://b.example", secretId: "key-b", protocol: "responses", model: "m2", contextWindowTokens: 100000,
+    systemPrompt: "exploration default role", systemProfileId: "reader", language: "en", createdAt: null };
+  const blank = { records: [
+    { kind: "session/configured", payload: { config: {} } },
+    { kind: "session/renamed", payload: { title: "Renamed" } },
+  ] };
+  const plan = explorationSessionPlan(blank, { connection, reasoningEffort: "low" });
+  assert.equal(plan.adopt, true);
+  // Only connection fields move over: the session keeps its role and language.
+  assert.deepEqual(plan.patch, { providerProfileId: "p2", providerProfileName: "Second", providerSearchMode: "mixed",
+    baseUrl: "https://b.example", secretId: "key-b", protocol: "responses", model: "m2", contextWindowTokens: 100000, reasoningEffort: "low" });
+  // The provider default resets a manual effort to the sidebar's default, as in a new session.
+  assert.equal(explorationSessionPlan(blank, { connection, reasoningEffort: null }).patch.reasoningEffort, "high");
+  // A session with a question keeps its own model.
+  const used = { records: [...blank.records, { kind: "turn/started", payload: {} }] };
+  assert.deepEqual(explorationSessionPlan(used, { connection, reasoningEffort: "low" }), { adopt: false });
+  assert.deepEqual(explorationSessionPlan(blank, undefined), { adopt: false });
+});
+
+test("a busy session keeps its connection and an incompatible one gives way to a new session", () => {
+  assert.equal(adoptionFallback({ status: "committed" }), "adopted");
+  // Busy means a question is being prepared or answered: the branch joins as is.
+  assert.equal(adoptionFallback({ status: "busy" }), "append");
+  assert.equal(adoptionFallback({ status: "failed", error: { code: "HISTORY_INCOMPATIBLE" } }), "new-session");
+  for (const code of ["SESSION_EDIT", "SESSION_RELOAD"]) assert.equal(adoptionFallback({ status: "failed", error: { code } }), "failed");
+  assert.equal(adoptionFallback(undefined), "failed");
+});
+
+test("a reserved send blocks edits and other sends until the reservation is released", async () => {
+  const h = await setup("responses");
+  const patch = { model: "other-model" };
+  const reservation = h.runtime.reserveSend(h.id);
+  // One send per session: a second sidebar is refused before it stages anything.
+  assert.equal(h.runtime.reserveSend(h.id), null);
+  assert.equal(h.runtime.canEdit(h.id), false);
+  assert.equal((await h.runtime.configure(h.id, patch)).status, "busy");
+  assert.equal((await h.runtime.send(h.id, "Another question")).status, "busy");
+  assert.equal((await h.runtime.compactNow(h.id)).status, "busy");
+  // The reserved send goes out with the connection it was asked with.
+  assert.equal((await h.runtime.send(h.id, "Question", { reservation })).status, "complete");
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.requests.at(-1).model, "model");
+  reservation.release();
+  reservation.release();
+  assert.equal(h.runtime.canEdit(h.id), true);
+  assert.equal((await h.runtime.configure(h.id, patch)).status, "committed");
+});
+
+test("Stop while a send is staging keeps the request from going out", async () => {
+  const h = await setup("responses");
+  const reservation = h.runtime.reserveSend(h.id);
+  assert.equal(await h.runtime.stop(h.id), true);
+  assert.deepEqual(await h.runtime.send(h.id, "Question", { reservation }), { status: "stopped", accepted: false });
+  assert.equal(h.requests.length, 0);
+  reservation.release();
+  assert.notEqual(h.runtime.reserveSend(h.id), null);
+});
+
+test("suspension cancels a staged send even when file preparation finishes after re-enabling", async () => {
+  const h = await setup("responses");
+  const reservation = h.runtime.reserveSend(h.id);
+  h.setEnabled(false);
+  h.runtime.suspend();
+  h.setEnabled(true);
+  assert.equal(reservation.controller.signal.aborted, true);
+  assert.deepEqual(await h.runtime.send(h.id, "Old question", { reservation }), { status: "stopped", accepted: false });
+  assert.equal(h.requests.length, 0);
+  reservation.release();
+  assert.equal((await h.runtime.send(h.id, "New question")).status, "complete");
+});
+
+test("waiting for a stopped staging send includes the owner's draft cleanup and release", async () => {
+  const h = await setup("responses");
+  const reservation = h.runtime.reserveSend(h.id);
+  await h.runtime.stop(h.id);
+  let finished = false;
+  const waiting = h.runtime.waitForTurn(h.id).then(() => { finished = true; });
+  await h.runtime.send(h.id, "Question", { reservation });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  reservation.release();
+  await waiting;
+  assert.equal(finished, true);
+});
+
+test("a reservation exposes the current staged entry without masking a finished turn", async () => {
+  const h = await setup("responses");
+  const snapshot = () => h.runtime.snapshot(h.id);
+  assert.equal(snapshot().stagedEntry, null);
+  const reservation = h.runtime.reserveSend(h.id);
+  assert.equal(snapshot().status, "running");
+  const entry = { role: "user", text: "Question" };
+  reservation.stagedEntry = entry;
+  assert.equal(snapshot().stagedEntry, entry);
+  const refreshed = { ...entry, selections: [{ path: PATH, text: PASSAGE }] };
+  reservation.stagedEntry = refreshed;
+  h.respond(() => {
+    assert.equal(snapshot().status, "running");
+    assert.equal(snapshot().stagedEntry, refreshed);
+    return response("responses");
+  });
+  assert.equal((await h.runtime.send(h.id, entry.text, { reservation })).status, "complete");
+  assert.equal(snapshot().status, "complete");
+  assert.equal(snapshot().stagedEntry, refreshed);
+  reservation.release();
+  assert.equal(snapshot().stagedEntry, null);
+  assert.equal(snapshot().status, "complete");
+  const next = h.runtime.reserveSend(h.id);
+  assert.equal(snapshot().status, "running");
+  next.release();
+  assert.equal(snapshot().status, "complete");
+});
+
+test("adopted connection and effort are replayed together in a fresh runtime", async () => {
+  const h = await setup("responses");
+  for (const effort of ["none", null]) {
+    const config = { ...h.runtime.snapshot(h.id).config, reasoningEffort: "low" };
+    const { id } = await h.store.createSession({ config });
+    const { runtime } = h.open(id);
+    await runtime.load(id);
+    const plan = explorationSessionPlan(await h.store.readLog(id), { connection: { ...config, model: "adopted" }, reasoningEffort: effort });
+    assert.equal((await runtime.configure(id, plan.patch)).status, "committed");
+    const fresh = h.open(id).runtime;
+    await fresh.load(id);
+    assert.equal(fresh.reasoningEffort(id), effort ?? "high");
+    assert.equal((await fresh.send(id, "Question")).status, "complete");
+    assert.equal(h.requests.at(-1).model, "adopted");
+    assert.equal(h.requests.at(-1).reasoning.effort, effort ?? "high");
+  }
+});
+
+// Exercise send ownership with plain draft data. No renderer or editor is mounted.
+function submissionView(h) {
+  const { QuickAskView } = require("../src/quick-ask/view");
+  const noop = () => {};
+  const view = new QuickAskView(null, {
+    environment: { ui: { notice: noop } }, getSettings: () => ({}), t: (_settings, key) => key, conversation: h.runtime,
+  });
+  return Object.assign(view, {
+    activeSessionId: h.id, loadingSessions: false, mounted: true,
+    composer: { text: "Question", getDraft() { return this.text; }, setDraft(value) { this.text = value; } },
+    conversationRenderer: { resetLive: noop, settleReasoning: noop },
+    renderPending: noop, renderConversation: noop, renderSendButton: noop, scheduleFollow: noop,
+    refreshPendingFiles: noop, refreshTokenFacts: noop, stagedMutations: async () => [],
+  });
+}
+
+test("an exception after the composer is cleared restores the draft and releases the session", async () => {
+  const h = await setup("responses");
+  const view = submissionView(h);
+  view.renderPending = () => {
+    view.renderPending = () => {};
+    throw new Error("Staging failed");
+  };
+  assert.equal((await view.send()).status, "failed");
+  assert.equal(view.sending, false);
+  assert.equal(view.streaming, null);
+  assert.equal(view.composer.text, "Question");
+  assert.equal(view.drafts.get(h.id).composer, "Question");
+  assert.deepEqual(view.messages, []);
+  assert.equal(h.runtime.canEdit(h.id), true);
+  assert.equal(h.requests.length, 0);
+});
+
+test("a staging cancellation restores an untouched draft and creates no retry", async () => {
+  const h = await setup("responses");
+  const view = submissionView(h);
+  for (const newer of ["", "Next draft"]) {
+    view.composer.setDraft("Question");
+    let finishRead;
+    view.stagedMutations = () => new Promise(resolve => { finishRead = resolve; });
+    const sending = view.send();
+    const entry = view.messages.at(-1);
+    assert.equal(h.runtime.snapshot(h.id).stagedEntry, entry);
+    view.composer.setDraft(newer);
+    await h.runtime.stop(h.id);
+    finishRead([{ kind: "selection", path: PATH, text: PASSAGE }]);
+    const result = await sending;
+    assert.deepEqual(result, { status: "stopped", accepted: false });
+    assert.equal(view.composer.text, newer || "Question");
+    assert.equal(view.drafts.get(h.id).failedSubmission, null);
+    assert.equal(view.streaming, null);
+    assert.equal(view.lastSubmission, null);
+    assert.deepEqual(view.messages, []);
+  }
+});
+
+test("finishing a send away from its session leaves the displayed reservation alone", async () => {
+  const h = await setup("responses");
+  const view = submissionView(h);
+  const { id: other } = await h.store.createSession({ config: h.runtime.snapshot(h.id).config });
+  await h.runtime.load(other);
+  const reads = [];
+  view.stagedMutations = () => new Promise(resolve => reads.push(resolve));
+  const first = view.send();
+  const original = h.runtime.snapshot(h.id).stagedEntry;
+  view.activeSessionId = other;
+  view.messages = [];
+  view.composer.setDraft("Other question");
+  assert.equal(view.sending, false);
+  const second = view.send();
+  assert.equal(view.sending, true);
+  h.respond(() => {
+    const refreshed = h.runtime.snapshot(h.id).stagedEntry;
+    assert.notEqual(refreshed, original);
+    assert.deepEqual(refreshed.selections, [{ path: PATH, text: PASSAGE }]);
+    return response("responses");
+  });
+  reads[0]([{ kind: "selection", path: PATH, text: PASSAGE }]);
+  assert.equal((await first).status, "complete");
+  assert.equal(view.sending, true);
+  assert.equal(h.runtime.snapshot(other).stagedEntry, view.messages[0]);
+  await h.runtime.stop(other);
+  reads[1]([]);
+  await second;
+  assert.equal(view.sending, false);
+});
+
+test("reloading a session while its send stages keeps the staged files", async () => {
+  const h = await setup("responses");
+  const reservation = h.runtime.reserveSend(h.id);
+  h.tracker.replacePending({ references: [PATH], selections: [] });
+  await h.runtime.load(h.id);
+  assert.equal((await h.runtime.recover(h.id)).status, "running");
+  assert.equal((await h.runtime.send(h.id, "Question", { reservation })).status, "complete");
+  reservation.release();
+  assert.ok(JSON.stringify(h.requests.at(-1)).includes("The relaxation time controls decay."));
+});
+
+test("a session whose only question was withdrawn counts as blank", () => {
+  const records = [
+    { kind: "turn/started", payload: { turnId: "t1" } },
+    { kind: "item/input", payload: { turnId: "t1" } },
+    { kind: "item/output", payload: { turnId: "t1" } },
+    { kind: "session/withdrawn", payload: { turnId: "t1" } },
+  ];
+  assert.equal(explorationSessionPlan({ records }, { connection: { model: "m2" }, reasoningEffort: null }).adopt, true);
+  assert.equal(explorationSessionPlan({ records: records.slice(0, 3) }, { connection: { model: "m2" } }).adopt, false);
 });

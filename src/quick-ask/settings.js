@@ -77,6 +77,7 @@ function defaultQuickAskSettings() {
     keepCachedImages: true,
     selectionAskButton: false,
     selectionCloseReturnsToNote: false,
+    selectionExportOrder: "chronological",
     display: normalizeDisplaySettings(),
     webSearch: normalizeSearchSettings(),
     protocol: "responses",
@@ -114,6 +115,7 @@ function normalizeQuickAskSettings(saved) {
     enable: typeof saved.enable === "boolean" ? saved.enable : defaults.enable,
     selectionAskButton: saved.selectionAskButton === true,
     selectionCloseReturnsToNote: saved.selectionCloseReturnsToNote === true,
+    selectionExportOrder: saved.selectionExportOrder === "depth-first" ? "depth-first" : defaults.selectionExportOrder,
     display: normalizeDisplaySettings(saved.display),
     webSearch: normalizeSearchSettings(saved.webSearch),
     protocol: typeof saved.protocol === "string" ? saved.protocol : defaults.protocol,
@@ -213,6 +215,7 @@ function redactQuickAskSettings(settings) {
     keepCachedImages: values.keepCachedImages,
     selectionAskButton: values.selectionAskButton,
     selectionCloseReturnsToNote: values.selectionCloseReturnsToNote,
+    ...(Object.hasOwn(settings ?? {}, "selectionExportOrder") ? { selectionExportOrder: values.selectionExportOrder } : {}),
     display: { ...values.display },
     webSearch: { ...values.webSearch },
     protocol: values.protocol,
@@ -278,7 +281,7 @@ function applyQuickAskPatch(target, patch) {
     Object.assign(target, catalog, { systemPrompt: current.prompt });
     applied++;
   }
-  for (const field of ["enable", "keepCachedImages", "selectionAskButton", "selectionCloseReturnsToNote", "protocol", "baseUrl", "secretId", "model", "contextWindowTokens", "toolConcurrency"]) {
+  for (const field of ["enable", "keepCachedImages", "selectionAskButton", "selectionCloseReturnsToNote", "selectionExportOrder", "protocol", "baseUrl", "secretId", "model", "contextWindowTokens", "toolConcurrency"]) {
     if (Object.hasOwn(patch, field) && target[field] !== normalized[field]) {
       target[field] = normalized[field];
       applied += 1;
