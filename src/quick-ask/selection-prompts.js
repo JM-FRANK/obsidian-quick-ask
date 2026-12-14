@@ -114,6 +114,8 @@ function suggestionPrompt(protocol, turn) {
 }
 
 module.exports = {
+  TASK_INSTRUCTIONS, STYLE_INSTRUCTIONS, FORMAT_INSTRUCTIONS, SUGGESTION_PROTOCOL_INSTRUCTIONS, BRANCH_INSTRUCTIONS,
+  renderTurn,
   ANSWER_INSTRUCTIONS,
   SUGGESTION_INSTRUCTIONS,
   buildAnswerInstructions,

@@ -35,6 +35,9 @@ function createConversationRenderer({
   const ui = environment.ui;
   const toolHistoryViews = new Map();
   const processViews = new Map();
+  // Rendered bubbles by entry, so a message that learns its turn after it was
+  // painted (a just-sent question) becomes explorable without a repaint.
+  const bubbles = new WeakMap();
   const reasoningViews = new Set();
   let historyGeneration = 0;
   let liveParts = null;
@@ -75,7 +78,12 @@ function createConversationRenderer({
         transfers = [];
         if (entry.selections?.length) renderHistorySelections(area, parent, entry.selections);
       }
-      const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.role}` });
+      // A settled message names its turn so a selection in its body can be
+      // explored against the session log (QA-063/064).
+      const explorable = entry.messageKey && entry.settled !== false;
+      const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.role}`,
+        ...(explorable ? { attributes: { "data-quick-ask-message-key": entry.messageKey } } : {}) });
+      bubbles.set(entry, bubble);
       labelMessageRole(bubble, entry.role);
       if (entry.role === "assistant" && entry.reasoning) {
         const reasoning = settlingReasoning ?? makeReasoning(bubble);
@@ -373,8 +381,13 @@ function createConversationRenderer({
     historyGeneration += 1;
   }
 
+  function markExplorable(entry) {
+    if (entry?.messageKey && entry.settled !== false) bubbles.get(entry)?.setAttribute("data-quick-ask-message-key", entry.messageKey);
+  }
+
   return {
     get historyGeneration() { return historyGeneration; },
+    markExplorable,
     renderHistoryEntries,
     resetHistory,
     renderLive,

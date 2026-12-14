@@ -680,6 +680,20 @@ test("one note keeps several explorations, and saving never drops a tree", () =>
   assert.equal(store.totalBytes(), 0);
 });
 
+test("a session owns its saved explorations separately from note paths", () => {
+  const store = createSelectionStore({ treeLimit: 10, totalLimit: 100 });
+  store.save(1, "note.md", "Note", { text: "a" });
+  store.save(2, { sessionId: "s1" }, "Sidebar", { text: "b" });
+  store.save(3, { sessionId: "note.md" }, "Lookalike", { text: "c" });
+  assert.deepEqual(store.savedFor("note.md"), [{ id: 1, title: "Note" }]);
+  assert.deepEqual(store.savedForSession("s1"), [{ id: 2, title: "Sidebar" }]);
+  assert.deepEqual(store.savedForSession("note.md"), [{ id: 3, title: "Lookalike" }]);
+  assert.deepEqual(store.listSaved().map(({ id, path, sessionId }) => [id, path, sessionId]),
+    [[1, "note.md", undefined], [2, null, "s1"], [3, null, "note.md"]]);
+  assert.equal(store.take(2).sessionId, "s1");
+  assert.deepEqual(store.savedForSession("s1"), []);
+});
+
 test("limits gate only new requests: a tree under its limit may grow past it", () => {
   const store = createSelectionStore({ treeLimit: 64, totalLimit: 256 });
   let size = 63;

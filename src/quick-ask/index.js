@@ -261,6 +261,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       explorationDrag,
       retrieveResponse: (sessionId, responseId) => integration.retrieveResponse(sessionId, responseId),
       deleteSessionData: (sessionId) => integration.deleteSession(sessionId),
+      onSessionShown: () => selectionExploration?.sessionsChanged(),
       // The ring and panels read the active session's own snapshot, never the
       // current global settings.
       getConfig: (sessionId) => conversation.snapshot(sessionId)?.config
@@ -289,7 +290,24 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     });
     registrations.registerEditorExtension(dragExtension.extension);
     selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
-      observeWindowDocuments, isEnabled: () => registered, transferExploration, explorationDrag });
+      observeWindowDocuments, isEnabled: () => registered, transferExploration, explorationDrag,
+      // Sidebar messages are a second exploration source (QA-064). The
+      // exploration reads the log once and freezes its material (QA-063).
+      sidebar: {
+        viewType,
+        describe: (sessionId) => ({
+          readRecords: async () => {
+            const parsed = await sessionStore.readLog(sessionId);
+            if (parsed.missing || !Array.isArray(parsed.records)) throw new Error(`Quick Ask session ${sessionId} could not be read`);
+            return parsed.records;
+          },
+          // Never the global settings: until the session's own configuration
+          // is loaded, the exploration waits rather than use another model.
+          connection: conversation.snapshot(sessionId)?.config ?? conversation.stateFor?.(sessionId)?.config ?? null,
+          reasoningEffort: conversation.reasoningEffort?.(sessionId) ?? null,
+          title: sessionStore.index?.sessions?.find((session) => session.id === sessionId)?.title || t(settings(), "sidebar.untitled"),
+        }),
+      } });
     registerVaultTracking(registrations);
     registrations.addRibbonIcon("message-circle-question", t(settings(), "command.openSidebar"), () => {
       if (registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() })) {
@@ -498,6 +516,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
         }
       }
       await sessionStore.delete(sessionId);
+      selectionExploration?.forgetSession(sessionId);
       trackers.delete(sessionId);
       drafts.delete(sessionId);
       conversation.forget(sessionId);

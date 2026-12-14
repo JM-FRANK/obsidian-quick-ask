@@ -1539,6 +1539,107 @@ button.scholar-quick-ask-effort-trigger {
 }
 .scholar-quick-ask-explore-chip-close { flex: 0 0 auto; margin-inline-end: 2px; }
 
+/* Sidebar exploration drawer (QA-065): a round handle in the session header,
+   left of the role, like the pull of an old drawer. The drawer slides out
+   from under the header, centred on the handle, over the conversation. */
+.scholar-quick-ask-view button.scholar-quick-ask-explore-handle {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+}
+.scholar-quick-ask-view button.scholar-quick-ask-explore-handle:hover,
+.scholar-quick-ask-view button.scholar-quick-ask-explore-handle.is-open { background: var(--background-modifier-hover); }
+.scholar-quick-ask-explore-knob {
+  position: relative;
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--text-faint);
+  border-radius: 50%;
+  background: transparent;
+  transition: background-color 200ms ease, border-color 200ms ease, transform 200ms ease;
+}
+/* Something inside: a solid pull. A new answer turns it to the accent. */
+.scholar-quick-ask-explore-handle.has-items .scholar-quick-ask-explore-knob {
+  border-color: var(--text-muted);
+  background: var(--text-muted);
+}
+.scholar-quick-ask-explore-handle.is-unread .scholar-quick-ask-explore-knob {
+  border-color: var(--interactive-accent);
+  background: var(--interactive-accent);
+}
+.scholar-quick-ask-explore-handle.is-open .scholar-quick-ask-explore-knob { transform: scale(.85); }
+/* Answering: a short arc circles the pull. Only a transform animates. */
+.scholar-quick-ask-explore-handle.is-running .scholar-quick-ask-explore-knob::after {
+  content: "";
+  position: absolute;
+  inset: -4.5px;
+  border: 1.5px solid transparent;
+  border-top-color: var(--interactive-accent);
+  border-radius: 50%;
+  animation: scholar-quick-ask-chip-spin 1.2s linear infinite;
+}
+.scholar-quick-ask-explore-handle.is-nudged .scholar-quick-ask-explore-knob {
+  animation: scholar-quick-ask-knob-nudge 420ms cubic-bezier(.3, 1.6, .5, 1);
+}
+@keyframes scholar-quick-ask-knob-nudge {
+  40% { transform: translateY(2px) scale(1.15); }
+}
+.scholar-quick-ask-explore-drawer {
+  position: absolute;
+  z-index: 19; /* under the header (20), so it comes out from behind it */
+  top: var(--drawer-top, 0px);
+  left: var(--drawer-left, 8px);
+  width: var(--drawer-width, 200px);
+  box-sizing: border-box;
+  border: 1px solid var(--background-modifier-border);
+  border-top: none;
+  border-radius: 0 0 var(--radius-m) var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  animation: scholar-quick-ask-drawer-out 200ms cubic-bezier(.2, .8, .2, 1);
+}
+.scholar-quick-ask-explore-drawer.is-closing {
+  pointer-events: none;
+  animation: scholar-quick-ask-drawer-in 160ms ease-in forwards;
+}
+/* Slides out from behind the header's lower edge: the part still "inside"
+   is clipped, so nothing shows through the transparent header. */
+@keyframes scholar-quick-ask-drawer-out {
+  from { transform: translateY(-100%); clip-path: inset(100% -16px -16px -16px); }
+  to { transform: translateY(0); clip-path: inset(0 -16px -16px -16px); }
+}
+@keyframes scholar-quick-ask-drawer-in {
+  from { transform: translateY(0); clip-path: inset(0 -16px -16px -16px); }
+  to { transform: translateY(-100%); clip-path: inset(100% -16px -16px -16px); }
+}
+.scholar-quick-ask-explore-drawer-empty { display: none; padding: 8px 12px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.scholar-quick-ask-explore-drawer.is-empty .scholar-quick-ask-explore-drawer-empty { display: block; }
+/* Docked, the cards keep the note tray's overlap but are not tucked. */
+.scholar-quick-ask-explore-tray.is-docked {
+  position: static;
+  z-index: auto;
+  --chip-tuck: 0px;
+  width: 100%;
+  padding: 8px;
+  border-radius: 0;
+}
+.scholar-quick-ask-explore-drawer.is-empty .scholar-quick-ask-explore-tray.is-docked { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .scholar-quick-ask-explore-drawer,
+  .scholar-quick-ask-explore-drawer.is-closing,
+  .scholar-quick-ask-explore-handle.is-nudged .scholar-quick-ask-explore-knob,
+  .scholar-quick-ask-explore-handle.is-running .scholar-quick-ask-explore-knob::after { animation: none; }
+}
+
 /* One stacking context for every panel; panels order themselves inside it. */
 .scholar-quick-ask-exploration-layer {
   position: fixed;

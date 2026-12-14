@@ -5,6 +5,12 @@ const { selectionSnapshots } = require("./history-selections");
 const { toolHistory } = require('./tool-history');
 const { acceptedExplorations } = require('./selection-transfer');
 const { switchesByTurn } = require("./session-switch");
+
+// Identity is independent of the legacy edit permission carried by turnId.
+function messageKey(turnId, role) {
+  return turnId ? `${turnId}:${role}` : null;
+}
+
 // Reconstruct visible turns without losing their original Markdown or moving
 // readable reasoning into a separate, later assistant message.
 function questionFromInput(text) {
@@ -19,13 +25,20 @@ function legacyConversationFromRecords(records, switches = null) {
   let nativeReasoning = "";
   let selections = [];
   let turnId = null, config = null, editable = false;
+  let activeTurnId = null;
+  function finishIdentity() {
+    if (activeTurnId && assistant?.text) assistant.messageKey = messageKey(activeTurnId, "assistant");
+    activeTurnId = null;
+  }
   const tools = new Map(toolHistory(records ?? []).map(group => [group.index, group]));
   for (const [index, record] of (records ?? []).entries()) {
     if (tools.has(index)) messages.push(tools.get(index));
     const payload = record.payload ?? {};
     if (record.kind === "turn/started") {
+      finishIdentity();
       messages.push(...(switches?.get(payload.turnId) ?? []));
       assistant = null; nativeReasoning = ""; turnId = payload.turnId; config = payload.config ?? null; editable = Boolean(payload.editDraft);
+      activeTurnId = turnId;
       selections = selectionSnapshots(payload.additions);
     }
     if (record.kind === "item/output") nativeReasoning += messageReasoning(payload.item);
@@ -45,7 +58,8 @@ function legacyConversationFromRecords(records, switches = null) {
         const question = questionFromInput(text);
         const images = position === items.length - 1 ? payload.images : null;
         if (question !== null || images?.length || selections.length) {
-          messages.push({ role: "user", ...(editable && turnId ? { turnId } : {}), text: question ?? "", ...(images?.length ? { images } : {}),
+          messages.push({ role: "user", ...(activeTurnId ? { messageKey: messageKey(activeTurnId, "user") } : {}),
+            ...(editable && turnId ? { turnId } : {}), text: question ?? "", ...(images?.length ? { images } : {}),
             ...(selections.length ? { selections } : {}) });
           selections = [];
         }
@@ -61,6 +75,7 @@ function legacyConversationFromRecords(records, switches = null) {
         assistant = { role: "assistant", text: payload.text ?? "" };
         messages.push(assistant);
       }
+      finishIdentity();
       if (assistant && editable) { assistant.turnId = turnId; if ((payload.config ?? config)?.model) assistant.model = (payload.config ?? config).model; }
       if (assistant && payload.displayText && payload.displayText !== assistant.text) assistant.displayText = payload.displayText;
       if (assistant && (payload.reasoning || nativeReasoning)) assistant.reasoning = payload.reasoning || nativeReasoning;
@@ -74,6 +89,7 @@ function legacyConversationFromRecords(records, switches = null) {
       before: payload.estimatedBefore, after: payload.estimatedAfter,
     });
   }
+  finishIdentity();
   return messages;
 }
 
@@ -138,9 +154,10 @@ function processConversation(records) {
   if (answer?.text) {
     const { reasoning: _reasoning, ...visible } = answer;
     result.push({ ...visible, turnId: start.turnId });
-  } else if (finished && parts.answer) result.push({ role: 'assistant', text: parts.answer, turnId: start.turnId });
+  } else if (finished && parts.answer) result.push({ role: 'assistant', text: parts.answer, turnId: start.turnId,
+    ...(start.turnId ? { messageKey: messageKey(start.turnId, "assistant") } : {}) });
   result.push(...base.filter(entry => entry.kind === 'interrupted'));
   return result;
 }
 
-module.exports = { conversationFromRecords, questionFromInput };
+module.exports = { conversationFromRecords, questionFromInput, messageKey };

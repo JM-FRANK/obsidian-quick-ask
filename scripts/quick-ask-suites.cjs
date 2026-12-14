@@ -7,9 +7,9 @@
 //                                with the standalone plugin, which runs it too
 //   // quick-ask-suite: local     runs in this repository only, because it needs
 //                                the Scholar host module or this repo's layout
-//   // quick-ask-suite: manual    excluded from the automated run: it needs a DOM
-//                                or EditorView, or it is a legacy integration
-//                                harness with environment-dependent failures
+//   // quick-ask-suite: manual    requires a real UI or a separate integration
+//                                environment. Offline DOM tests belong in
+//                                portable or local and run automatically.
 //
 // A file without a marker is an error, so a new suite can never be silently
 // skipped by the documented verification path or left out of the export.
@@ -51,7 +51,7 @@ function suitesFromDisk() {
 }
 
 // What `npm run test:quick-ask-core` runs: everything the repository can verify
-// without UI automation.
+// without driving the real app (offline DOM doubles are fine).
 function runnableSuites(suites) {
   return [...suites.portable, ...suites.local].sort();
 }

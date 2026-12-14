@@ -1349,7 +1349,8 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.equal(JSON.stringify(records).includes('data:image'), false);
     assert.equal(JSON.stringify(records).includes('base64'), false);
     const { conversationFromRecords } = require('../src/quick-ask/conversation-messages');
-    assert.deepEqual(conversationFromRecords(records)[0], { role: 'user', text: '', images: ['papers/figure.png'] });
+    const turnId = records.find(record => record.kind === 'turn/started').payload.turnId;
+    assert.deepEqual(conversationFromRecords(records)[0], { role: 'user', messageKey: `${turnId}:user`, text: '', images: ['papers/figure.png'] });
     await f.conversation.send(id, 'Follow up');
     assert.equal(f.network.requests.at(-1).options.body.includes('data:image'), false);
     await f.conversation.load(id);

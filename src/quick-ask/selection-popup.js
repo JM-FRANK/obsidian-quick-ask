@@ -110,13 +110,14 @@ function highlightSlot(win, name) {
 }
 
 function createSelectionPopup({
-  path, readNote, text, capture, anchor, doc, environment, settings, translate, saved, onMinimize, onClose,
-  onTransfer, explorationDrag, onPin = () => {},
+  path = null, readNote, sidebar = null, sourceName = null, text, capture, anchor, doc, environment, settings, translate, saved,
+  onMinimize, onClose, onTransfer = null, explorationDrag, onPin = () => {},
   container = doc.body, admit = () => null, onChange = () => {}, onActivate = () => {},
 }) {
   const { ui, network, secrets, scheduler } = environment;
   const win = doc.defaultView;
-  const runtime = createSelectionExploration({ path, readNote, getSettings: () => settings().quickAsk, secrets, network, scheduler,
+  // A sidebar exploration passes its session source instead of a note.
+  const runtime = createSelectionExploration({ path, readNote, sidebar, getSettings: () => settings().quickAsk, secrets, network, scheduler,
     snapshot: saved?.request });
   const history = createSelectionHistory(text, saved?.history, capture);
   const markBranchRanges = highlightSlot(win, BRANCH_HIGHLIGHT);
@@ -159,7 +160,7 @@ function createSelectionPopup({
   // A pinned panel can float over another note; this names the note it
   // belongs to while that note is off screen.
   const origin = create(header, "span", "scholar-quick-ask-exploration-origin",
-    translate("explore.pinnedFrom", { name: explorationTitle(path) }));
+    translate("explore.pinnedFrom", { name: sourceName ?? explorationTitle(path) }));
   origin.hidden = true;
   const controls = create(header, "div", "scholar-quick-ask-exploration-controls");
   // The title bar holds only window controls: stop shows while the shown
@@ -255,17 +256,19 @@ function createSelectionPopup({
   } });
   // While the icon is dragged, the sidebar can ask this panel to move its
   // active branch into a session: the given one, or a new one when null.
+  // Only a note exploration moves into a session; a sidebar one has no
+  // way back into the conversation in this version (QA-064).
   const dragOffer = {
-    get blocked() { return closed || transferBlocked; },
+    get blocked() { return closed || transferBlocked || !onTransfer; },
     transfer(sessionId) {
-      if (closed || transferBlocked) return;
+      if (closed || transferBlocked || !onTransfer) return;
       const captured = captureExploration(path, history.ancestors(history.active.id), runtime.snapshot().rootPosition);
       if (!captured) return;
       void onTransfer(captured, sessionId, runtime.selection());
     },
   };
   exportButton.el.addEventListener("dragstart", event => {
-    if (!event.defaultPrevented) explorationDrag.set(dragOffer);
+    if (!event.defaultPrevented && onTransfer) explorationDrag.set(dragOffer);
   });
   exportButton.el.addEventListener("dragend", () => {
     if (explorationDrag.get() === dragOffer) explorationDrag.clear();
@@ -755,7 +758,7 @@ function createSelectionPopup({
           const root = create(answer, "div", "scholar-quick-ask-message-body markdown-rendered");
           renderedRoot = root;
           const markdown = rendered;
-          void ui.renderMarkdown(root, markdown, path, { previewImages: true }).catch(() => {
+          void ui.renderMarkdown(root, markdown, path ?? "", { previewImages: true }).catch(() => {
             if (disposed || renderedRoot !== root) return;
             ui.clear(root);
             root.textContent = markdown;

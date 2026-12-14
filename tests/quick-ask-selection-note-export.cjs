@@ -148,6 +148,15 @@ test("a chronological route starts with the original passage if no ancestor was 
   assert.doesNotMatch(markdown, /\[!question\] Water moves|\[!question\] Why does it move/);
 });
 
+test("a sidebar exploration exports the passage without a link back to a note", () => {
+  const request = { view: "answer", activeId: 1 };
+  const markdown = exportExplorationMarkdown({ ...fixture, request, path: null, noteText: null, rootOffset: null });
+  assert.match(markdown, /^> \[!quote\]\n> Water moves\.\n\n> \[!question\]/);
+  // Only local block links remain; nothing points at a note.
+  assert.doesNotMatch(markdown, /\[\[(?!#)/);
+  assert.match(markdown, /A gradient drives it\./);
+});
+
 test("an empty export never requests a suffix", () => {
   const turns = [turn(0, null, { status: "failed" })];
   const getRandomValues = () => assert.fail("nothing to export");

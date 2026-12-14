@@ -12,7 +12,7 @@ const { createScrollFollow } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
 const { normalizeDisplaySettings } = require("./settings");
 const { createConversationRenderer } = require("./conversation-renderer");
-const { conversationFromRecords, questionFromInput } = require("./conversation-messages");
+const { conversationFromRecords, questionFromInput, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
@@ -43,7 +43,7 @@ class QuickAskView {
   constructor(leaf, {
     environment, sessionStore, getSettings, t: translate, createComposer = null, viewType = QUICK_ASK_VIEW_TYPE,
     conversation = null, trackerFor = null, getConfig = () => ({}), deleteSessionData = null,
-    captureHolder = null, explorationDrag = null, retrieveResponse = null,
+    captureHolder = null, explorationDrag = null, retrieveResponse = null, onSessionShown = null,
     drafts = new Map(), sessionActions = createSessionActionQueue(),
   }) {
     this.leaf = leaf;
@@ -78,6 +78,8 @@ class QuickAskView {
     this.trackerFor = trackerFor;
     this.getConfig = getConfig;
     this.deleteSessionData = deleteSessionData;
+    // Selection explorations from this view's messages follow the shown session.
+    this.onSessionShown = onSessionShown;
     this.captureHolder = captureHolder;
     this.explorationDrag = explorationDrag;
     this.retrieveResponse = retrieveResponse;
@@ -186,6 +188,16 @@ class QuickAskView {
     }
   }
 
+  // Puts an element owned by selection exploration into the header, left of
+  // the role; null takes it out.
+  setHeaderAccessory(element) {
+    if (this.headerAccessory === element && (!element || element.parentElement === this.roots.header)) return;
+    if (this.headerAccessory !== element) this.headerAccessory?.remove();
+    this.headerAccessory = element;
+    const header = this.roots?.header;
+    if (element && header) header.insertBefore(element, header.querySelector(".scholar-quick-ask-profile"));
+  }
+
   renderHeader() {
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = null;
@@ -215,6 +227,8 @@ class QuickAskView {
         remove: id => this.deleteSession(id),
       });
     });
+    // The exploration drawer handle (QA-065) is kept across header rebuilds.
+    if (this.headerAccessory) header.appendChild(this.headerAccessory);
     const profile = ui.createEl(header, 'span', {
       cls: 'scholar-quick-ask-profile',
       text: this.sessionRoleName(),
@@ -1121,7 +1135,14 @@ class QuickAskView {
     const visible = this.activeSessionId === sessionId && this.mounted;
     if (result?.turnId && visible) {
       const entry = this.messages.find(entry => entry.submission === submission || entry.retry === submission);
-      if (entry) entry.turnId = result.turnId;
+      if (entry) {
+        entry.turnId = result.turnId;
+        // Only an accepted question is in the log, so only it can be explored.
+        if (accepted) {
+          entry.messageKey = messageKey(result.turnId, "user");
+          this.conversationRenderer.markExplorable?.(entry);
+        }
+      }
     }
     if (!accepted && (visible || this.drafts.has(sessionId))) {
       const current = visible ? { ...this.drafts.get(sessionId), ...this.captureDraft() }
@@ -1153,6 +1174,7 @@ class QuickAskView {
       if (result.processVersion === 1) this.updateProcess(result.turnId, result.process, result.status, result.text);
       if (result.text || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
         role: "assistant", text: result.text ?? "", reasoning: result.processVersion === 1 ? "" : result.reasoning ?? "", settled: true, turnId: result.turnId,
+        ...(result.turnId ? { messageKey: messageKey(result.turnId, "assistant") } : {}),
         sources: result.sources ?? [], searchSuggestions: result.searchSuggestions ?? [], searchStatuses: result.searchStatuses ?? [], displayText: result.displayText,
         usage: this.usage ?? null, model: (this.getConfig?.(sessionId) ?? {}).model ?? null,
       });
@@ -1343,9 +1365,12 @@ class QuickAskView {
     if (!this.activeSessionId && index.activeSessionId) adoptUnassignedDraft(this.drafts, index.activeSessionId, this.captureDraft());
     this.activeSessionId = index.activeSessionId;
     this.trackedSessionId = this.activeSessionId;
+    // Hide the previous session's explorations before the slower activation.
+    this.onSessionShown?.();
     this.restoreDraft();
     await this.activateSession(this.activeSessionId, { recover: true });
     this.loadingSessions = false;
+    this.onSessionShown?.();
     this.renderHeader();
     return this.sessions;
   }
@@ -1537,12 +1562,14 @@ class QuickAskView {
       if (!index) return null;
       this.activeSessionId = id;
       this.trackedSessionId = id;
+      this.onSessionShown?.();
       this.streaming = null;
       this.restoreDraft();
       await this.activateSession(id, { recover: true });
       this.renderPending();
       this.renderConversation();
       this.renderSendButton();
+      this.onSessionShown?.();
       return id;
     });
   }

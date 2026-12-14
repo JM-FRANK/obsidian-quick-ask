@@ -4,17 +4,21 @@ const { labelWithHiddenText } = require("./hidden-label");
 // pinned to the lower-right corner of the current note. The caller decides
 // which explorations are listed and what restoring or closing one does; the
 // tray only draws the chips, follows the note and animates focus.
+//
+// With `container`, the tray is docked instead: it lives inside that element
+// (the sidebar's exploration drawer), its cards are not tucked, and the
+// container positions it.
 
 // Space, in px, that opens on each side of a hovered or focused tray card.
 const CHIP_EASE = 3;
 
-function createExplorationTray({ doc, ui, translate, noteElement }) {
+function createExplorationTray({ doc, ui, translate, noteElement = () => null, container = null }) {
   const win = doc.defaultView;
   let tray = null;
 
   function removeTray() {
     if (!tray) return;
-    tray.observer.disconnect();
+    tray.observer?.disconnect();
     if (tray.frame !== null) win.cancelAnimationFrame(tray.frame);
     tray.root.remove();
     tray = null;
@@ -31,6 +35,7 @@ function createExplorationTray({ doc, ui, translate, noteElement }) {
   // observed and Obsidian's workspace "resize" event is handled as well.
   function positionTray() {
     if (!tray) return;
+    if (container) { fadeTray(); return; }
     const bounds = noteElement()?.getBoundingClientRect();
     tray.root.hidden = !bounds?.width || !bounds.height;
     if (tray.root.hidden) return;
@@ -140,7 +145,7 @@ function createExplorationTray({ doc, ui, translate, noteElement }) {
       return;
     }
     if (!tray) {
-      const root = ui.createEl(doc.body, "div", { cls: "scholar-quick-ask-explore-tray",
+      const root = ui.createEl(container ? container() : doc.body, "div", { cls: `scholar-quick-ask-explore-tray${container ? " is-docked" : ""}`,
         attributes: { role: "toolbar", "aria-orientation": "vertical" } });
       // A toolbar aria-label would show as a tooltip between the cards. The
       // hidden name is never a chip, so chip ordering moves cards around it.
@@ -161,7 +166,7 @@ function createExplorationTray({ doc, ui, translate, noteElement }) {
         if (tray && !root.contains(event.relatedTarget)) { tray.focused = null; applyFocus(); }
       });
       tray = { root, chips: new Map(), order: [], hovered: null, focused: null, frame: null, observed: null,
-        observer: new win.ResizeObserver(() => schedulePositionTray()) };
+        observer: container ? null : new win.ResizeObserver(() => schedulePositionTray()) };
     }
     const keys = new Set(items.map(item => item.key));
     for (const [key, chip] of tray.chips) if (!keys.has(key)) { tray.chips.delete(key); leaveChip(chip); }
@@ -180,8 +185,8 @@ function createExplorationTray({ doc, ui, translate, noteElement }) {
     });
     tray.order = items.map(item => item.key);
     applyFocus();
-    const view = noteElement();
-    if (tray.observed !== view) {
+    const view = container ? null : noteElement();
+    if (view && tray.observed !== view) {
       if (tray.observed) tray.observer.unobserve(tray.observed);
       tray.observer.observe(view);
       tray.observed = view;

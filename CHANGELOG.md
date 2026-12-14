@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.1.1 — Sidebar explorations, note export and model switching
+
+### Added
+
+- Select text in a sidebar answer to explore it in a popup. The exploration reads the conversation without adding to it and uses that conversation's model.
+- Export an exploration to a note. Drag the icon at the end of the path row into a note or the sidebar input, or click it to copy. The answer view exports the current branch; the tree exports the selected nodes or the whole tree. Thanks to MoonL for the tree selection gestures: box select, Ctrl/Cmd-click, Shift-click and right-drag to pan.
+- Drop the same icon on the sidebar conversation to move the current branch into it.
+- Pin an exploration to keep it on screen in other notes.
+- Choose the model and reasoning effort for each exploration.
+- Mark where a conversation's model or role changed with a divider.
+- Group the selection settings under "Selection exploration", with a new export order setting.
+
+### Changed
+
+- Keep minimized sidebar explorations in a drawer behind a small handle in the header instead of over the conversation. Note explorations keep their tray.
+- Open Quick Ask in one panel at a time. Opening another switches to the existing one.
+- Keep request prefixes stable so providers can reuse their cache. Switching models and back sends the original history again, and compaction keeps the cached part.
+- Offer only the effort levels official DeepSeek models support. Effort changes on official OpenAI GPT-6 models keep the cached prefix.
+- Skip layout for off-screen history in long conversations.
+
+### Fixed
+
+- Show Obsidian's Mermaid trust prompt in answers.
+- Hold a conversation while its question is sent, so switching sessions, sending twice or stopping during file staging no longer mixes up questions or models.
+- Keep compaction ranges, effort and usage consistent across connections.
+- Explain an unavailable conversation connection in a sidebar exploration instead of pointing to the default settings.
+
+### Compatibility
+
+- Requires desktop Obsidian 1.13.7 or later. Conversation formats are unchanged from 1.1.0.
+- Selecting a rendered formula leaves it out of the selected text. Explorations do not follow the Quick Ask panel to another window.
+
 ## 1.1.0 — Selection exploration and conversation editing
 
 **Upgrading from 1.0.x.** Existing conversations remain readable and writable in their original format. The first successful withdrawal or switch of the saved role or model upgrades that conversation. Quick Ask 1.0.x cannot open upgraded conversations. Back up your conversation data before using those actions if you may need to downgrade.

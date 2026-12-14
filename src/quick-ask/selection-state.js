@@ -93,7 +93,8 @@ function createSelectionStore({ treeLimit = SELECTION_TREE_BYTES, totalLimit = S
 
   function peek(id) {
     const entry = saved.get(id);
-    return entry ? { path: entry.path, title: entry.title, snapshot: JSON.parse(decoder.decode(entry.data)) } : null;
+    return entry ? { path: entry.path, ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), title: entry.title,
+      snapshot: JSON.parse(decoder.decode(entry.data)) } : null;
   }
 
   return {
@@ -103,9 +104,12 @@ function createSelectionStore({ treeLimit = SELECTION_TREE_BYTES, totalLimit = S
       return () => { if (live.get(id) === measure) live.delete(id); };
     },
     // Saving never rejects: a tree that grew past its limit while answering
-    // keeps everything it received.
-    save(id, path, title, snapshot) {
-      saved.set(id, { path, title, data: encoder.encode(JSON.stringify(snapshot)) });
+    // keeps everything it received. The owner is a note path, or
+    // { sessionId } for an exploration of a sidebar message; a session is
+    // never stored as a path.
+    save(id, owner, title, snapshot) {
+      const source = typeof owner === "string" ? { path: owner } : { path: null, sessionId: owner.sessionId };
+      saved.set(id, { ...source, title, data: encoder.encode(JSON.stringify(snapshot)) });
     },
     peek,
     take(id) {
@@ -113,8 +117,10 @@ function createSelectionStore({ treeLimit = SELECTION_TREE_BYTES, totalLimit = S
       if (entry) saved.delete(id);
       return entry;
     },
-    listSaved: () => Array.from(saved, ([id, { path, title }]) => ({ id, path, title })),
+    listSaved: () => Array.from(saved, ([id, { path, sessionId, title }]) => ({ id, path, ...(sessionId ? { sessionId } : {}), title })),
     savedFor: path => [...saved].filter(([, entry]) => entry.path === path).map(([id, entry]) => ({ id, title: entry.title })),
+    savedForSession: sessionId => [...saved].filter(([, entry]) => entry.sessionId === sessionId)
+      .map(([id, entry]) => ({ id, title: entry.title })),
     delete(id) { saved.delete(id); },
     // null when a new request may start, otherwise the limit that blocks it.
     admit(id = null) {

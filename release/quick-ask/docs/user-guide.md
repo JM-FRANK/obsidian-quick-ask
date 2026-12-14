@@ -38,11 +38,21 @@ Local file, image and web-search tools share a concurrency setting across all se
 
 Selection exploration explains a passage in a popup beside your note. You keep your place in the note, and the exploration does not create a sidebar conversation.
 
-1. Select text in Reading view or Live Preview, right-click and choose **Quick Ask: Explain selection**. To show a button next to selections as well, turn on **Show Quick Ask button next to note selections** in **Settings → Quick Ask → Selection exploration**.
+1. Select text in Reading view or Live Preview, right-click and choose **Quick Ask: Explain selection**. To show a button next to selections as well, turn on **Show Quick Ask button next to selections** in **Settings → Quick Ask → Selection exploration**.
 2. The answer appears in a popup beside the selection and ends with suggested follow-up questions.
 3. To go deeper, select a phrase in the answer and choose **Explain this passage**. You can also choose **Quote in follow-up** and type your own question about that phrase, or ask about the whole answer in the follow-up box. Press Enter to send and Shift+Enter for a new line.
 
 The first answer uses your default model connection and leaves reasoning effort to the provider. Use **Choose model and reasoning effort** beside the question box, or beside **Retry** when an answer failed, to select a saved model with the same protocol and set the effort for this exploration. The next question or manual retry uses that choice. Each answer request sends the selected text and the full note to the selected model. A follow-up also includes the question and answer it starts from. Quick Ask reads the note once, when the exploration starts; later edits to the note do not reach that exploration. When the provider returns reasoning, it appears in the same process list as in the sidebar. You can't select reasoning text, and it is never sent with follow-ups.
+
+### Explore a sidebar message
+
+You can also explore a passage in a Quick Ask conversation without adding to it. Select text inside one finished question or answer in the sidebar and use the same right-click entry or button. Reasoning, tool steps and answers still generating can't be explored.
+
+- The popup opens beside the sidebar, facing your notes, and you can drag it anywhere in the window.
+- The exploration uses the conversation's current model and reasoning effort. It sends the conversation's questions, the passages you attached to them and the final answers as reference text, never its files, images, tool results or reasoning. In a long conversation, the selected question and answer are always included, then the nearest earlier and later turns until a size limit. Quick Ask reads the conversation once, when the exploration starts.
+- The exploration explains the passage on its own terms and may point out mistakes in the original answer. Nothing is added to the conversation, its history or its context.
+- As with notes, switching to another conversation hides its explorations while their answers continue, and they come back when you return. **Pin** keeps one on screen in other conversations. Minimized ones collect in a tray over their conversation, never in a note's tray. Deleting a conversation also discards its explorations.
+- **Export to note** works as for notes, without the link back to a note's heading. A sidebar exploration can't be dropped on a conversation to move it there.
 
 ### Follow the branches
 
@@ -54,12 +64,12 @@ The first answer uses your default model connection and leaves reasoning effort 
 
 ### Export to a note
 
-**Export to note**, at the end of the path row, turns the exploration into Markdown for your notes. Drag the icon into a note, or into the sidebar's input box, to insert it where you drop it; Ctrl+Z undoes the insert. Drop it on the sidebar conversation instead to move the current branch into the open session. A session with no questions yet also takes the exploration's model and reasoning effort, as a new session would. Click the icon to copy the Markdown, for example when the note is in Reading view, which does not accept drops. Quick Ask never writes the file itself. To export into another note, **Pin** the popup before switching, or open both notes side by side.
+**Export to note**, at the end of the path row, turns the exploration into Markdown for your notes. Drag the icon into a note, or into the sidebar's input box, to insert it where you drop it; Ctrl+Z undoes the insert. Drop a note exploration's icon on the sidebar conversation instead to move the current branch into the open session. A session with no questions yet also takes the exploration's model and reasoning effort, as a new session would. Click the icon to copy the Markdown, for example when the note is in Reading view, which does not accept drops. Quick Ask never writes the file itself. To export into another note, **Pin** the popup before switching, or open both notes side by side.
 
-- In the answer view, the export is the path from the first question to the answer you are viewing.
+- In the answer view, the export is the current branch, from the first question to the answer you are viewing.
 - In the tree view, the export is the nodes you selected, or the whole tree when nothing is selected. Drag on empty space to select the nodes the box touches. Ctrl-click (Cmd-click on macOS) adds or removes one node, and Shift-click selects every node between it and the last one you picked. Press Space to select the focused node and Esc to clear the selection.
 - The ancestors of selected nodes come along automatically and appear lighter in the tree. They are exported with their question only. Click a lighter node to export its answer too.
-- Each answer becomes a `[!question]` callout with its question as the title and the answer text unchanged. Callouts link to the one they continue, and the export opens with the passage you started from and a link back to its heading. Reasoning, suggested questions you did not ask, and answers that did not finish are left out.
+- Each answer becomes a `[!question]` callout with its question as the title and the answer text unchanged. Callouts link to the one they continue, and the export opens with the passage you started from and, for a note exploration, a link back to its heading. Reasoning, suggested questions you did not ask, and answers that did not finish are left out.
 - **Export order** in the **Selection exploration** settings chooses between **Chronological**, the order you asked in, and **Depth-first**, one branch to its end before the next.
 
 ### Minimize, stop and close
@@ -140,7 +150,7 @@ Opening release notes fetches the installed tag’s public GitHub Release descri
 
 Quick Ask is free and requires no Quick Ask account. Your AI/search provider may require an account, API key or paid credits. Its fees apply separately; an AI chat subscription does not necessarily include API access.
 
-Submitting a question sends prompts, selected passages, referenced file content and effective conversation context to your configured service. Follow-up model/tool calls may send updated or complete contents of previously included files. Counting or compacting model context may also contact that service. When search is enabled, requests can also reach the selected search service. Each selection-exploration request sends the selected text and the full note it came from. Model discovery sends an authenticated model-list request without note content. Recovery/deletion of older provider-stored responses may contact their configured endpoint.
+Submitting a question sends prompts, selected passages, referenced file content and effective conversation context to your configured service. Follow-up model/tool calls may send updated or complete contents of previously included files. Counting or compacting model context may also contact that service. When search is enabled, requests can also reach the selected search service. Each selection-exploration request sends the selected text and the full note it came from; from a sidebar message, it sends the selected text and the conversation's questions, the passages attached to them and the answers instead. Model discovery sends an authenticated model-list request without note content. Recovery/deletion of older provider-stored responses may contact their configured endpoint.
 
 Opening or enabling the sidebar alone does not submit note content. The plugin has no telemetry, analytics, ads or developer-operated backend, and does not install updates or executable dependencies at runtime. Provider retention and privacy policies apply to data you send.
 

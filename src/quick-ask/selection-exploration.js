@@ -2,6 +2,8 @@ const { sessionConfigSnapshot, validateQuickAskSettings } = require("./settings"
 const { protocolFor, isMessage, messageText } = require("./protocol");
 const { createAbortController, createRetryPolicy, normalizeError, streamAttempt } = require("./transport");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS, parseSuggestions, splitSelectionAnswer, selectionPrompt, suggestionPrompt } = require("./selection-prompts");
+const { freezeConversation } = require("./selection-conversation-source");
+const { CONVERSATION_INSTRUCTIONS, conversationPrompt } = require("./selection-conversation-prompts");
 const { resolveSelectionPosition } = require("./selection-position");
 const { modelChoices, changedConnection } = require("./session-editing");
 const { providerReasoningEfforts } = require("./provider-adapter");
@@ -11,17 +13,24 @@ function explorationConnection(config) {
   return { protocol, baseUrl, secretId, model, contextWindowTokens, providerProfileId, providerProfileName, providerSearchMode };
 }
 
+function pendingSidebar({ sessionId, messageKey, text, before = "", after = "" }) {
+  return { frozen: false, sessionId, messageKey, text, before, after };
+}
+
 function errorDetail({ status, message }) {
   return status ? `HTTP ${status}: ${message}` : message;
 }
 
 // An exploration owns its source snapshot, connection, and all in-flight
 // requests. It needs only the transport and secret capabilities.
-function createSelectionExploration({ path, readNote, settings, getSettings = () => settings, secrets, network, scheduler, snapshot }) {
+function createSelectionExploration({ path, readNote, sidebar, settings, getSettings = () => settings, secrets, network, scheduler, snapshot }) {
   const controller = createAbortController(network);
-  const initial = snapshot?.connection ?? sessionConfigSnapshot(getSettings());
+  let material = snapshot?.sidebar ? { ...snapshot.sidebar } : sidebar ? pendingSidebar(sidebar) : null;
+  let materialPromise;
+  const fromSidebar = Boolean(material);
+  const initial = snapshot?.connection ?? (sidebar ? sidebar.connection : sessionConfigSnapshot(getSettings()));
   let connection = bind(initial, snapshot?.nonStreaming === true);
-  let effort = snapshot?.reasoningEffort ?? null;
+  let effort = (snapshot ? snapshot.reasoningEffort : sidebar?.reasoningEffort) ?? null;
   const policy = createRetryPolicy();
   const suggestionRequests = new WeakMap();
 
@@ -73,6 +82,22 @@ function createSelectionExploration({ path, readNote, settings, getSettings = ()
     if (controller.signal.aborted || (value !== null && !availableEfforts().includes(value))) return false;
     effort = value;
     return true;
+  }
+
+  function conversationForRequest(contextWindowTokens) {
+    if (material.frozen !== false) return material;
+    if (!materialPromise) {
+      const source = sidebar;
+      materialPromise = Promise.resolve().then(() => source.readRecords()).then(records => {
+        if (controller.signal.aborted) return null;
+        const frozen = freezeConversation(records, material, contextWindowTokens);
+        if (!frozen) return null;
+        material = frozen;
+        sidebar = null;
+        return material;
+      }).finally(() => { materialPromise = null; });
+    }
+    return materialPromise;
   }
 
   let noteText = snapshot?.noteText ?? null;
@@ -150,20 +175,38 @@ function createSelectionExploration({ path, readNote, settings, getSettings = ()
       const bound = connection;
       const selectedEffort = currentEffort();
       suggestionRequests.delete(turn);
-      if (!bound.protocol) return { status: "failed", error: "config" };
+      // A sidebar exploration uses its conversation's connection, not the
+      // default one in settings, so it points the reader there instead.
+      if (!bound.protocol) return { status: "failed", error: fromSidebar ? "session-config" : "config" };
       let release;
       try {
         const scope = requestSignal(stop);
         const { signal } = scope;
         release = scope.release;
-        let note;
-        try { note = await noteForRequest(ancestors[0] ?? turn); }
-        catch (error) {
-          return signal.aborted ? { status: "aborted" } : { status: "failed", error: "note", detail: errorDetail(normalizeError(error)) };
+        let input;
+        if (fromSidebar) {
+          if (material.frozen === false && typeof sidebar?.readRecords !== "function") {
+            return { status: "failed", error: "sidebar-reader-unavailable" };
+          }
+          let frozen;
+          try { frozen = await conversationForRequest(bound.config.contextWindowTokens); }
+          catch (error) {
+            return signal.aborted ? { status: "aborted" } : { status: "failed", error: "conversation", detail: errorDetail(normalizeError(error)) };
+          }
+          if (signal.aborted) return { status: "aborted" };
+          if (!frozen) return { status: "failed", error: "message-unavailable" };
+          input = conversationPrompt(bound.protocol, frozen, turn, ancestors);
+        } else {
+          let note;
+          try { note = await noteForRequest(ancestors[0] ?? turn); }
+          catch (error) {
+            return signal.aborted ? { status: "aborted" } : { status: "failed", error: "note", detail: errorDetail(normalizeError(error)) };
+          }
+          if (signal.aborted) return { status: "aborted" };
+          input = selectionPrompt(bound.protocol, note, turn, ancestors, rootPosition);
         }
-        if (signal.aborted) return { status: "aborted" };
-        const input = selectionPrompt(bound.protocol, note, turn, ancestors, rootPosition);
-        const result = await request(bound, selectedEffort, ANSWER_INSTRUCTIONS, input, signal, onText, onReasoning);
+        const instructions = fromSidebar ? CONVERSATION_INSTRUCTIONS : ANSWER_INSTRUCTIONS;
+        const result = await request(bound, selectedEffort, instructions, input, signal, onText, onReasoning);
         if (result.status === "aborted") return result;
         const { text, suggestions, reasoning } = splitSelectionAnswer(result.text);
         if (result.status === "completed" && text.trim() && !suggestions.length) {
@@ -190,9 +233,9 @@ function createSelectionExploration({ path, readNote, settings, getSettings = ()
       return result.status === "completed" ? parseSuggestions(splitSelectionAnswer(result.text).text) : [];
     },
     snapshot() {
-      return { noteText, rootPosition, nonStreaming: connection.nonStreaming, ...selection() };
+      return { noteText, rootPosition, ...(material ? { sidebar: { ...material } } : {}), nonStreaming: connection.nonStreaming, ...selection() };
     },
-    close() { controller.abort(); notePromise = null; noteText = null; rootPosition = null; },
+    close() { controller.abort(); sidebar = null; material = null; notePromise = null; noteText = null; rootPosition = null; },
   };
 }
 
