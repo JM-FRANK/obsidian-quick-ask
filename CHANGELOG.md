@@ -5,7 +5,7 @@
 ### Added
 
 - Select text in a finished sidebar question or answer to explore it in a popup. The exploration reads the conversation without adding to it and uses that conversation's model. Minimized sidebar explorations wait in a drawer behind a small handle in the sidebar header.
-- Export an exploration to a note. Drag the icon at the end of the path row into a note or the sidebar input, or click it to copy. The answer view exports the current branch; the tree exports the selected nodes or the whole tree. Thanks to MoonL for the tree selection gestures: box select, Ctrl/Cmd-click, Shift-click and right-drag to pan.
+- Export an exploration to a note. Drag the icon at the end of the path row into a note or the sidebar input, or click it to copy. The answer view exports the current branch; the tree exports the selected nodes or the whole tree. Thanks to MoonL (@Vuiora) for the tree selection gestures: box select, Ctrl/Cmd-click, Shift-click and right-drag to pan.
 - Drop a note exploration's icon on the sidebar conversation to move the current branch into it. Explorations started from the sidebar can't be moved.
 - Pin an exploration to keep it on screen in other notes.
 - Choose the model and reasoning effort for each exploration.
