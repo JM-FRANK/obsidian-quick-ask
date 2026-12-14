@@ -19,12 +19,15 @@ permissions:
 env:
   QUICK_ASK_RELEASE_TAG: ${{ inputs.release_tag }}
   QUICK_ASK_PRERELEASE: ${{ inputs.prerelease }}
-  # The release is built in a directory holding only the recorded source files.
-  STAGE: ${{ github.workspace }}/../quick-ask-release-stage
 jobs:
   draft:
     runs-on: ubuntu-latest
     steps:
+      # The release is built in a directory holding only the recorded source
+      # files. actions/attest rejects paths containing "..", so the directory
+      # is an absolute path under the runner's temporary folder.
+      - name: Choose the staging directory
+        run: echo "STAGE=$RUNNER_TEMP/quick-ask-release-stage" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:

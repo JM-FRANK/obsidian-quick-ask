@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "7e130ea22dbd40e31cded90fec672a0c418b0eb8",
+  "upstreamCommit": "1e9bcfa5312412b37ca4203c9f8dcffb71928b66",
   "preview": false,
-  "sourceTreeSha256": "1820921428c775b36aa132665236ab3242ae2022269aea86f302b2e322fd1f57",
+  "sourceTreeSha256": "76c005517afe9469bfe29f1b6c152835fb7745dda7b3e90ddfa10cf416f84b60",
   "files": {
     "release/quick-ask/CHANGELOG.md": "5ce9ef78e4e5a0c2d83694cacdea9d3dd884624088a2a47c1a7f459667f2ec06",
     "release/quick-ask/CONTRIBUTING.md": "90f9a7bb164a4234786658fa31b1f6064284c4f0c7a4daf74b4c30a91de437b5",
@@ -35,7 +35,7 @@
     "release/quick-ask/settings-store.js": "5a89c2167610d0e4740e069e743518fa92756566579f38d34896666ce936b92e",
     "release/quick-ask/ui-showcase.png": "e10450415c38511d58e6407d3618ea20d83c4605fd30ca4dc9615f6f8e8ed47b",
     "release/quick-ask/versions.json": "455ae60ec3217c6d960689fcc34e6037aca8ce2142c07b3ed0ca3ecf7de779b3",
-    "release/quick-ask/workflows/release.yml": "2998df01e65c450b49f79ef05ce49841dc0906cda1dc80ef1a62ace779d6dbb6",
+    "release/quick-ask/workflows/release.yml": "a7807ff7e6ee714f1e2e69adbc6548668be4f6797bdce16574da199c31fa07b3",
     "release/quick-ask/workflows/sync.yml": "cf7ca546bbb3d337d14c0c5601b735c9e96bf8432eccbba1282299972d47383a",
     "release/quick-ask/workflows/verify.yml": "5657e3d182d91cad36da73badc3c3eea410d752646ed159d34d89b10fd13ed5c",
     "src/quick-ask/answer-image-preview.js": "278a4577d58c500c5296f4087df86aa5f814db945d24e2a8683358caf2ca7f8b",
@@ -212,7 +212,7 @@
     "docs/user-guide.md": "b16d9df0c6219520722a347a3176644180bf31b8adcba0add6f608bb5f2130a3",
     "docs/user-guide_zh.md": "0daa6cce0957ccd4aff96a9542acb395e2c44e1dafcfde9efcb1f03078c41128",
     ".github/workflows/verify.yml": "5657e3d182d91cad36da73badc3c3eea410d752646ed159d34d89b10fd13ed5c",
-    ".github/workflows/release.yml": "2998df01e65c450b49f79ef05ce49841dc0906cda1dc80ef1a62ace779d6dbb6",
+    ".github/workflows/release.yml": "a7807ff7e6ee714f1e2e69adbc6548668be4f6797bdce16574da199c31fa07b3",
     ".github/workflows/sync.yml": "cf7ca546bbb3d337d14c0c5601b735c9e96bf8432eccbba1282299972d47383a",
     "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "NOTICE": "c1d03dc9788c2a4ea2520864df10b8a858bcd799a71a28f4113e6b4459ceedb3",
