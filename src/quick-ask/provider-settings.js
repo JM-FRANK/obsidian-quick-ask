@@ -3,6 +3,7 @@ const { REASONING_LEVELS, visibleReasoningEfforts } = require('./reasoning');
 const { contextWindowControlTokens, validContextWindowControl, quickAskControlValue } = require('./settings-controls');
 const { baseUrlError, normalizeBaseUrl } = require('./settings');
 const { t } = require('./i18n');
+const { isOfficialOpenAI } = require('./provider-adapter');
 
 function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
   setting.settingEl.classList.add('scholar-quick-ask-effort-setting');
@@ -79,6 +80,25 @@ function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
     available = new Set(visibleReasoningEfforts(current.hiddenReasoningEfforts));
     render();
   });
+}
+
+// One-way (QA-071): turning it on asks first, and once on it cannot be turned
+// off. The row shows only while an official OpenAI connection is selected.
+function renderEffortUpdates(setting, { host, profile, tr, watch }) {
+  const enabled = host.current().quickAsk.effortUpdates === true;
+  setting.setDesc(tr(enabled ? 'settings.quickAsk.effortUpdates.descOn' : 'settings.quickAsk.effortUpdates.desc'));
+  setting.addToggle(toggle => {
+    toggle.setValue(enabled).setDisabled(enabled);
+    if (enabled) return;
+    toggle.onChange(async value => {
+      if (!value) return;
+      toggle.setValue(false);
+      const confirmed = await host.quickAskIntegration?.environment?.ui?.confirm(tr('settings.quickAsk.effortUpdates.confirm'),
+        { title: tr('settings.quickAsk.effortUpdates.name'), confirmText: tr('settings.quickAsk.effortUpdates.turnOn') });
+      if (confirmed === true) await host.setControlValue('quickAsk.effortUpdates', true);
+    });
+  });
+  watch(setting, () => { setting.settingEl.style.display = isOfficialOpenAI(profile().baseUrl) ? '' : 'none'; });
 }
 
 function providerSettings(host, SecretComponent) {
@@ -191,6 +211,9 @@ function providerSettings(host, SecretComponent) {
     } },
     { name: tr('providers.visibleReasoningEfforts'), render: setting => {
       renderEffortPicker(setting, { profile, tr, run, watch, manager });
+    } },
+    { name: tr('settings.quickAsk.effortUpdates.name'), render: setting => {
+      renderEffortUpdates(setting, { host, profile, tr, watch });
     } },
   ];
   const modelItems = [

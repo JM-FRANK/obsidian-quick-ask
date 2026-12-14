@@ -2,11 +2,12 @@ const { latestTurn, restoredDraft, sessionUsage: replaySessionUsage, connectionK
 const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-process");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
-const { protocolFor, messageText, isToolOutput } = require("./protocol");
+const { protocolFor, messageText, isToolOutput, isUserMessage } = require("./protocol");
 const { createImageToolResults } = require("./image-tool-results");
 const { occupancyAnchor } = require("./occupancy");
 const { toolHistory } = require("./tool-history");
 const { createContextProjection } = require("./context-projection");
+const { compactionCoordinates } = require("./compaction");
 const { createTurnUsage, createSessionUsage } = require("./tokens");
 
 // Rebuilds a conversation's in-memory session state from its durable JSONL
@@ -35,13 +36,13 @@ function effortAnchorFor(turn) {
   return turn?.reasoningAnchor ? { effort: turn.reasoningAnchor, model: turn.config?.model ?? null, baseUrl: turn.config?.baseUrl ?? null } : null;
 }
 
-function applyCompactedSurface(state, checkpoint, retained) {
+function applyCompactedSurface(state, checkpoint) {
   state.compactedSurface = checkpoint;
   // An opaque provider checkpoint is usable only by the connection that made it.
   state.compactedConnection = connectionKey(state.config);
-  // Only the retained tail lives here: the checkpoint output is already
-  // carried by the surface, so including it again would duplicate it.
-  state.compactedItems = [...retained.items];
+  // Live commits and replay resolve the same durable cut against the full log.
+  const coordinates = compactionCoordinates(state.items, state.portablePrefixLength);
+  state.compactedItems = state.items.slice(coordinates.toFull(checkpoint.range?.to ?? -1) + 1);
   // A successful compaction is an explicit prefix discontinuity and resets
   // the exact occupancy anchor.
   state.occupancyAnchor = null;
@@ -66,6 +67,10 @@ function applyRecord(state, record) {
   const payload = record.payload ?? {};
   switch (record.kind) {
     case "session/configured":
+      // Each 1.1.0 Responses switch covered every earlier switch's prefix.
+      if (payload.portable === true && state.config.protocol === "responses") {
+        state.portablePrefixLength = state.items.length;
+      }
       // Canonical items stay as recorded. A request projects them for its
       // connection, so selecting another model and back changes nothing.
       state.config = { ...payload.config };
@@ -83,28 +88,29 @@ function applyRecord(state, record) {
       state.searchEnabled = payload.enabled === true;
       break;
     case "item/input":
-    case "item/output":
+    case "item/output": {
       if (record.kind === 'item/input') rememberImages(state, payload.images);
-      for (const [position, item] of (payload.items ?? (payload.item ? [payload.item] : [])).entries()) {
+      const items = payload.items ?? (payload.item ? [payload.item] : []);
+      const questionIndex = items.findLastIndex(isUserMessage);
+      for (const [position, item] of items.entries()) {
         if (record.kind === 'item/output' && payload.tool === true && isToolOutput(item)) {
           state.imageToolResults.remember(item, payload.imagePaths ?? payload.images);
           rememberImages(state, payload.imagePaths ?? payload.images);
         }
         // Images belong to the final question, never the Context envelope.
-        const isQuestion = !payload.items || position === payload.items.length - 1;
+        const isQuestion = position === questionIndex;
         if (record.kind === 'item/input' && payload.searchState?.index === position) state.searchStates?.set(item, payload.searchState.enabled === true);
         if (!(record.kind === 'item/input' && isQuestion && payload.images?.length && !messageText(item))) appendCanonicalItem(state, item, !isQuestion);
       }
       break;
+    }
     case "compaction/checkpoint":
       // Staged here; activation happens only when the bracket closes well.
       state.pendingCheckpoint = payload;
       break;
     case "compaction/end":
       if (payload?.ok === true && state.pendingCheckpoint) {
-        applyCompactedSurface(state, state.pendingCheckpoint, {
-          items: state.items.slice((state.pendingCheckpoint.range?.to ?? -1) + 1),
-        });
+        applyCompactedSurface(state, state.pendingCheckpoint);
       }
       state.pendingCheckpoint = null;
       break;
@@ -180,6 +186,7 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.sessionUsage = createSessionUsage();
   state.searchEnabled = undefined;
   state.items = [];
+  state.portablePrefixLength = 0;
   state.authorizedImagePaths = new Set();
   state.imageToolResults = createImageToolResults();
   state.contextProjection = createContextProjection();

@@ -39,6 +39,11 @@ function supportsEffortUpdates(config) {
     && OPENAI_URLS.has(officialUrl(config)) && OPENAI_GPT6_MODELS.has(officialModel(config));
 }
 
+// The one-way effort-update setting is offered on official OpenAI connections.
+function isOfficialOpenAI(baseUrl) {
+  return OPENAI_URLS.has(officialUrl({ baseUrl }));
+}
+
 // Official endpoints that use the summary fallback directly (user decision,
 // 2026-12-09). OpenAI's /responses/compact keeps user messages verbatim, and
 // Quick Ask carries file bodies in user messages, so its checkpoint barely
@@ -93,4 +98,4 @@ function serverSearch(config = {}) {
   return null;
 }
 
-module.exports = { providerReasoningEfforts, supportsEffortUpdates, usesOfficialCompaction, cachedInputTokens, serverSearch };
+module.exports = { providerReasoningEfforts, supportsEffortUpdates, isOfficialOpenAI, usesOfficialCompaction, cachedInputTokens, serverSearch };

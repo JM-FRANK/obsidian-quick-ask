@@ -340,6 +340,28 @@ class QuickAskView {
     this.scheduleEarlierHistory();
   }
 
+  // A calm line above the locked input: what to update to, not internal
+  // feature names, which stay in the tooltip for troubleshooting.
+  renderReadOnlyNotice(unknown) {
+    const settings = this.getSettings();
+    const parts = version => (typeof version === "string" && /^\d+(\.\d+)*$/.test(version) ? version.split(".").map(Number) : null);
+    const newer = (a, b) => { for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0); return false; };
+    const version = unknown.map(entry => entry.minVersion).filter(parts)
+      .reduce((best, next) => (best === null || newer(parts(next), parts(best)) ? next : best), null);
+    const notice = this.ui.createEl(this.roots.composer, "div", { cls: "scholar-quick-ask-read-only", attributes: { role: "status" } });
+    if (this.roots.shell?.parentNode === this.roots.composer) { notice.remove(); this.roots.composer.insertBefore(notice, this.roots.shell); }
+    this.ui.setIcon(this.ui.createEl(notice, "span", { cls: "scholar-quick-ask-read-only-icon" }), "lock");
+    this.ui.createEl(notice, "span", { text: version
+      ? this.t(settings, "sidebar.readOnly", { version })
+      : this.t(settings, "sidebar.readOnlyNoVersion") });
+    this.ui.setTooltip(notice, this.t(settings, "sidebar.readOnlyFeatures", { features: [...new Set(unknown.map(entry => entry.name))].join(", ") }), { placement: "top" });
+    return notice;
+  }
+
+  get composerLocked() {
+    return Boolean(this.sessionReadOnly || this.sessionUnavailable || this.editingDraftLocked);
+  }
+
   renderSearchButton(controls) {
     const id = this.activeSessionId;
     const enabled = id ? this.runtime?.searchEnabled?.(id) === true : false;
@@ -348,12 +370,12 @@ class QuickAskView {
       attributes: { type: "button", "aria-pressed": String(enabled) } });
     this.ui.setIcon(button, "globe");
     this.ui.setTooltip(button, `${this.t(this.getSettings(), enabled ? "search.on" : "search.off")}${enabled ? ` · ${route?.provider ?? ""}` : ""}`, { placement: "top" });
-    button.disabled = !id || this.loadingSessions || this.sessionActions.busy;
+    button.disabled = this.composerLocked || !id || this.loadingSessions || this.sessionActions.busy;
     button.addEventListener("click", () => { void this.setWebSearch(!enabled); });
   }
 
   async setWebSearch(enabled) {
-    if (!this.activeSessionId) return;
+    if (this.composerLocked || !this.activeSessionId) return;
     try { await this.runtime.setSearchEnabled(this.activeSessionId, enabled); }
     catch { this.ui.notice(this.t(this.getSettings(), "search.saveFailed")); }
     if (this.mounted) this.renderSendButton();
@@ -575,14 +597,14 @@ class QuickAskView {
   }
 
   async importImages(files, id = this.activeSessionId) {
-    if (!files.length) return;
+    if (this.composerLocked || !files.length) return;
     if (this.activeSessionId === id) this.saveDraft();
     const owner = this.drafts.get(id);
     if (!owner) return;
     try {
       if (imageDraftPaths(owner).length + files.length > IMAGE_MAX_COUNT) throw imageError("IMAGE_COUNT");
       const paths = imagePaths(await this.environment.images.importFiles(files));
-      if (!this.mounted || this.editingDraftLocked) return;
+      if (!this.mounted || this.composerLocked) return;
       const updated = appendImageDraft(this.drafts, id, paths);
       if (!updated || this.activeSessionId !== id) return;
       this.pending = updated.pending;
@@ -605,7 +627,7 @@ class QuickAskView {
     const panel = ui.createEl(area, "div", { cls: "scholar-quick-ask-context-panel" });
     renderImages({ parent: panel, paths: images, environment: this.environment, translate: key => this.t(this.getSettings(), key),
       onRemove: path => {
-        if (this.editingDraftLocked) return;
+        if (this.composerLocked) return;
         this.pending = { ...this.pending, images: (this.pending.images ?? []).filter(entry => entry !== path) };
         this.composer?.removeFile?.(path);
         this.saveDraft(); this.renderPending();
@@ -643,7 +665,7 @@ class QuickAskView {
       });
       ui.setIcon(remove, "x");
       const turn = this.runtime?.stateFor?.(this.activeSessionId)?.turn;
-      remove.disabled = this.editingDraftLocked ||
+      remove.disabled = this.composerLocked ||
         Boolean(this.sending && this.lastSubmission?.pending.explorations?.includes(transfer)) ||
         Boolean(turn?.status === "running" && turn.explorations?.includes(transfer));
       remove.addEventListener("click", () => {
@@ -675,7 +697,7 @@ class QuickAskView {
     });
     ui.setIcon(remove, "x");
     remove.addEventListener("click", () => {
-      if (this.editingDraftLocked) return;
+      if (this.composerLocked) return;
       const tracker = this.currentTracker();
       const sent = tracker?.allowlist?.().includes(row.path) === true;
       tracker?.removedFile?.(row.path);
@@ -702,7 +724,7 @@ class QuickAskView {
     });
     ui.setIcon(remove, "x");
     remove.addEventListener("click", () => {
-      if (this.editingDraftLocked) return;
+      if (this.composerLocked) return;
       this.pending = removeSelection(this.pending, row.index);
       this.saveDraft();
       this.renderPending();
@@ -752,6 +774,7 @@ class QuickAskView {
     }
     const dropRegion = this.roots.container;
     dropRegion.addEventListener("dragover", event => {
+      if (this.composerLocked) return;
       // A Selection Exploration's export icon: the input takes its Markdown
       // as text, like a note; anywhere else moves the exploration into the
       // open session, or a new one from the blank new-session page.
@@ -915,7 +938,7 @@ class QuickAskView {
     });
     ui.setIcon(button, running ? "square" : "send");
     ui.setTooltip(button, this.t(this.getSettings(), running ? "composer.stop" : "composer.send"), { placement: "top" });
-    if (compacting || (!running && (this.loadingSessions || this.sessionActions.busy))) button.disabled = true;
+    if (this.composerLocked || compacting || (!running && (this.loadingSessions || this.sessionActions.busy))) button.disabled = true;
     button.addEventListener("click", () => {
       if (compacting) return;
       if (running) void this.stopTurn();
@@ -930,7 +953,7 @@ class QuickAskView {
     const ui = this.ui;
     this.roots.ring = controls;
     const occupancy = this.occupancy ?? { tokens: 0, estimated: true };
-    const capacity = this.capacityTokens ?? null;
+    const capacity = this.sessionReadOnly ? null : this.capacityTokens ?? null;
     const color = occupancyColor(occupancy.tokens, capacity);
     const ring = ui.createEl(controls, "button", {
       cls: `scholar-quick-ask-occupancy is-${color}`,
@@ -941,7 +964,7 @@ class QuickAskView {
       ring.style.setProperty("--scholar-quick-ask-occupancy", `${Math.round(ratio * 100)}%`);
     }
     const estimated = occupancy.exact ? "" : "~";
-    const label = capacity
+    const label = this.sessionReadOnly ? this.t(this.getSettings(), "token.sessionUsage") : capacity
       ? `${estimated}${formatTokens(occupancy.tokens)} / ${formatTokens(capacity)}`
       : `${estimated}${formatTokens(occupancy.tokens)}`;
     ui.setTooltip(ring, label, { placement: "top" });
@@ -954,9 +977,9 @@ class QuickAskView {
     const list = ui.createEl(panel, "dl", { cls: "scholar-quick-ask-token-detail" });
     ui.createEl(list, "dt", { text: this.t(this.getSettings(), "token.currentContext") });
     const contextValue = ui.createEl(list, "dd", { cls: "scholar-quick-ask-context-value" });
-    ui.createEl(contextValue, "span", { text: `${estimated}${formatTokens(occupancy.tokens)}` });
+    ui.createEl(contextValue, "span", { text: this.sessionReadOnly ? "—" : `${estimated}${formatTokens(occupancy.tokens)}` });
     if (capacity) ui.createEl(contextValue, "span", { text: `/ ${formatTokens(capacity)}` });
-    if (!occupancy.exact) ui.createEl(contextValue, "small", { text: this.t(this.getSettings(), "token.estimated") });
+    if (!this.sessionReadOnly && !occupancy.exact) ui.createEl(contextValue, "small", { text: this.t(this.getSettings(), "token.estimated") });
     if (capacity) {
       ui.createEl(list, "dt", { text: this.t(this.getSettings(), "token.percent") });
       ui.createEl(list, "dd", { text: formatPercent(ratio) });
@@ -975,7 +998,7 @@ class QuickAskView {
     ui.setIcon(compact, "minimize-2");
     ui.createEl(compact, "span", { text: this.t(this.getSettings(), this.compacting ? "compaction.running" : "compaction.action") });
     const snapshot = this.activeSessionId ? this.runtime?.snapshot?.(this.activeSessionId) : null;
-    compact.disabled = !snapshot || !snapshot.items?.length || snapshot.status === "running" || this.compacting || this.loadingSessions || this.sessionActions.busy;
+    compact.disabled = this.composerLocked || !snapshot || !snapshot.items?.length || snapshot.status === "running" || this.compacting || this.loadingSessions || this.sessionActions.busy;
     compact.addEventListener("click", () => { void this.compactContext(); });
     ui.createEl(actions, "small", { cls: "scholar-quick-ask-compact-hint", text: this.t(this.getSettings(), "compaction.actionHint") });
     ring.addEventListener("click", () => {
@@ -987,7 +1010,7 @@ class QuickAskView {
   }
 
   canCompactContext() {
-    return Boolean(this.activeSessionId) && !this.compacting && !this.sending && !this.loadingSessions &&
+    return !this.composerLocked && Boolean(this.activeSessionId) && !this.compacting && !this.sending && !this.loadingSessions &&
       !this.sessionActions.busy && this.runtime?.snapshot?.(this.activeSessionId)?.status !== "running";
   }
 
@@ -1020,7 +1043,7 @@ class QuickAskView {
   // Submitting a question stages the pending context, sends the turn, and keeps
   // the UI a projection of the durable records.
   async send(retrySubmission = null) {
-    if (!this.runtime || this.sending || this.loadingSessions || this.sessionActions.busy) return null;
+    if (this.composerLocked || !this.runtime || this.sending || this.loadingSessions || this.sessionActions.busy) return null;
     if (!retrySubmission) {
       if (this.composer?.isEditingReference) return null;
       const draft = this.composer?.getDraft?.() ?? this.composer?.text ?? "";
@@ -1296,7 +1319,7 @@ class QuickAskView {
   // File explorer URIs stage Composer chips. Editor-selection captures keep
   // their existing exact-text validation and restricted pending/composer targets.
   async handleDrop(event, region) {
-    if (this.editingDraftLocked) { event.preventDefault(); return; }
+    if (this.composerLocked) { event.preventDefault?.(); event.stopPropagation?.(); return; }
     this.roots.composer.classList.remove("is-drag-over");
     const offer = this.explorationDrag?.get?.();
     if (offer) {
@@ -1342,7 +1365,7 @@ class QuickAskView {
       vault: this.environment.vault,
       normalizePath: (path) => this.environment.vault.normalizePath(path),
     });
-    if (this.activeSessionId !== sessionId) return;
+    if (this.composerLocked || this.activeSessionId !== sessionId) return;
     if (!result.accepted) {
       if (result.reason === "stale-text") {
         this.environment.ui.notice(this.t(this.getSettings(), "context.staleSelection"));
@@ -1389,6 +1412,7 @@ class QuickAskView {
     this.messages = [];
     this.hasSessionHistory = false;
     this.sessionUnavailable = false;
+    this.sessionReadOnly = false;
     this.streaming = null;
     this.usage = null;
     this.occupancy = null;
@@ -1419,10 +1443,20 @@ class QuickAskView {
     } catch (error) {
       if (generation !== this.activationGeneration || !this.mounted) return null;
       this.sessionUnavailable = true;
-      this.environment.ui.notice(this.t(settings0(this), "sidebar.sessionUnavailable"));
+      this.composer?.setReadOnly?.(true);
+      this.environment.ui.notice(this.t(settings0(this), error.code === "UNKNOWN_SCHEMA" ? "sidebar.unknownSchema" : "sidebar.sessionUnavailable", { version: error.version }));
       return null;
     }
-    if (generation !== this.activationGeneration) return null;
+    if (generation !== this.activationGeneration || !this.mounted) return null;
+    const unknown = loaded?.parsed?.unknownFeatures ?? [];
+    this.sessionReadOnly = unknown.length > 0;
+    this.composer?.setReadOnly?.(this.composerLocked);
+    if (this.sessionReadOnly) {
+      this.roots.validation = this.renderReadOnlyNotice(unknown);
+      this.refreshTokenFacts();
+      this.renderSendButton();
+      return loaded;
+    }
     const recoveredDraft = this.runtime.snapshot?.(id)?.restoredDraft;
     if (recoveredDraft && !this.drafts.get(id)?.restoreHandled && !this.hasUnsentDraft()) {
       this.drafts.set(id, { ...recoveredDraft, restoreHandled: true });
@@ -1508,7 +1542,7 @@ class QuickAskView {
     return sessionNavigation({
       sessions: this.sessions, activeSessionId: this.activeSessionId,
       busy: this.loadingSessions || this.sessionActions.busy,
-      unavailable: this.sessionUnavailable,
+      unavailable: this.sessionUnavailable || this.sessionReadOnly,
       roleChanged: savedRole !== undefined && savedRole !== (this.getSettings()?.quickAsk?.systemPrompt ?? ""),
       hasHistory: Boolean(this.hasSessionHistory || this.messages.length || this.streaming || this.sending),
       hasDraft: Boolean((this.composer?.getDraft?.() ?? this.composer?.text ?? "").trim() || this.pending.files.length || this.pending.selections.length || this.pending.images?.length || this.pending.explorations?.length),
@@ -1618,7 +1652,7 @@ class QuickAskView {
   }
 
   async renameSession(id, title) {
-    if (this.sessionActions.busy || !this.sessions.some(session => session.id === id)) return null;
+    if ((id === this.activeSessionId && this.composerLocked) || this.sessionActions.busy || !this.sessions.some(session => session.id === id)) return null;
     return this.runSessionAction(async () => {
       const current = this.sessions.find(session => session.id === id);
       const value = title === undefined ? await this.ui.promptTitle(current.title) : title;
@@ -1659,7 +1693,7 @@ class QuickAskView {
   }
 
   canConfigure() {
-    return !this.loadingSessions && !this.sending && !this.sessionActions.busy && this.runtime?.canEdit?.(this.activeSessionId);
+    return !this.composerLocked && !this.loadingSessions && !this.sending && !this.sessionActions.busy && this.runtime?.canEdit?.(this.activeSessionId);
   }
 
   openRoleMenu(anchor) {
@@ -1742,7 +1776,10 @@ class QuickAskView {
           view.renderHeader(); view.renderConversation(); view.renderSendButton();
         }
         view.editingDraftLocked = false;
-        if (view.mounted) view.composer?.setReadOnly?.(false);
+        if (view.mounted) {
+          view.composer?.setReadOnly?.(view.composerLocked);
+          view.renderSendButton();
+        }
       }
     }
   }

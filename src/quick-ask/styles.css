@@ -495,6 +495,23 @@ button.scholar-quick-ask-effort-trigger {
   gap: var(--size-2-2);
 }
 
+/* Read-only conversation (ADR 0025): a quiet explanation above the locked
+   input, not an error. */
+.scholar-quick-ask-read-only {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--size-2-3);
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.5;
+}
+.scholar-quick-ask-read-only-icon { display: flex; flex: none; margin-top: 2px; }
+.scholar-quick-ask-read-only-icon svg { width: 13px; height: 13px; }
+
 .scholar-quick-ask-pending {
   display: flex;
   flex-direction: column;
@@ -1816,7 +1833,8 @@ button.scholar-quick-ask-effort-trigger {
   overflow: hidden;
   pointer-events: none;
 }
-.scholar-quick-ask-exploration-tree[hidden] + .scholar-quick-ask-exploration-tree-hint { display: none; }
+/* `~`, not `+`: the tree's hidden accessible label sits between the two. */
+.scholar-quick-ask-exploration-tree[hidden] ~ .scholar-quick-ask-exploration-tree-hint { display: none; }
 .scholar-quick-ask-exploration-tree:focus { outline: none; }
 .scholar-quick-ask-exploration-tree-canvas {
   position: relative;

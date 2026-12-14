@@ -20,7 +20,7 @@ A focused AI companion for Obsidian. Select a sentence and get an explanation be
 
 ### Explore a selection in place
 
-Select a passage and choose **Quick Ask: Explain selection** from the right-click menu. The answer opens in a popup beside your note, with the whole note as context, so you keep reading where you are. Highlight a phrase in the answer to dig deeper, try a suggested follow-up, and use the exploration tree to jump back to any branch. [How selection exploration works →](docs/user-guide.md#explore-a-selection)
+Select a passage and choose **Quick Ask: Explain selection** from the right-click menu. The answer opens in a popup beside your note, with the whole note as context, so you keep reading where you are. Highlight a phrase in the answer to dig deeper, try a suggested follow-up, and use the exploration tree to jump back to any branch. [How selection exploration works →](docs/user-guide.md#selection-exploration)
 
 <p align="center">
   <img src="assets/selection-exploration.gif" width="720" alt="Selecting a sentence in a paper, opening an explanation popup, then following up on a phrase from the answer and viewing the exploration tree." />
@@ -78,7 +78,7 @@ Requires **Obsidian 1.13.7+ on desktop**.
 
 Bring your own provider API access. Model and search fees are separate from this free plugin. Mobile and PDF input are not supported.
 
-[Manual installation and full setup →](docs/user-guide.md#installation)
+[Manual installation and full setup →](docs/user-guide.md#manual-installation)
 
 ## Learn more
 
@@ -90,13 +90,13 @@ Bring your own provider API access. Model and search fees are separate from this
 
 History is stored locally. Submitting a question sends its selected context to your configured provider; model discovery and enabled search also make network requests. There is no background polling, and the plugin cannot edit notes or search arbitrary Vault files.
 
-Read the [network, costs and privacy details](docs/user-guide.md#accounts-costs-and-network-use), including what image exports contain and how cached files are retained.
+Read the [network, costs and privacy details](docs/user-guide.md#network-costs-and-privacy), including what image exports contain and how cached files are retained.
 
 ## Help & contribute
 
 Questions, bugs or ideas? [Open an issue](https://github.com/JM-FRANK/obsidian-quick-ask/issues). Include versions and reproduction steps; for layout issues, add your theme and a screenshot. Keep API keys and private notes out of reports.
 
-Pull requests are welcome; read the [contributing guide](CONTRIBUTING.md) first. For local builds, see the [development guide](docs/user-guide.md#development).
+Pull requests are welcome; read the [contributing guide](CONTRIBUTING.md) first. For local builds, see the [development guide](docs/user-guide.md#development-and-license).
 
 If Quick Ask helps your reading, you can support its development on [Ko-fi](https://ko-fi.com/smithfrank) or [爱发电](https://ifdian.net/a/jmfrank).
 

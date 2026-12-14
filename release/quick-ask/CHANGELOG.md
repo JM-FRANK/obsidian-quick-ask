@@ -4,33 +4,41 @@
 
 ### Added
 
-- Select text in a sidebar answer to explore it in a popup. The exploration reads the conversation without adding to it and uses that conversation's model.
+- Select text in a finished sidebar question or answer to explore it in a popup. The exploration reads the conversation without adding to it and uses that conversation's model. Minimized sidebar explorations wait in a drawer behind a small handle in the sidebar header.
 - Export an exploration to a note. Drag the icon at the end of the path row into a note or the sidebar input, or click it to copy. The answer view exports the current branch; the tree exports the selected nodes or the whole tree. Thanks to MoonL for the tree selection gestures: box select, Ctrl/Cmd-click, Shift-click and right-drag to pan.
-- Drop the same icon on the sidebar conversation to move the current branch into it.
+- Drop a note exploration's icon on the sidebar conversation to move the current branch into it. Explorations started from the sidebar can't be moved.
 - Pin an exploration to keep it on screen in other notes.
 - Choose the model and reasoning effort for each exploration.
 - Mark where a conversation's model or role changed with a divider.
 - Group the selection settings under "Selection exploration", with a new export order setting.
+- Read the full changelog offline from the "View release notes" command or the bottom of Quick Ask settings. The update window now opens only when an upgrade crosses a minor version, and lists every change since the version this device last used.
+- On official OpenAI connections, an optional setting keeps the cached prefix when you change the reasoning effort of supported GPT-6 models. It asks before turning on, stays on, and limits going back to 1.1.0 (see Compatibility).
 
 ### Changed
 
-- Keep minimized sidebar explorations in a drawer behind a small handle in the header instead of over the conversation. Note explorations keep their tray.
+- Each exploration follow-up now sends the whole branch, from the first question to the answer it continues, instead of only that answer.
 - Open Quick Ask in one panel at a time. Opening another switches to the existing one.
-- Keep request prefixes stable so providers can reuse their cache. Switching models and back sends the original history again, and compaction keeps the cached part.
-- Offer only the effort levels official DeepSeek models support. Effort changes on official OpenAI GPT-6 models keep the cached prefix.
-- Skip layout for off-screen history in long conversations.
+- Keep request prefixes stable so providers can reuse their cache. Switching models no longer rewrites the conversation; switching back sends the original history again when nothing else changed in between. Summary requests reuse the conversation's prefix; the summary still replaces the older history afterwards.
+- Official OpenAI and DeepSeek addresses compact with a summary directly. Other Responses endpoints still try the official compaction endpoint first.
+- Offer only the effort levels that supported official DeepSeek models accept.
+- Skip layout for off-screen answers in long conversation histories.
 
 ### Fixed
 
 - Show Obsidian's Mermaid trust prompt in answers.
 - Hold a conversation while its question is sent, so switching sessions, sending twice or stopping during file staging no longer mixes up questions or models.
-- Keep compaction ranges, effort and usage consistent across connections.
+- Keep compaction ranges, effort and usage consistent across connections, including conversations compacted after a model switch in 1.1.0.
 - Explain an unavailable conversation connection in a sidebar exploration instead of pointing to the default settings.
+- Hide the exploration tree's gesture hint when you return to an answer.
+- Explain what "Clear all Quick Ask data" deletes and keeps; its confirmation showed no text.
 
 ### Compatibility
 
-- Requires desktop Obsidian 1.13.7 or later. Conversation formats are unchanged from 1.1.0.
-- Selecting a rendered formula leaves it out of the selected text. Explorations do not follow the Quick Ask panel to another window.
+- Requires desktop Obsidian 1.13.7 or later.
+- You can go back to 1.1.0 at any time. There, web search status notes and exploration branches moved into a conversation appear as ordinary questions, retrying a failed 1.1.1 question is refused (send it again instead), and settings 1.1.0 does not know are dropped when it saves settings.
+- With the GPT-6 cache-keeping setting on, a conversation where you changed the effort cannot switch models in 1.1.0; if you also switched models in it, 1.1.0 cannot open it until you reinstall 1.1.1.
+- From this version on, conversations from newer Quick Ask versions that use features this version does not know open read-only, with a note naming the version to update to, and saving settings keeps settings that only a newer version knows.
+- Selecting a rendered formula leaves it out of the selected text, and formulas in suggested questions are not rendered. Explorations do not follow the Quick Ask panel to another window.
 
 ## 1.1.0 — Selection exploration and conversation editing
 

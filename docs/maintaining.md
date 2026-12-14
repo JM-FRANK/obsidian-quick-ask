@@ -67,7 +67,11 @@ Dispatch **Prepare Quick Ask release** on that preview branch with `release_tag=
 
 ## Update notice and release notes
 
-The plugin displays the installed tag's GitHub Release body; maintain detailed notes there, without duplicating them in the plugin. Optional short Markdown notices and the preview invitation are configured in `src/quick-ask/release-notes.js` (`UPDATE_NOTICE`). Stable builds use the manifest version as their tag. For preview builds, set `QUICK_ASK_RELEASE_TAG` to the exact tag (for example `1.1.0-beta.2`) during build and consistency checks; the numeric manifest remains unchanged.
+Maintain the cumulative history in `release/quick-ask/CHANGELOG.md` with headings like `## 1.1.1 — Title`. The standalone build embeds the whole file. The GitHub release script uses the matching numeric version section. The command and settings button open the full history offline.
+
+On a minor or major upgrade, Quick Ask shows the important notices for the crossed versions in ascending order, followed by the changelog since the previous tag on that device. To add a notice, append a `major.minor` entry to `UPDATE_NOTICES` in `src/quick-ask/release-notes.js` and its English and Chinese text to `src/quick-ask/i18n.js`. Leave published entries intact. Patch releases need no notice edits.
+
+Stable builds use the manifest version as their tag. For preview builds, set `QUICK_ASK_RELEASE_TAG` to the exact tag (for example `1.1.0-beta.2`) during build and consistency checks; the numeric manifest remains unchanged.
 
 ## Prepare a release
 
@@ -86,7 +90,7 @@ A local draft does not generate a GitHub attestation and is explicitly marked ac
 
 Private repository runs also create preparation drafts without attestations on ordinary GitHub plans. After making the repository public, rerun the workflow to generate attestations and refresh the same unpublished draft. Published releases are never overwritten by this tool. `upstream.json` and the SHA-256 values embedded in release notes support traceability, but do not replace GitHub's signed artifact attestation.
 
-See [Community submission](community-submission.md) for the final manual acceptance, public release and directory registration steps.
+[Community submission](community-submission.md) keeps the record of the original directory listing (2026-09-13); this document describes the current release workflow.
 
 
 ## Obsidian review recommendations

@@ -237,11 +237,15 @@ test('native settings initialization and refresh callbacks never persist or disc
   assert.equal(effortRows.length, 1);
   // The effort popover uses click handlers. This harness only renders controls
   // that can emit native onChange callbacks during programmatic refresh.
+  const rendered = new Map();
   for (const row of rows.filter(row => !effortRows.includes(row))) {
-    const setting = { settingEl: { isConnected: true }, controlEl: { createSpan() {} }, setErrorMessage() {}, setDesc() {} };
-    for (const method of ['addText', 'addDropdown', 'addExtraButton', 'addButton']) setting[method] = callback => { callback(new Control()); return setting; };
+    const setting = { settingEl: { isConnected: true, style: {} }, controlEl: { createSpan() {} }, setErrorMessage() {}, setDesc() {} };
+    for (const method of ['addText', 'addDropdown', 'addExtraButton', 'addButton', 'addToggle']) setting[method] = callback => { callback(new Control()); return setting; };
     row.render(setting);
+    rendered.set(row.name, setting);
   }
+  // The one-way GPT-6 effort setting (QA-071) shows only on an official OpenAI connection.
+  assert.equal(rendered.get('Keep the cache when changing GPT-6 effort').settingEl.style.display, 'none');
   await flush(); await f.tick();
   assert.ok(changes > 0, 'the native-style programmatic callbacks actually ran');
   assert.equal(f.calls.length, 0); assert.equal(f.timers.size, 0); assert.equal(f.notices.length, 0);

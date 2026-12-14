@@ -22,6 +22,24 @@ function isSupportedSession(parsed) {
   const expected = sessionSchemaVersion(parsed.header?.config);
   return !parsed.damaged && expected !== null && [expected, expected + EDIT_SCHEMA_OFFSET].includes(parsed.version ?? parsed.header?.schemaVersion ?? 1);
 }
+// Feature declarations apply to the entire physical log, including withdrawn turns.
+const SUPPORTED_FEATURES = new Set();
+function unknownFeatures(records = []) {
+  const unknown = [];
+  for (const { kind, payload } of records) {
+    if (kind !== "session/features" || !Array.isArray(payload?.features)) continue;
+    for (const name of payload.features) {
+      if (!SUPPORTED_FEATURES.has(name)) unknown.push({ name, minVersion: payload.minVersion });
+    }
+  }
+  return unknown;
+}
+function hasUnknownSchema(parsed) {
+  return (parsed?.version ?? parsed?.header?.schemaVersion) > CHAT_SCHEMA_VERSION + EDIT_SCHEMA_OFFSET;
+}
+function isWritableSession(parsed) {
+  return isSupportedSession(parsed) && !(parsed.unknownFeatures ?? unknownFeatures(parsed.records)).length;
+}
 const INDEX_KIND = "quick-ask-index";
 const SESSIONS_DIRECTORY = "quick-ask/sessions";
 const INDEX_PATH = "quick-ask/index.json";
@@ -56,6 +74,7 @@ const KNOWN_RECORD_KINDS = new Set([
   "compaction/end",
   "session/renamed",
   "session/search-state",
+  "session/features",
   "session/configured",
   "session/withdrawn",
   "search/result",
@@ -356,12 +375,13 @@ class QuickAskSessionStore {
       const parsed = await this.readLog(id);
       if (parsed.missing) throw new Error(`Quick Ask session ${id} does not exist`);
       if (parsed.damaged) throw new Error(`Quick Ask session ${id} is damaged and cannot be appended to`);
-      if (parsed.version > CHAT_SCHEMA_VERSION + EDIT_SCHEMA_OFFSET) {
-        throw new Error(`Quick Ask session ${id} was created by a newer Scholar Workbench`);
+      if (hasUnknownSchema(parsed)) {
+        throw new Error(`Quick Ask session ${id} was created by a newer Scholar Workbench. Update the plugin to open it.`);
       }
       if (!isSupportedSession(parsed)) {
         throw new Error(`Quick Ask session ${id} has an unsupported format version`);
       }
+      if (parsed.unknownFeatures.length) throw new Error("Quick Ask session is read-only");
       if (parsed.tornTail) {
         await this.pluginData.dataAdapter.write(this.adapterPathFor(id), parsed.validText);
       }
@@ -381,7 +401,7 @@ class QuickAskSessionStore {
   async commitEdit(id, kind, payload, { nextSeq } = {}) {
     return this.enqueue(id, async () => {
       const parsed = await this.readLog(id);
-      if (!isSupportedSession(parsed) || parsed.running || (nextSeq !== undefined && parsed.nextSeq !== nextSeq))
+      if (!isWritableSession(parsed) || parsed.running || (nextSeq !== undefined && parsed.nextSeq !== nextSeq))
         throw new Error("Session changed; reload before editing");
       const record = { seq: parsed.nextSeq, at: new Date(this.scheduler?.now?.() ?? Date.now()).toISOString(), kind, payload };
       const header = { ...parsed.header, schemaVersion: sessionSchemaVersion(parsed.header.config) + EDIT_SCHEMA_OFFSET };
@@ -390,7 +410,7 @@ class QuickAskSessionStore {
       // read-modify-save primitive commits the upgraded header and event together.
       await adapter.process(path, current => {
         const before = parseLog(current);
-        if (!isSupportedSession(before) || before.running || before.validText !== parsed.validText)
+        if (!isWritableSession(before) || before.running || before.validText !== parsed.validText)
           throw new Error("Session changed; reload before editing");
         return [header, ...parsed.records, record].map(value => JSON.stringify(value)).join("\n") + "\n";
       });
@@ -446,7 +466,8 @@ class QuickAskSessionStore {
     let text = lines.map(line => JSON.stringify(line)).join("\n") + "\n";
     const parsed = parseLog(text);
     if (parsed.damaged || !isSupportedSession(parsed)) throw new Error("Invalid or unsupported Quick Ask session");
-    if (title !== parsed.title) {
+    // A collision may need a fresh ID, but never append a rename to a read-only log.
+    if (isWritableSession(parsed) && title !== parsed.title) {
       text += JSON.stringify({ seq: parsed.nextSeq, at: new Date(this.scheduler?.now?.() ?? Date.now()).toISOString(), kind: "session/renamed", payload: { title } }) + "\n";
     }
     const index = await this.ensureIndex();
@@ -575,6 +596,7 @@ function parseLog(raw) {
   return {
     header,
     version: header.schemaVersion,
+    unknownFeatures: unknownFeatures(records),
     title,
     lastActivity,
     running,
@@ -590,6 +612,9 @@ module.exports = {
   CURRENT_SCHEMA_VERSION,
   CHAT_SCHEMA_VERSION,
   isSupportedSession,
+  isWritableSession,
+  hasUnknownSchema,
+  unknownFeatures,
   INDEX_PATH,
   SESSIONS_PATH,
   SESSIONS_DIRECTORY,

@@ -100,12 +100,18 @@ function changedConnection(a, b) {
 function connectionKey(config) {
   return JSON.stringify(CONNECTION_KEYS.map(key => config?.[key] ?? null));
 }
+function isPortableItem(item, protocol) {
+  return protocol === 'responses'
+    ? ['message', 'function_call', 'function_call_output'].includes(item.type)
+    : !item.type && ['user', 'assistant', 'tool'].includes(item.role);
+}
 // `keep` marks items sent unchanged because they belong to the target connection.
 function portableItems(items, protocol, copy = () => {}, keep = () => false) {
   const projected = [];
   for (const [index, item] of items.entries()) {
     let next;
     if (keep(item, index)) { projected.push(item); continue; }
+    if (!isPortableItem(item, protocol)) continue;
     if (protocol === 'responses') {
       if (item.type === 'message') {
         if (!['user', 'assistant'].includes(item.role) || !Array.isArray(item.content)) throw new Error('HISTORY_INCOMPATIBLE');
@@ -118,10 +124,7 @@ function portableItems(items, protocol, copy = () => {}, keep = () => false) {
         next = { type: 'message', role: item.role, content };
       } else if (item.type === 'function_call') next = { type: item.type, call_id: item.call_id, name: item.name, arguments: item.arguments };
       else if (item.type === 'function_call_output') next = { type: item.type, call_id: item.call_id, output: item.output };
-      else if (['reasoning', 'web_search_call', 'compaction', 'configuration_update'].includes(item.type)) continue;
-      else throw new Error('HISTORY_INCOMPATIBLE');
     } else {
-      if (!['user', 'assistant', 'tool'].includes(item.role)) throw new Error('HISTORY_INCOMPATIBLE');
       let content = item.content ?? null;
       if (Array.isArray(content)) content = content.map(block => {
         if (block.type === 'text' && typeof block.text === 'string') return { type: 'text', text: block.text };
@@ -139,6 +142,8 @@ function portableItems(items, protocol, copy = () => {}, keep = () => false) {
   // Refuse unmatched / duplicate tool calls instead of silently dropping them.
   const pending = new Set(), seen = new Set();
   for (const item of projected) {
+    // An opaque item kept for its own connection cannot interrupt a pair.
+    if (!isPortableItem(item, protocol)) continue;
     const calls = callsFromItem(item);
     if (!isToolOutput(item) && pending.size && !calls.length) throw new Error('HISTORY_INCOMPATIBLE');
     for (const call of calls) {

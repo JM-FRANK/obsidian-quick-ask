@@ -1,6 +1,6 @@
-# Obsidian 社区插件登记准备
+# Obsidian 社区插件登记记录
 
-本文件提供登记材料与发布流程记录。Quick Ask 已上架 Obsidian 社区插件目录。
+Quick Ask 已于 2026-09-13 上架 Obsidian 社区插件目录。本文件保留登记材料和当时的提交流程，供以后参考，不随版本更新；日常发版流程见[维护说明](maintaining.md)。
 
 ## 登记信息
 
@@ -11,14 +11,13 @@
 | ID | `quick-ask` |
 | Author | FRANK-SMITH |
 | Owner | 关联 `JM-FRANK` 的个人账户 |
-| Version | `1.0.4` |
 | Minimum app version | `1.13.7` |
 | Platforms | Desktop only |
 | License | Apache-2.0 |
 | Payment | Plugin is free; a configured AI provider may require a paid API account/credits |
 | Short description | Ask AI about selected Markdown text and files, with local conversation history and explicit context control. |
 
-建议的英文详细介绍：
+当时准备的英文详细介绍（当时仅支持 Responses 协议）：
 
 > Ask AI about Markdown text and files you explicitly choose, directly in an Obsidian sidebar. Stream answers, manage local conversations, track changes to referenced files, and export/import session history. Configure a Responses-compatible endpoint, model and named API secret. Provider accounts or usage fees may apply; selected text, file content and conversation context are sent to that provider. Quick Ask includes no plugin telemetry and does not edit your notes. Requires Obsidian 1.13.7 or later on desktop.
 
@@ -33,18 +32,21 @@
 - 为安装附件添加 **GitHub artifact attestations**：发布 workflow 在 Actions 中重新构建、测试，给同一份 `main.js`、`manifest.json`、`styles.css` 生成来源证明后再上传草稿。不能给一份文件生成证明，却上传另一次构建的文件。
 - 修复已发布版本的问题时递增版本，不覆盖已发布标签或附件。工具只允许刷新尚未发布的草稿。
 
-## 发布状态
+## 上架时的发布状态（2026-09-13）
 
 - 发布材料、Apache-2.0 许可证、NOTICE、依赖许可证及版本元数据已准备。
 - 本仓库已公开，[1.0.0](https://github.com/JM-FRANK/obsidian-quick-ask/releases/tag/1.0.0) 与 [1.0.1](https://github.com/JM-FRANK/obsidian-quick-ask/releases/tag/1.0.1) 已正式发布，安装附件来源证明已验证；Quick Ask 已上架社区插件目录。
 - 普通 GitHub 计划的私有仓库不支持 artifact attestations。本仓库公开后的 **Prepare Quick Ask release** 已成功生成来源证明；每次刷新安装附件都应通过该流程生成并验证对应证明。不要把早先私有阶段的跳过状态当作已生成证明。
-- 独立版原生设置、实际 API 请求、会话迁移和禁用／重载仍需维护者人工验证，见 [兼容性记录](compatibility.md)。主仓库 Citation 的 Windows 验收不能替代 Quick Ask 独立版验收。
+- 每个版本的人工验收记录在上游工单中，验收清单见[兼容性记录](compatibility.md)。主仓库 Citation 的 Windows 验收不能替代 Quick Ask 独立版验收。
 
-## 正式提交流程
+## 当时的提交流程（2026-09-13）
 
 1. 完成人工验收；GitHub 仓库已经公开，检查公开范围只包含该独立发行版。
 2. 运行 **Prepare Quick Ask release**，确认构建、测试、版本检查及来源证明成功。草稿附件包含必需的 `main.js`、`manifest.json`、`styles.css`，另外提供许可证、NOTICE、第三方声明及 SHA256SUMS。
-3. 从草稿下载 `main.js`、`styles.css`，分别运行 `gh attestation verify 文件名 -R JM-FRANK/obsidian-quick-ask` 验证。发布标签必须是 `1.0.3`，不加 `v`，与默认分支根目录的 manifest 版本完全一致。
+
+   以上为上架时的附件清单。自 1.0.4 起只上传 `main.js`、`manifest.json`、`styles.css` 三份安装文件，见下文及[维护说明](maintaining.md)。
+
+3. 从草稿下载 `main.js`、`styles.css`，分别运行 `gh attestation verify 文件名 -R JM-FRANK/obsidian-quick-ask` 验证。发布标签不加 `v`，必须与默认分支根目录的 manifest 版本完全一致。2026-09-13 上架时，仓库记录的版本为 `1.0.1`。
 4. 检查并发布 GitHub 草稿 Release。首次发行版本在此之前不增加历史发布日期。
 5. 登录 [Obsidian Community](https://community.obsidian.md)，关联维护者的 GitHub 账号 `JM-FRANK`。在 Plugins → New plugin 中填写仓库 URL、选择拥有者。
 6. 由维护者阅读并同意开发者政策与持续维护承诺后提交。检查自动审核结果；根据反馈修复并发布更高版本，最后按目录流程发布。

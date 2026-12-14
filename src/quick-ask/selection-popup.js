@@ -241,7 +241,7 @@ function createSelectionPopup({
   // clicking copies the export. The export scope follows the view: the
   // answer's path, or the tree selection.
   let transferBlocked = false;
-  const exportButton = createExportButton({ parent: nav, ui, translate, exportNote() {
+  const exportButton = createExportButton({ parent: nav, ui, translate, canTransfer: Boolean(onTransfer), exportNote() {
     const turns = history.view().turns;
     const request = treeOpen ? { view: "tree", selected: tree.selectedIds() } : { view: "answer", activeId: history.active.id };
     const scope = resolveExportScope(turns, request);

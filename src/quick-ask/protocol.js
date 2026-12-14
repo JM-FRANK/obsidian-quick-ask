@@ -83,12 +83,12 @@ function messageText(item) { return (typeof item?.content === "string" ? item.co
 // Readable reasoning carried inside a message item. Only Chat Completions puts
 // it in the message fields; Responses keeps dedicated reasoning items, which the
 // turn record already restores, so this stays empty for them.
-function messageReasoning(item) { return chat.readableReasoning(item); }
+function messageReasoning(item) { return isMessage(item) ? chat.readableReasoning(item) : ""; }
 function isUserMessage(item) { return isMessage(item) && item.role === "user"; }
-function isToolOutput(item) { return responses.isResponsesFunctionCallOutput(item) || item?.role === "tool"; }
+function isToolOutput(item) { return responses.isResponsesFunctionCallOutput(item) || (!item?.type && item?.role === "tool"); }
 function callsFromItem(item) {
   return responses.isResponsesFunctionCall(item) ? [{ callId: item.call_id ?? item.id }]
-    : chat.functionCallsFrom([item]);
+    : !item?.type && item?.role === "assistant" ? chat.functionCallsFrom([item]) : [];
 }
 function toolOutputId(item) { return item.tool_call_id ?? item.call_id ?? item.id; }
 function truncateOutput(item, truncate) { return item.role === "tool" ? { ...item, content: truncate(item.content) } : { ...item, output: truncate(item.output) }; }

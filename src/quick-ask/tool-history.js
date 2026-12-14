@@ -107,7 +107,8 @@ function toolHistory(records = [], { runningTurnIds = new Set() } = {}) {
     }
     if (record.kind === 'item/output') {
       const item = payload.item;
-      for (const call of [...responsesFunctionCallsFrom([item]), ...functionCallsFrom([item])]) {
+      const calls = !item?.type && item?.role === 'assistant' ? functionCallsFrom([item]) : responsesFunctionCallsFrom([item]);
+      for (const call of calls) {
         if (TOOL_NAMES.has(call.name)) callFor(call, 'legacy-local', index);
       }
       if (isToolOutput(item)) {

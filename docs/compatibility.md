@@ -8,17 +8,45 @@ The standalone command ID is `open` (qualified by Obsidian as `quick-ask:open`),
 
 Settings use `Plugin.loadData()`/`saveData()`. Per-session append-only logs use the Adapter API within the owning plugin directory; they are not collapsed into one potentially large settings file. The actual configuration directory comes from `Vault.configDir`. Existing note contents are read through the Vault API.
 
-Model requests use the explicitly selected Responses or Chat Completions protocol at the configured API endpoint. The protocol is fixed when a session is created; the plugin does not auto-switch protocols after an error. Streaming uses the owning window's fetch/AbortController so streamed chunks and cancellation remain available; non-streaming fallback uses Obsidian's requestUrl. That API does not expose transport cancellation, so aborting stops awaiting its result. This is an intentional streaming-specific choice, not a claim that every endpoint or proxy supports streaming/CORS. When web search is enabled, requests may also contact the user-selected search service; provider search includes DeepSeek’s independent Search API for all DeepSeek models in either protocol, Gemini hosted search through Responses relays such as CPA/AGY (search-only tool, required choice), and native Gemini API-key search for Gemini Chat sessions (existing Vertex configurations keep their Chat route). Compatible relay Base URLs are supported. Google native search uses a nonstreaming per-turn wire bridge; stored Chat history retains the full native content and grounding metadata for later native replay, while plain Chat requests project only the usual conversation fields. Google search turns exclude local function tools. See [setup](native-search.md).
+Model requests use the explicitly selected Responses or Chat Completions protocol at the configured API endpoint. The protocol is fixed when a session is created; the plugin does not auto-switch protocols after an error. Streaming uses the owning window's fetch/AbortController so streamed chunks and cancellation remain available; non-streaming fallback uses Obsidian's requestUrl. That API does not expose transport cancellation, so aborting stops awaiting its result. This is an intentional streaming-specific choice, not a claim that every endpoint or proxy supports streaming/CORS. When web search is enabled, requests may also contact the user-selected search service; provider search includes DeepSeek’s independent Search API for all DeepSeek models in either protocol, Gemini search through Responses and Chat Completions relays such as CPA/AGY, and native Gemini API-key search for Gemini Chat sessions (existing Vertex configurations keep their Chat route). Compatible relay Base URLs are supported. Google native search uses a nonstreaming per-turn wire bridge; stored Chat history retains the full native content and grounding metadata for later native replay, while plain Chat requests project only the usual conversation fields. In the default mixed mode, search is declared alongside the local file and image tools; independent mode sends a separate search request without local tools or conversation history. See [setup](native-search.md).
+
+## Data compatibility
+
+Conversations are JSONL event logs. Installing an update does not migrate existing logs; in 1.1, the first successful withdrawal or saved role or model change upgrades that conversation's header while keeping its history.
+
+Release rule: patch releases (only the last number changes) must keep conversations usable by the previous patch of the same minor version, and must not declare incompatible conversation features. Only a minor release may change conversations in a way older versions cannot fully use. Any exception must be opt-in, explained before the user turns it on, and listed here.
+
+From 1.1.1 on, older versions handle newer data as follows:
+
+- Unknown record kinds and fields are kept in the log but do not affect replay.
+- Unknown item types are hidden from the conversation view. Replay sends them unchanged to the connection that produced them and omits them for other connections.
+- A conversation that declares features this version does not know (a `session/features` record) opens read-only: history is shown, every write is refused, deleting and exporting still work.
+- An unknown schema version makes the conversation unavailable, with a message asking the user to update.
+- Saving settings keeps keys and values this version does not understand, as long as the user does not change them.
+
+Writers must declare an incompatible feature in `session/features` before writing any record that depends on it, and must never change the meaning of an existing field.
+
+### Going back from 1.1.1 to 1.1.0
+
+1.1.0 predates these rules, so going back has known limits:
+
+- Web search status notes and exploration branches moved into a conversation appear as ordinary questions.
+- Retrying a failed or interrupted 1.1.1 turn is refused because it used a newer prompt renderer; submit the question again instead.
+- 1.1.0 discards settings it does not know, such as the export order and the GPT-6 setting below, when it saves settings.
+- Compaction ranges keep their 1.1.0 meaning in both directions.
+- The one exception to the patch rule is the opt-in setting that keeps the cache when changing GPT-6 effort. A conversation where it wrote an effort change cannot switch connections in 1.1.0; if the connection was also changed in 1.1.1, 1.1.0 cannot open that conversation. Reinstalling 1.1.1 opens it again.
 
 ## Automated evidence
 
-The framework baseline passed 192 upstream pure tests and 191 exported pure tests, plus distribution tests for module isolation, settings persistence, identities and source export. Release preparation adds version/manifest/lock/provenance and packaging checks. Builds use pinned dependencies and committed lockfiles. CI runs on Ubuntu with Node.js 22. Local builds and source tests require Node.js 22.12+ for synchronous loading of tokenx ESM; installed plugins use its bundled CommonJS factory.
+In the standalone repository, `npm test` runs the portable suites: logic, editor-state and host-stub tests. Upstream CI runs `npm run test:quick-ask-core`, which adds upstream-only tests such as sidebar state and DOM structure on offline test doubles, and `npm run test:quick-ask-distribution` for module isolation, settings persistence, identities and source export. None of these needs a browser, Obsidian or a live AI provider. Release preparation adds version/manifest/lock/provenance and packaging checks. Builds use pinned dependencies and committed lockfiles. CI runs on Ubuntu with Node.js 22. Local builds and source tests require Node.js 22.12+ for synchronous loading of tokenx ESM; installed plugins use its bundled CommonJS factory.
 
-These checks do not open Obsidian, simulate DOM/editor interactions, or send a request to an actual AI provider. They do not establish a Windows/macOS/Linux UI acceptance matrix. The earlier user-reported Windows success concerned the Scholar Citation toggle fix, not this independent Quick Ask package.
+Before a patch release, the maintainer completes the compatibility checklist in the upstream `docs/development/branch-management.md` and, from an upstream checkout with Git history, runs `node scripts/quick-ask-replay-previous.cjs <previous-release-commit>`. That check replays conversations written by the current code with the previous release's code, covering the next Responses request after connection switches and compaction with both official compaction and fallback summaries; it does not cover every conversation shape. Results are recorded in the release ticket.
+
+These checks do not open Obsidian or send a request to an actual AI provider, and they do not establish a Windows/macOS/Linux UI acceptance matrix.
 
 ## Maintainer-owned manual acceptance
 
-Before public release, check in the dedicated test Vault:
+Each release's manual acceptance is recorded in the upstream tickets of the changes it ships; no automated result substitutes for it. For a change that touches installation or the plugin lifecycle, check in the dedicated test Vault:
 
 - Install only Quick Ask; confirm it enables, opens from ribbon/command, and does not require Scholar Workbench or ZotLit.
 - Configure named secret, endpoint and model; reopen settings and reload the plugin to confirm persistence.
@@ -26,7 +54,5 @@ Before public release, check in the dedicated test Vault:
 - Confirm local history survives reload, and export/import from Scholar retains the original sessions.
 - Disable the built-in feature while switching; confirm independent sessions and separate view identities.
 - Disable/re-enable/unload Quick Ask and confirm no duplicate view, ribbon or command registration remains.
-
-Status: **Not yet recorded for the standalone release.** No automated test result is a substitute for this acceptance.
 
 API reference: [Official Obsidian declarations](https://github.com/obsidianmd/obsidian-api/blob/master/obsidian.d.ts).

@@ -35,8 +35,9 @@ function materialTurns(records) {
     if (!current) continue;
     if (kind === "item/input") {
       const items = payload.items ?? [payload.item];
-      const item = items.at(-1);
-      if (!isMessage(item) || (item.role && item.role !== "user") || payload.searchState?.index === items.length - 1) continue;
+      const position = items.findLastIndex(isMessage);
+      const item = items[position];
+      if (!isMessage(item) || (item.role && item.role !== "user") || payload.searchState?.index === position) continue;
       const text = messageText(item);
       const question = questionFromInput(text);
       if (question !== null || (!text.trim() && (current.quotes.length || payload.images?.length))) current.question = text;

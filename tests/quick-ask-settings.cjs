@@ -238,6 +238,27 @@ test('image cache retention is global, defaults on, and accepts a false patch', 
 });
 
 
+test('the GPT-6 effort-update setting defaults off, turns on once and never back off (QA-071)', () => {
+  const { applyQuickAskPatch } = require('../src/quick-ask/settings');
+  const { isOfficialOpenAI } = require('../src/quick-ask/provider-adapter');
+  const values = normalizeQuickAskSettings({});
+  assert.equal(values.effortUpdates, false);
+  assert.equal(normalizeQuickAskSettings({ effortUpdates: 'yes' }).effortUpdates, false);
+  assert.equal(applyQuickAskPatch(values, { effortUpdates: false }), 0);
+  assert.equal(values.effortUpdates, false);
+  assert.equal(applyQuickAskPatch(values, { effortUpdates: true }), 1);
+  assert.equal(values.effortUpdates, true);
+  assert.equal(applyQuickAskPatch(values, { effortUpdates: false }), 0);
+  assert.equal(normalizeQuickAskSettings(values).effortUpdates, true);
+  assert.equal(sessionConfigSnapshot(values).effortUpdates, undefined);
+  // Offered on official OpenAI connections only.
+  assert.equal(isOfficialOpenAI('https://api.openai.com/v1'), true);
+  assert.equal(isOfficialOpenAI('https://API.openai.com/v1/'), true);
+  assert.equal(isOfficialOpenAI('https://relay.example/v1'), false);
+  assert.equal(isOfficialOpenAI('https://api.deepseek.com'), false);
+  assert.equal(isOfficialOpenAI(undefined), false);
+});
+
 test('decimal K capacities validate, save exact whole tokens and round-trip without floating-point loss', () => {
   const { quickAskControlPatch, quickAskControlValue, validContextWindowControl } = require('../src/quick-ask/settings-controls');
   const { applyQuickAskPatch } = require('../src/quick-ask/settings');
@@ -258,4 +279,72 @@ test('decimal K capacities validate, save exact whole tokens and round-trip with
   }
   for (const input of ['16.384', '16.38', '0.5', '200.0001', '16.384999', '9007199254740.992', 'abc', 'Infinity'])
     assert.equal(validContextWindowControl(input), false, input);
+});
+
+test('standalone saves preserve opaque settings separately from normalized runtime and exports', async () => {
+  const { QuickAskSettings } = require('../release/quick-ask/settings-store');
+  const saved = { language: 'future', shellFlag: 42, quickAsk: {
+    nextVersion: { value: true }, selectionExportOrder: 'newest', toolConcurrency: 'dynamic',
+    display: { fontSize: 'auto', newColor: 'blue' },
+    webSearch: { defaultEnabled: 'sometimes', secretIds: { custom: 'ref' } },
+    preservedCopy: { directory: 'here', mode: 'incremental' },
+    systemProfiles: [{ id: 'default', prompt: '', color: 'blue' }],
+    providerProfiles: [
+      { id: 'first', metadata: true },
+      { id: 'second', searchMode: 'future', hiddenReasoningEfforts: ['extra'], metadata: 'keep',
+        models: [{ id: 'old' }, { id: 'model', contextWindowTokens: 'auto', future: 'keep' }] },
+    ],
+  } };
+  let disk, fail = false;
+  const settings = new QuickAskSettings(saved, async value => {
+    if (fail) throw new Error('disk');
+    disk = structuredClone(value);
+  });
+  const runtime = settings.values().quickAsk;
+  assert.equal(runtime.nextVersion, undefined);
+  assert.equal(runtime.display.fontSize, 14);
+  assert.equal(runtime.selectionExportOrder, 'chronological');
+  assert.equal(runtime.providerProfiles[1].searchMode, 'mixed');
+  assert.equal(runtime.toolConcurrency, 3);
+  assert.equal(runtime.webSearch.defaultEnabled, false);
+  assert.equal(runtime.providerProfiles[1].models[1].contextWindowTokens, null);
+  await settings.update({ lastSeenReleaseNotesVersion: '1.1.1' });
+  assert.equal(disk.shellFlag, 42);
+  assert.equal(disk.language, 'future');
+  assert.equal(disk.quickAsk.display.fontSize, 'auto');
+  await settings.update({ quickAsk: { display: { lineHeight: 1.8 }, preservedCopy: { enabled: true } } });
+  await settings.update({ quickAsk: { profileAction: { type: 'prompt', id: 'default', prompt: 'edited' } } });
+  for (const action of [{ type: 'delete', id: 'first' }, { type: 'model-delete', id: 'second', modelId: 'old' },
+    { type: 'reasoning-visibility', id: 'second', effort: 'low', visible: false }]) {
+    await settings.update({ quickAsk: { providerAction: action } });
+  }
+  const qa = disk.quickAsk;
+  assert.deepEqual(qa.nextVersion, saved.quickAsk.nextVersion);
+  assert.equal(qa.selectionExportOrder, 'newest');
+  assert.equal(qa.toolConcurrency, 'dynamic');
+  assert.equal(qa.display.fontSize, 'auto');
+  assert.equal(qa.display.lineHeight, 1.8);
+  assert.equal(qa.display.newColor, 'blue');
+  assert.equal(qa.webSearch.defaultEnabled, 'sometimes');
+  assert.equal(qa.webSearch.secretIds.custom, 'ref');
+  assert.equal(qa.preservedCopy.mode, 'incremental');
+  assert.equal(qa.systemProfiles[0].color, 'blue');
+  assert.equal(qa.systemProfiles[0].prompt, 'edited');
+  assert.equal(qa.providerProfiles.length, 1);
+  const [profile] = qa.providerProfiles;
+  assert.equal(profile.metadata, 'keep');
+  assert.equal(profile.searchMode, 'future');
+  assert.deepEqual(profile.hiddenReasoningEfforts.sort(), ['extra', 'low']);
+  assert.equal(profile.models.length, 1);
+  assert.equal(profile.models[0].future, 'keep');
+  assert.equal(profile.models[0].contextWindowTokens, 'auto');
+  assert.doesNotMatch(JSON.stringify(redactQuickAskSettings(qa)), /newColor|nextVersion|incremental|metadata/);
+  fail = true;
+  await assert.rejects(settings.update({ quickAsk: { display: { fontSize: 17 } } }), /disk/);
+  fail = false;
+  await settings.update({ language: 'zh-CN' });
+  assert.equal(disk.quickAsk.display.fontSize, 'auto');
+  await settings.update({ quickAsk: { display: { fontSize: 18 } } });
+  await settings.update({ language: 'en' });
+  assert.equal(disk.quickAsk.display.fontSize, 18);
 });

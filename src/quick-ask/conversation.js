@@ -6,7 +6,7 @@ const { PROCESS_VERSION, createTurnProcess } = require("./turn-process");
 const { geminiSearchWire, buildGeminiSearchBody } = require("./gemini-search");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
-const { protocolFor, messageText, isToolOutput, toolOutputId, callsFromItem } = require("./protocol");
+const { protocolFor, isMessage, messageText, isToolOutput, toolOutputId, callsFromItem } = require("./protocol");
 const { createImageToolResults } = require('./image-tool-results');
 const { calibratedOccupancy } = require('./occupancy');
 const { toolSummary, parameters: toolParameters, updateToolGroups, sourceSummary } = require('./tool-history');
@@ -15,7 +15,7 @@ const { createSearchClient } = require("./search-client");
 const { createStore } = require("zustand/vanilla");
 const { replayHistory, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor } = require("./history-replay");
 const { createProjectionPublisher } = require("./stream-presentation");
-const { deriveTitle, isSupportedSession } = require("./sessions");
+const { deriveTitle, isSupportedSession, hasUnknownSchema, unknownFeatures } = require("./sessions");
 const {
   streamAttempt, createRetryPolicy, normalizeError,
   isResponsesFunctionCall,
@@ -35,7 +35,7 @@ const {
   createTurnUsage, createSessionUsage,
 } = require("./tokens");
 const {
-  CompactionTransaction, chooseRetainedTail, selectCompactionRange,
+  CompactionTransaction, chooseRetainedTail, selectCompactionRange, compactionCoordinates,
   buildSummaryInstruction, frameSummary, requestOfficialCompaction,
   requestInputTokens, measureItems, measureText, replayCompactionSurface,
 } = require("./compaction");
@@ -112,10 +112,14 @@ function createConversation(options) {
   // effort stays at the anchor sent when the current prefix began.
   function effortPlan(state, desired) {
     if (!supportsEffortUpdates(state.config)) return { topLevel: desired, update: null };
-    const topLevel = anchoredEffort(state) ?? desired;
     // Updates from another connection are dropped when sent, so only this
     // connection's own updates decide the effort it will apply.
     const latest = currentSurface(state).findLast(item => item?.type === "configuration_update" && item.reasoning?.effort && ownItem(state, item));
+    // Off by default, because Quick Ask 1.1.0 cannot switch models in a
+    // session holding updates (QA-071). A request that still carries one keeps
+    // using updates, so a stale update never overrides the chosen effort.
+    if (!latest && normalizeQuickAskSettings(getSettings()?.quickAsk).effortUpdates !== true) return { topLevel: desired, update: null };
+    const topLevel = anchoredEffort(state) ?? desired;
     const effective = latest?.reasoning.effort ?? topLevel;
     return { topLevel, update: effective === desired ? null : { type: "configuration_update", reasoning: { effort: desired } } };
   }
@@ -141,6 +145,7 @@ function createConversation(options) {
   // once in turn/started, after validation, rather than on every click.
   async function setSearchEnabled(sessionId, enabled) {
     const state = stateFor(sessionId);
+    if (state.readOnly) return searchEnabled(sessionId);
     state.searchRevision = (state.searchRevision ?? 0) + 1;
     state.searchEnabled = enabled === true;
     state.searchDirty = true;
@@ -156,6 +161,7 @@ function createConversation(options) {
   }
   function setReasoningEffort(sessionId, value) {
     const state = stateFor(sessionId);
+    if (state.readOnly) return reasoningEffort(sessionId);
     state.reasoningEffort = normalizeReasoningEffort(value, availableReasoningEfforts(sessionId));
     state.reasoningDirty = true;
     pushProjection(state, { kind: "reasoning-effort", value: state.reasoningEffort });
@@ -217,10 +223,16 @@ function createConversation(options) {
   // Rebuild in-memory state by replaying the durable log.
   async function load(sessionId, { onParsed = null, editing = false } = {}) {
     const raw = await sessionStore.readLog(sessionId);
-    const parsed = { ...raw, records: effectiveRecords(raw.records) };
+    const parsed = { ...raw, records: effectiveRecords(raw.records),
+      unknownFeatures: raw.unknownFeatures ?? unknownFeatures(raw.records) };
     const state = stateFor(sessionId);
     if (state.editing && !editing) throw new Error("Session is being edited");
     if (parsed.missing) throw new Error(`Quick Ask session ${sessionId} does not exist`);
+    if (hasUnknownSchema(parsed)) {
+      state.reloadRequired = true;
+      throw Object.assign(new Error("Unsupported session schema. Update Quick Ask."), { code: "UNKNOWN_SCHEMA", version: parsed.version ?? parsed.header.schemaVersion });
+    }
+    state.readOnly = parsed.unknownFeatures.length > 0;
     // A live send, staged or running, owns the state and its tracker.
     if (state.activeController || state.turn?.controller || state.staging) {
       if (onParsed) await onParsed(parsed);
@@ -238,7 +250,13 @@ function createConversation(options) {
       rawRecords: raw.records ?? [],
       quickAskSettings: getSettings()?.quickAsk,
     });
-    trackerFor(sessionId).restore?.(parsed.records ?? []);
+    trackerFor(sessionId).restore?.(parsed.records ?? [], { readOnly: state.readOnly });
+    // A future feature may change tool pairing. Never build a request even
+    // for a local estimate, or treat an unfinished historical turn as live.
+    if (state.readOnly) {
+      if (state.turn?.status === "running") state.turn.status = "interrupted";
+      return { state, parsed };
+    }
     // A replay can happen after a configuration edit, without view activation.
     // Reconcile on the next send even if a modify event preceded that replay.
     for (const file of trackerFor(sessionId).trackedFiles?.() ?? []) trackerFor(sessionId).modifiedFile?.(file.path);
@@ -430,6 +448,7 @@ function createConversation(options) {
   }
 
   function committedPrice(state) {
+    if (state.readOnly) return { price: null, occupancy: null };
     const references = state.compactedSurface ? JSON.stringify(trackedFileReferences(state)) : null;
     const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references];
     if (!state.committedPriceCache || key.some((value, index) => value !== state.committedPriceCache.key[index])) {
@@ -442,6 +461,7 @@ function createConversation(options) {
   }
 
   async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [], explorations = [] }) {
+    if (state.readOnly) return { blocked: true };
     const local = priceLocalRequest(state, { question, additions, rendererVersion, images, explorations });
     const { settings, budget, price } = local;
     let { occupancy } = local;
@@ -503,6 +523,7 @@ function createConversation(options) {
   async function compactNow(sessionId) {
     if (!isEnabled()) return { status: "disabled" };
     const state = stateFor(sessionId);
+    if (state.readOnly) return { status: "read-only" };
     if (state.editing || state.preparing || state.staging || state.turn?.status === "running" || runningTurns() >= MAX_CONCURRENT_TURNS) return { status: "busy" };
     const validation = validateForSend(state);
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
@@ -528,6 +549,7 @@ function createConversation(options) {
   }
 
   async function compactSession(state, { reason = "pressure", fallbackOnly = false } = {}) {
+    if (state.readOnly) return { status: "read-only" };
     if (!isEnabled() || state.activeController?.signal.aborted) return { status: "aborted" };
     const budget = capacityBudget(state.config?.contextWindowTokens, { reserveTokens: RESERVE });
     const capacity = budget.configured ? budget.capacity : 0;
@@ -536,18 +558,17 @@ function createConversation(options) {
     const history = compactionHistory(state);
     const retained = chooseRetainedTail({ items: history, capacityTokens: capacity });
     const range = selectCompactionRange({ items: history, retained: retained.items });
-    // Selection can move the split to preserve the newest turn. Retain exactly
-    // its resulting suffix; the initial budget candidate may include the prefix.
-    retained.items = history.slice(range.retainedFrom);
-    // Durable ranges address the append-only canonical log across generations.
-    // A usable checkpoint stands for its previously shadowed range; newer tail
-    // items retain their canonical identities. An unusable one is not in the
-    // history, so the range starts over from the canonical items.
-    range.to = Math.max(usableCompaction(state) ? state.compactedSurface.range?.to ?? -1 : -1,
-      ...range.items.map(item => state.items.indexOf(item)));
     if (!range.balanced || range.items.length === 0) {
       return { status: "skipped", reason: "range" };
     }
+    // Both tails are suffixes of the full array. A later switch can change
+    // the coordinates of a usable checkpoint, so recover its full boundary
+    // from its tail before converting the combined prefix just once.
+    const previousTo = usableCompaction(state) ? state.items.length - state.compactedItems.length - 1 : -1;
+    const selectedTo = state.items.length - (history.length - range.retainedFrom) - 1;
+    const coordinates = compactionCoordinates(state.items, state.portablePrefixLength);
+    range.to = coordinates.toStored(Math.max(previousTo, selectedTo));
+    const count = range.to - range.from + 1;
     const transaction = new CompactionTransaction({ sessionStore, sessionId: state.sessionId });
     const estimatedBefore = measureItems(modelItems(state, range.items));
     const mode = !fallbackOnly && officialSupported(state) ? "official" : "fallback";
@@ -555,7 +576,7 @@ function createConversation(options) {
       range,
       mode,
       trigger: reason,
-      shadowedIds: state.items.slice(range.from, range.to + 1).map((_item, index) => `item-${index}`),
+      shadowedIds: Array.from({ length: count }, (_, index) => `item-${range.from + index}`),
       estimatedBefore,
       provider: state.config?.baseUrl ?? null,
       model: state.config?.model ?? null,
@@ -591,10 +612,10 @@ function createConversation(options) {
       // for this compaction; the endpoint stays eligible for later ones.
       if (result.usage) state.sessionUsage.addTurn(compactionUsage(result.usage));
       if (committed.status !== "committed") return await compactSession(state, { reason, fallbackOnly: true });
-      applyCompactedSurface(state, committed.checkpoint, retained);
+      applyCompactedSurface(state, committed.checkpoint);
       pushProjection(state, {
         kind: "compaction", status: "committed", reason, usage: result.usage,
-        items: range.items.length, before: committed.checkpoint.estimatedBefore, after: committed.checkpoint.estimatedAfter,
+        items: count, before: committed.checkpoint.estimatedBefore, after: committed.checkpoint.estimatedAfter,
       });
       return committed;
     }
@@ -619,10 +640,10 @@ function createConversation(options) {
       pushProjection(state, { kind: "compaction", status: "failed", reason: "no-shrink" });
       return committed;
     }
-    applyCompactedSurface(state, committed.checkpoint, retained);
+    applyCompactedSurface(state, committed.checkpoint);
     pushProjection(state, {
       kind: "compaction", status: "committed", reason,
-      items: range.items.length, before: committed.checkpoint.estimatedBefore, after: committed.checkpoint.estimatedAfter,
+      items: count, before: committed.checkpoint.estimatedBefore, after: committed.checkpoint.estimatedAfter,
     });
     return committed;
   }
@@ -641,7 +662,7 @@ function createConversation(options) {
   async function requestFallbackSummary(state, range) {
     const allowlist = typeof trackerFor(state.sessionId).allowlist === "function" ? trackerFor(state.sessionId).allowlist() : [];
     // An earlier fallback checkpoint in the selected range is consolidated.
-    const hasEarlierCheckpoint = range.items.some((item) => messageText(item).includes("<compacted-summary>"));
+    const hasEarlierCheckpoint = range.items.some((item) => isMessage(item) && messageText(item).includes("<compacted-summary>"));
     const instruction = buildSummaryInstruction({ hasEarlierCheckpoint });
     // The summary request repeats the main request's instructions, tools,
     // settings and leading items unchanged, so it reads the cached prefix.
@@ -685,6 +706,7 @@ function createConversation(options) {
   // One user turn: durable pending state, then the streamed attempt.
   async function send(sessionId, question, { signal = null, reservation = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], editDraft = null, explorations = [] } = {}) {
     const state = stateFor(sessionId);
+    if (state.readOnly) return { status: "read-only", accepted: false };
     if (reservation && state.staging === reservation) reservation.consumed = true;
     if (reservation?.controller.signal.aborted) return { status: "stopped", accepted: false };
     // Unaccepted transfers are draft-only. The accepted canonical input holds
@@ -1233,6 +1255,7 @@ function createConversation(options) {
   // retrieved; everything else becomes interrupted and requires explicit retry.
   async function recover(sessionId, { retrieve = null } = {}) {
     const { state, parsed } = await load(sessionId);
+    if (state.readOnly) return { status: "read-only" };
     if (state.activeController || state.turn?.controller || state.staging) return { status: "running" };
     // A compaction bracket that never closed means the transaction died. Its
     // replacement body is discarded, the bracket is closed with an interrupted
@@ -1281,6 +1304,7 @@ function createConversation(options) {
   // closed once with an interrupted marker so no later replay can read it as a
   // completed replacement.
   async function closeInterruptedCompaction(sessionId, records) {
+    if (stateFor(sessionId).readOnly || unknownFeatures(records).length) return { interrupted: false };
     const replay = replayCompactionSurface(records);
     if (!replay.interrupted) return { interrupted: false };
     for (const interruption of replay.interruptions) {
@@ -1301,6 +1325,7 @@ function createConversation(options) {
     const committed = committedPrice(state);
     return {
       config: state.config ?? null,
+      readOnly: state.readOnly === true,
       roleDisplayProfile: state.roleDisplayProfile ?? null,
       editableTurn: state.editableTurn ?? null,
       restoredDraft: state.restoredDraft ?? null,
@@ -1334,7 +1359,7 @@ function createConversation(options) {
   // reservation's controller. null when the session is busy.
   function reserveSend(sessionId) {
     const state = stateFor(sessionId);
-    if (state.staging || state.editing || state.preparing || state.turn?.status === "running") return null;
+    if (state.readOnly || state.staging || state.editing || state.preparing || state.turn?.status === "running") return null;
     let finish;
     const reservation = {
       done: new Promise(resolve => { finish = resolve; }),
@@ -1352,17 +1377,19 @@ function createConversation(options) {
 
   function canEdit(sessionId) {
     const state = stateFor(sessionId);
-    return isEnabled() && Boolean(state.config) && !state.reloadRequired && !state.editing && !state.preparing && !state.staging &&
+    return isEnabled() && Boolean(state.config) && !state.readOnly && !state.reloadRequired && !state.editing && !state.preparing && !state.staging &&
       !state.activeController && !state.manualCompacting && state.turn?.status !== "running";
   }
 
   async function editSession(sessionId, operation) {
-    if (!canEdit(sessionId)) return { status: "busy" };
     const state = stateFor(sessionId);
+    if (state.readOnly) return { status: "read-only" };
+    if (!canEdit(sessionId)) return { status: "busy" };
     state.editing = true;
     let committed = false;
     try {
       const { parsed } = await load(sessionId, { editing: true });
+      if (state.readOnly) return { status: "read-only" };
       if (!isSupportedSession(parsed) || parsed.running) throw new Error("Session unavailable");
       const action = operation(parsed, state);
       await sessionStore.commitEdit(sessionId, action.kind, action.payload, { nextSeq: parsed.nextSeq });

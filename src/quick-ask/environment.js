@@ -688,16 +688,18 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       notice(message) {
         new Notice(message);
       },
-      confirm(message, { title = t(language, "common.dialogTitle") } = {}) {
+      // Deleting is the default action; others pass their own label and an
+      // ordinary call-to-action button instead of the warning one.
+      confirm(message, { title = t(language, "common.dialogTitle"), confirmText = null } = {}) {
         return new Promise(resolve => {
           let confirmed = false;
           const modal = new Modal(plugin.app);
           modal.onOpen = () => {
             modal.setTitle(title);
-            modal.contentEl.createEl("p", { text: message });
+            for (const paragraph of String(message).split("\n\n")) modal.contentEl.createEl("p", { text: paragraph });
             const buttons = modal.contentEl.createDiv({ cls: "modal-button-container" });
             buttons.createEl("button", { text: t(language, "common.cancel") }).addEventListener("click", () => modal.close());
-            buttons.createEl("button", { text: t(language, "common.delete"), cls: "mod-warning" }).addEventListener("click", () => { confirmed = true; modal.close(); });
+            buttons.createEl("button", { text: confirmText ?? t(language, "common.delete"), cls: confirmText ? "mod-cta" : "mod-warning" }).addEventListener("click", () => { confirmed = true; modal.close(); });
           };
           modal.onClose = () => resolve(confirmed);
           modal.open();

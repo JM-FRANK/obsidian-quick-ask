@@ -78,6 +78,7 @@ function defaultQuickAskSettings() {
     selectionAskButton: false,
     selectionCloseReturnsToNote: false,
     selectionExportOrder: "chronological",
+    effortUpdates: false,
     display: normalizeDisplaySettings(),
     webSearch: normalizeSearchSettings(),
     protocol: "responses",
@@ -105,7 +106,38 @@ function normalizeBaseUrl(value) {
   return typeof value === "string" ? stripTrailingSlashes(value.trim()) : "";
 }
 
-// Save-time normalization accepts partial user input: a cleared field must
+// Keep unrecognized data only on disk, never in runtime values, request
+// snapshots or exports. Compare normalized values so an unrelated save cannot
+// replace an unsupported value with the fallback this reader displayed.
+function settingsForSave(saved, before, next, key) {
+  if (saved === undefined || before === undefined) return next;
+  if (Array.isArray(next) && Array.isArray(saved)) {
+    if (key === "hiddenReasoningEfforts") {
+      return [...next, ...saved.filter(value => !before.includes(value) && !next.includes(value))];
+    }
+    // Profiles and their models can be added or removed. Match by identity,
+    // never attach an older row's private fields to its new neighbour.
+    const id = row => key === "models" && typeof row?.id === "string" ? row.id.trim() : row?.id;
+    const old = new Map(before.map(row => [row.id, row]));
+    const raw = new Map(saved.map(row => [id(row), row]));
+    const rows = next.map(row => settingsForSave(raw.get(row.id), old.get(row.id), row));
+    return rows.concat(saved.filter(row => !old.has(id(row))));
+  }
+  if (next && typeof next === "object" && !Array.isArray(next) &&
+      saved && typeof saved === "object" && !Array.isArray(saved)) {
+    const result = { ...saved };
+    for (const field of Object.keys(before)) {
+      if (!Object.hasOwn(next, field)) delete result[field];
+    }
+    for (const [field, value] of Object.entries(next)) {
+      result[field] = settingsForSave(saved[field], before[field], value, field);
+    }
+    return result;
+  }
+  return JSON.stringify(before) === JSON.stringify(next) ? saved : next;
+}
+
+// Runtime normalization accepts partial user input: a cleared field must
 // stay cleared rather than being rewritten to a valid-looking default.
 function normalizeQuickAskSettings(saved) {
   const defaults = defaultQuickAskSettings();
@@ -116,6 +148,7 @@ function normalizeQuickAskSettings(saved) {
     selectionAskButton: saved.selectionAskButton === true,
     selectionCloseReturnsToNote: saved.selectionCloseReturnsToNote === true,
     selectionExportOrder: saved.selectionExportOrder === "depth-first" ? "depth-first" : defaults.selectionExportOrder,
+    effortUpdates: saved.effortUpdates === true,
     display: normalizeDisplaySettings(saved.display),
     webSearch: normalizeSearchSettings(saved.webSearch),
     protocol: typeof saved.protocol === "string" ? saved.protocol : defaults.protocol,
@@ -245,6 +278,7 @@ module.exports = {
   DEFAULT_TOOL_CONCURRENCY,
   DEFAULT_PRESERVED_COPY_DIRECTORY,
   defaultQuickAskSettings,
+  settingsForSave,
   normalizeQuickAskSettings,
   normalizeToolConcurrency,
   normalizeContextWindowTokens,
@@ -286,6 +320,12 @@ function applyQuickAskPatch(target, patch) {
       target[field] = normalized[field];
       applied += 1;
     }
+  }
+  // One-way (QA-071): once accepted, keeping the cached prefix on GPT-6 effort
+  // changes stays on, so sessions never mix the two ways of changing effort.
+  if (patch.effortUpdates === true && target.effortUpdates !== true) {
+    target.effortUpdates = true;
+    applied += 1;
   }
   if (patch.preservedCopy && typeof patch.preservedCopy === "object") {
     for (const field of ["enabled", "directory"]) {

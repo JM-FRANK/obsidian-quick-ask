@@ -172,6 +172,12 @@ test('empty grounding metadata does not claim a search and real evidence trigger
   }
 });
 
+test('an opaque item retained for this connection passes through native search unchanged', () => {
+  const item = { type: 'future', parts: [{ data: 'opaque' }] };
+  const body = build({ model: 'gemini-2.5-flash', messages: [item, { role: 'user', content: 'next' }] });
+  assert.deepEqual(body.contents, [item, { role: 'user', parts: [{ text: 'next' }] }]);
+});
+
 test('unsupported history content fails before a request rather than silently dropping context', () => {
   for (const messages of [
     [{ role: 'user', content: [{ type: 'input_audio', input_audio: {} }] }],

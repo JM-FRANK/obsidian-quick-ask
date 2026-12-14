@@ -71,6 +71,7 @@ test('switching to an official model without Off validates the saved effort befo
 
 test('alternating GPT-6 connections judge the effort by the updates each one receives', async () => {
   const h = await setup();
+  h.settings.quickAsk.effortUpdates = true;
   const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
   const ask = async (model, question, effort) => {
     assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model })).status, 'committed');
@@ -90,6 +91,7 @@ test('alternating GPT-6 connections judge the effort by the updates each one rec
 
 test('official GPT-6 effort changes append configuration updates and keep the request-level effort', async () => {
   const h = await setup();
+  h.settings.quickAsk.effortUpdates = true;
   assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
   const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
   const ask = async (question, effort) => {
@@ -290,7 +292,7 @@ test('portable projection strips signatures and opaque state, preserves paired t
   assert.equal(portable[2].id, undefined);
   assert.equal(response[0].encrypted_content, 'secret', 'canonical history is untouched');
   assert.throws(() => portableItems(response.slice(0, 2), 'responses'), /HISTORY_INCOMPATIBLE/);
-  assert.throws(() => portableItems([{ type: 'unknown' }], 'responses'), /HISTORY_INCOMPATIBLE/);
+  assert.deepEqual(portableItems([{ type: 'unknown' }], 'responses'), []);
   const chat = portableItems([{ role: 'assistant', content: 'answer', reasoning_content: 'thinking', extra_content: { google: { signature: 'signed' } } }], 'chat-completions');
   assert.deepEqual(chat, [{ role: 'assistant', content: 'answer' }]);
 });
@@ -454,10 +456,10 @@ for (const protocol of ['responses', 'chat-completions']) {
   });
 }
 
-test('incompatible provider history prevents changing the durable selection', async () => {
+test('an unmatched provider call still prevents changing the durable selection', async () => {
   const h = await setup();
   await h.runtime.send(h.id, 'question', { editDraft: draft('question') });
-  await h.store.append(h.id, 'item/output', { item: { type: 'unrecognized_native_state', data: 'opaque' } });
+  await h.store.append(h.id, 'item/output', { item: { type: 'function_call', call_id: 'orphan' } });
   await h.runtime.load(h.id);
   const before = h.files.get(h.store.adapterPathFor(h.id));
   assert.equal((await h.runtime.configure(h.id, { model: 'other' })).error.code, 'HISTORY_INCOMPATIBLE');
@@ -656,4 +658,214 @@ test('legacy role inference is cached for rendering, uses final replayed config,
   assert.equal(h.runtime.snapshot(h.id).roleDisplayProfile, null, 'explicit replayed identity takes precedence over the initial header');
   assert.equal(h.runtime.snapshot(h.id).config.systemProfileName, 'Explicit name');
   h.runtime.forget(h.id);
+});
+
+test('GPT-6 effort changes stay request-level until the one-way setting is on (QA-071)', async () => {
+  const h = await setup();
+  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
+  const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
+  const ask = async (question, effort) => {
+    h.runtime.setReasoningEffort(h.id, effort);
+    assert.equal((await h.runtime.send(h.id, question)).status, 'complete');
+    return h.requests.at(-1).body;
+  };
+  // Off by default: Quick Ask 1.1.0 can still switch models in this session.
+  const off = [await ask('one', 'high'), await ask('two', 'low')];
+  assert.deepEqual(off.map(body => body.reasoning.effort), ['high', 'low']);
+  assert.deepEqual(off.map(updates), [[], []]);
+  h.settings.quickAsk.effortUpdates = true;
+  const on = await ask('three', 'high');
+  assert.equal(on.reasoning.effort, 'low');
+  assert.deepEqual(updates(on), ['high']);
+  // A reset setting must not let a stale update override the chosen effort:
+  // while the request still carries this connection's update, updates go on.
+  h.settings.quickAsk.effortUpdates = false;
+  const after = await ask('four', 'low');
+  assert.equal(after.reasoning.effort, 'low');
+  assert.deepEqual(updates(after), ['high', 'low']);
+});
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(protocol + ' replays future items only to their original connection and preserves raw records', async () => {
+    const h = await setup(protocol);
+    const { runtime, store, id } = h;
+    const { projectConversationMessages } = require('../src/quick-ask/selection-conversation-source');
+    const { userMessage, assistantMessage } = require('../src/quick-ask/protocol').protocolFor({ protocol });
+    const unknown = { type: 'future', role: 'assistant', content: 'not a message', reasoning_content: 'hidden',
+      tool_calls: [{ id: 'fake', function: { name: 'get-image' } }], extra_content: { google: { nativeContent: { parts: [] } } } };
+    const question = userMessage('Question');
+    await store.append(id, 'turn/started', { turnId: 'one', future: 9 });
+    await store.append(id, 'item/input', { items: [question, { type: 'future-input' }], images: ['photo.png'] });
+    await store.append(id, 'future/action', { turnId: 'one', attemptId: 'other', source: 'terminal', text: 'ignored', usage: { total_tokens: 80 } });
+    await store.append(id, 'item/output', { item: unknown });
+    await store.append(id, 'item/output', { item: assistantMessage('Answer') });
+    await store.append(id, 'turn/usage', { turnId: 'one', source: 'terminal', usage: { total_tokens: 12 } });
+    await store.append(id, 'turn/finished', { turnId: 'one' });
+    const parsed = await store.readLog(id);
+    await runtime.load(id);
+    assert.deepEqual(conversationFromRecords(parsed.records), [
+      { role: 'user', messageKey: 'one:user', text: 'Question', images: ['photo.png'] },
+      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer' },
+    ]);
+    assert.deepEqual(projectConversationMessages(parsed.records).map(row => row.text), ['Question', 'Answer']);
+    assert.equal(runtime.snapshot(id).sessionUsage, 12);
+    assert.ok(runtime.snapshot(id).items.some(item => item.type === 'future-input'));
+    async function ask(model, expected) {
+      if (model) assert.equal((await runtime.configure(id, { model })).status, 'committed');
+      assert.equal((await runtime.send(id, 'continue')).status, 'complete');
+      const { input, messages } = h.requests.at(-1).body;
+      assert.deepEqual((input ?? messages).filter(item => item.type?.startsWith('future')), expected);
+    }
+    await ask(null, [{ type: 'future-input' }, unknown]);
+    await ask('two', []);
+    await ask('one', [{ type: 'future-input' }, unknown]);
+    const log = await store.readLog(id);
+    assert.equal(log.records[0].payload.future, 9);
+    assert.equal(log.records[2].kind, 'future/action');
+    assert.deepEqual(log.records.slice(0, parsed.records.length), parsed.records);
+    const exported = buildExport({ sessions: [{ id, ...log }] });
+    assert.deepEqual(exported.sessions[0].records, log.records);
+    assert.deepEqual(parseLog(serializeLog(log.header, log.records)).records, log.records);
+    runtime.forget(id);
+  });
+}
+
+test('a kept opaque item does not interrupt a real pair or impersonate a tool result', () => {
+  const pair = [{ type: 'function_call', call_id: 'a' }, { type: 'function_call_output', call_id: 'a' }];
+  const future = { type: 'future', role: 'tool', tool_call_id: 'a' };
+  const items = [pair[0], future, pair[1]];
+  assert.deepEqual(portableItems(items, 'responses', undefined, () => true), items);
+  assert.equal(require('../src/quick-ask/protocol').isToolOutput(future), false);
+  assert.throws(() => portableItems(items.slice(0, 2), 'responses', undefined, () => true), /HISTORY_INCOMPATIBLE/);
+  assert.deepEqual(portableItems([{ role: 'future', content: 'hidden' }], 'chat-completions'), []);
+});
+
+function declare(h, ...records) {
+  const path = h.store.adapterPathFor(h.id);
+  let seq = parseLog(h.files.get(path)).nextSeq;
+  for (const [kind, payload] of records) {
+    h.files.set(path, h.files.get(path) + JSON.stringify({ seq: seq++, kind, payload }) + '\n');
+  }
+}
+const features = ['session/features', { features: ['branch', 'tool-v2'], minVersion: '1.2.0' }];
+
+test('read-only storage rejects every log write before tail repair and still allows export, import and deletion', async () => {
+  const h = await setup();
+  const { store, id, files } = h;
+  await store.rename(id, 'Original');
+  declare(h, features, ['session/features', { features: ['third'], minVersion: '1.3.0' }]);
+  const path = store.adapterPathFor(id);
+  files.set(path, files.get(path) + '{"torn":');
+  const before = files.get(path);
+  const log = await store.readLog(id);
+  assert.equal(isSupportedSession(log), true);
+  assert.deepEqual(log.unknownFeatures, [
+    { name: 'branch', minVersion: '1.2.0' }, { name: 'tool-v2', minVersion: '1.2.0' }, { name: 'third', minVersion: '1.3.0' },
+  ]);
+  for (const kind of require('../src/quick-ask/sessions').KNOWN_RECORD_KINDS) {
+    await assert.rejects(store.append(id, kind, {}), /read-only/, kind);
+  }
+  await assert.rejects(store.rename(id, 'New'), /read-only/);
+  let processed = false;
+  const process = h.adapter.process;
+  h.adapter.process = (...args) => { processed = true; return process(...args); };
+  for (const kind of ['session/withdrawn', 'session/configured']) await assert.rejects(store.commitEdit(id, kind, {}));
+  assert.equal(processed, false);
+  assert.equal(files.get(path), before);
+  assert.equal((await store.rebuildIndex()).sessions[0].title, 'Original');
+  const exported = buildExport({ sessions: [{ id, ...log }] });
+  await store.importSession({ ...exported.sessions[0], id: 'copy', title: 'New' });
+  assert.deepEqual((await store.readLog('copy')).records, log.records);
+  await store.delete(id);
+  assert.equal(files.has(path), false);
+});
+
+test('read-only runtime refuses sending, draft controls, editing, compaction and tracking before side effects', async () => {
+  const h = await setup();
+  const { runtime, store, id, requests } = h;
+  await runtime.send(id, 'old', { editDraft: draft('old'), additions: [{ kind: 'file', path: 'a.md', text: 'original' }] });
+  declare(h, features);
+  const { state } = await runtime.load(id);
+  assert.equal(runtime.snapshot(id).readOnly, true);
+  assert.equal(runtime.canEdit(id), false);
+  const log = (await store.readLog(id)).validText;
+  requests.length = 0;
+  const writes = [];
+  store.append = store.commitEdit = (...args) => { writes.push(args); throw Error('unexpected write'); };
+  assert.equal(runtime.reserveSend(id), null);
+  assert.equal((await runtime.send(id, 'new')).status, 'read-only');
+  assert.equal((await runtime.withdraw(id)).status, 'read-only');
+  for (const patch of [{ systemPrompt: 'other' }, { model: 'two' }, { baseUrl: 'https://other.test' }])
+    assert.equal((await runtime.configure(id, patch)).status, 'read-only');
+  const task = state.task;
+  assert.equal((await runtime.compactNow(id)).status, 'read-only');
+  assert.equal(state.task, task);
+  assert.equal((await runtime.compactSession(state)).status, 'read-only');
+  assert.equal((await runtime.pricePendingRequest(state, { question: 'new' })).blocked, true);
+  const search = runtime.searchEnabled(id), effort = runtime.reasoningEffort(id), revision = runtime.searchRevision(id);
+  await runtime.setSearchEnabled(id, !search);
+  runtime.setReasoningEffort(id, 'low');
+  assert.equal(runtime.searchEnabled(id), search);
+  assert.equal(runtime.searchRevision(id), revision);
+  assert.equal(runtime.reasoningEffort(id), effort);
+  const tracker = h.trackers.get(id);
+  const tracked = tracker.trackedFiles();
+  assert.equal(tracked[0].path, 'a.md');
+  assert.equal(await tracker.mutationsForSend(), false);
+  tracker.modifiedFile('a.md');
+  tracker.reconcile([{ path: 'a.md', text: '**original**' }]);
+  tracker.applyFullFileResult('a.md', 'changed');
+  tracker.renamedFile('a.md', 'b.md');
+  tracker.deletedFile('a.md');
+  tracker.removedFile('a.md');
+  tracker.stageFile('c.md', 'staged');
+  tracker.acceptTurn([{ kind: 'file', path: 'new.md', text: 'new' }]);
+  assert.deepEqual(tracker.trackedFiles(), tracked);
+  assert.deepEqual(tracker.allowlist(), ['a.md']);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(requests, []);
+  assert.equal((await store.readLog(id)).validText, log);
+  runtime.forget(id);
+});
+
+test('a synced declaration blocks edits and recovery even with unfinished provider and compaction records', async () => {
+  const h = await setup();
+  const { runtime, store, id } = h;
+  declare(h, features);
+  assert.equal((await runtime.configure(id, { systemPrompt: 'changed' })).status, 'read-only');
+  declare(h, ['turn/started', { turnId: 'open' }], ['turn/response-created', { turnId: 'open', responseId: 'remote' }],
+    ['compaction/start', {}]);
+  const { records } = await store.readLog(id);
+  let retrieved = false;
+  store.append = () => assert.fail('recovery must not append');
+  assert.equal((await runtime.recover(id, { retrieve() { retrieved = true; } })).status, 'read-only');
+  await runtime.closeInterruptedCompaction(id, records);
+  assert.equal(retrieved, false);
+  assert.equal(runtime.runningTurns(), 0);
+  assert.equal((await store.readLog(id)).records.length, records.length);
+});
+
+test('a declared future tool format opens for display even if the old request projection would reject it', async () => {
+  const h = await setup();
+  declare(h, features, ['item/output', { item: { type: 'function_call', call_id: 'one' } }],
+    ['item/output', { item: { type: 'future_result' } }],
+    ['session/configured', { portable: true, config: { ...config, model: 'other' } }]);
+  await h.runtime.load(h.id);
+  assert.equal(h.runtime.snapshot(h.id).readOnly, true);
+});
+
+test('a foreign opaque item cannot signal an earlier summary or shift the retained compaction tail', async () => {
+  const { runtime, store, id, requests } = await setup('chat-completions');
+  const { userMessage, assistantMessage } = require('../src/quick-ask/protocol').protocolFor({ protocol: 'chat-completions' });
+  await store.append(id, 'item/input', { item: userMessage('old '.repeat(500)) });
+  await store.append(id, 'item/output', { item: { type: 'future', content: '<compacted-summary>opaque' } });
+  await store.append(id, 'item/output', { item: assistantMessage('old answer') });
+  assert.equal((await runtime.configure(id, { model: 'two' })).status, 'committed');
+  await store.append(id, 'item/input', { item: userMessage('recent') });
+  const { state } = await runtime.load(id);
+  const result = await runtime.compactSession(state, { fallbackOnly: true });
+  assert.equal(result.status, 'committed');
+  assert.doesNotMatch(JSON.stringify(requests.at(-1).body.messages), /opaque|An earlier compacted summary/);
+  assert.deepEqual((await runtime.load(id)).state.compactedItems, [userMessage('recent')]);
+  runtime.forget(id);
 });

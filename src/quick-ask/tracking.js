@@ -660,6 +660,10 @@ function diffIsEffective(previousProjection, nextProjection) {
 function createContextTracker({ vault, scheduler, onEvent } = {}) {
   const capability = vault ?? {};
   let replaying = false;
+  let readOnly = false;
+  // Replay uses the internal mutations. Freeze the public writers afterwards,
+  // including Vault notifications delivered while another session is active.
+  const writable = change => (...args) => readOnly ? false : change(...args);
   const emit = event => { if (!replaying && typeof onEvent === "function") onEvent(event); };
   // The tracker never timestamps anything, so the scheduler slice is accepted
   // as an injected seam rather than a clock it reads.
@@ -1191,7 +1195,8 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
   }
 
   return {
-    restore(records) {
+    restore(records, options = {}) {
+      readOnly = options.readOnly === true;
       replaying = true;
       try {
         files.clear();
@@ -1232,26 +1237,27 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     // Replace only unsent input at the request boundary. A failed validation or
     // request must not retain a reference the user subsequently removed.
     replacePending(pending) {
+      if (readOnly) return;
       references.splice(0);
       selections.splice(0);
       for (const [path, record] of files) if (!record.tracked) files.delete(path);
       for (const path of pending.references ?? []) stageReference(path);
       for (const selection of pending.selections ?? []) stageSelection(selection);
     },
-    stageFile,
-    stageReference,
-    stageSelection,
-    removeSelection,
-    modifiedFile,
-    removedFile,
-    renamedFile,
-    deletedFile,
-    reconcile,
-    authorizeExploration,
-    applyFullFileResult,
-    mutationsForSend,
-    acceptTurn,
-    rejectTurn,
+    stageFile: writable(stageFile),
+    stageReference: writable(stageReference),
+    stageSelection: writable(stageSelection),
+    removeSelection: writable(removeSelection),
+    modifiedFile: writable(modifiedFile),
+    removedFile: writable(removedFile),
+    renamedFile: writable(renamedFile),
+    deletedFile: writable(deletedFile),
+    reconcile: writable(reconcile),
+    authorizeExploration: writable(authorizeExploration),
+    applyFullFileResult: writable(applyFullFileResult),
+    mutationsForSend: writable(mutationsForSend),
+    acceptTurn: writable(acceptTurn),
+    rejectTurn: writable(rejectTurn),
     allowlist,
     contentAllowlist: () => allowlist().filter(path => !transferred.has(path)),
     trackedFiles,

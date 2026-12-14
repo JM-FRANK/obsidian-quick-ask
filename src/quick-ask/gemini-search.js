@@ -45,6 +45,9 @@ function buildGeminiSearchBody(chatBody = {}) {
   const contents = [], systemParts = [], calls = new Map();
   for (const message of chatBody.messages) {
     if (!message || typeof message !== 'object') protocolError('Invalid Gemini search message');
+    // Chat messages are untyped. A typed item that survived connection
+    // projection belongs to this provider and has no known Chat conversion.
+    if (typeof message.type === 'string') { contents.push(message); continue; }
     if (message.role === 'system' || message.role === 'developer') {
       const parts = contentParts(message.content);
       if (parts.some(part => !Object.hasOwn(part, 'text'))) protocolError('Gemini system instructions must contain text');

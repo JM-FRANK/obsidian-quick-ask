@@ -12,20 +12,24 @@ const out = outIndex >= 0 ? path.resolve(process.argv[outIndex + 1]) : path.join
 const { releaseTagFor } = require('../../src/quick-ask/release-notes');
 const manifestVersion = JSON.parse(fs.readFileSync(path.join(__dirname, 'manifest.json'), 'utf8')).version;
 const releaseTag = releaseTagFor(manifestVersion, process.env.QUICK_ASK_RELEASE_TAG?.trim());
+const changelog = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8');
 // Composer state is already compiled into the owned editor bundle. Including
 // its raw factory duplicates it and exposes imports the outer loader cannot use.
 const names = fs.readdirSync(path.join(root, 'src/quick-ask')).filter(name => name.endsWith('.js') && !['composer-view.js', 'composer-state.js'].includes(name))
   .sort().map(name => `src/quick-ask/${name}`);
 names.push('src/window-events.js', 'release/quick-ask/settings-store.js', 'release/quick-ask/release-notes-ui.js', 'release/quick-ask/main.js');
 const factories = names.map(name => {
-  let source = fs.readFileSync(path.join(root, name), 'utf8');
-  if (name === 'src/quick-ask/release-notes.js') source = source.replace('const RELEASE_TAG = null;', `const RELEASE_TAG = ${JSON.stringify(releaseTag)};`);
+  const source = fs.readFileSync(path.join(root, name), 'utf8');
   // Resolve every static local import at build time, leaving host externals
   // and the composer's separate bundled CodeMirror graph intact.
-  const mapped = source.replace(/require\((['"])(\.[^'"]+)\1\)/g, (_match, _quote, id) => {
+  let mapped = source.replace(/require\((['"])(\.[^'"]+)\1\)/g, (_match, _quote, id) => {
     const resolved = path.posix.normalize(path.posix.join(path.posix.dirname(name), id)).replace(/\.js$/, '');
     return `require(${JSON.stringify(resolved)})`;
   });
+  if (name === 'src/quick-ask/release-notes.js') {
+    mapped = mapped.replace('const RELEASE_TAG = null;', `const RELEASE_TAG = ${JSON.stringify(releaseTag)};`)
+      .replace("const CHANGELOG = '';", () => `const CHANGELOG = ${JSON.stringify(changelog)};`);
+  }
   return `${JSON.stringify(name.slice(0, -3))}: function(module, exports, require) {\n${mapped}\n}`;
 }).join(',\n');
 const main = (projectNotice + "\n" + projectLicense + "\n" + notices).split("\n").map(line => ("// " + line).trimEnd()).join("\n") + "\n" + `// Generated from the Scholar Workbench Quick Ask sources.\nmodule.exports = (() => {\n` +

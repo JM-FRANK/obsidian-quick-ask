@@ -3,7 +3,7 @@ const { createProfileManager, normalizeProfiles, activeProfile, profileName } = 
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
 const { normalizeQuickAskSettings } = require("./settings");
-const { QuickAskSessionStore, parseLog, isSupportedSession } = require("./sessions");
+const { QuickAskSessionStore, parseLog, isSupportedSession, isWritableSession, hasUnknownSchema } = require("./sessions");
 const { Plugin, ItemView, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
 const { createConversation } = require("./conversation");
@@ -120,7 +120,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
           const index = await sessionStore.loadIndex();
           if (index.activeSessionId !== sessionId || !index.sessions.some(session => session.id === sessionId)) return null;
           const parsed = await sessionStore.readLog(sessionId);
-          if (!isSupportedSession(parsed)) return null;
+          if (!isWritableSession(parsed)) return null;
           const plan = explorationSessionPlan(parsed, selection, settings().quickAsk);
           if (plan.adopt) {
             const outcome = adoptionFallback(await conversation.configure(sessionId, plan.patch));
@@ -469,6 +469,10 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       for (const source of parsed.export.sessions) {
         if (!source || !/^[A-Za-z0-9_-]+$/.test(source.id) || !source.header || !Array.isArray(source.records) || source.header.sessionId !== source.id) return { status: "invalid", reason: "invalid-session" };
         const replay = parseLog([source.header, ...source.records].map(line => JSON.stringify(line)).join("\n") + "\n");
+        if (hasUnknownSchema(replay)) {
+          environment.ui.notice(t(settings(), "sidebar.unknownSchema", { version: replay.version }));
+          return { status: "invalid", reason: "unknown-schema" };
+        }
         if (!isSupportedSession(replay)) return { status: "invalid", reason: "invalid-session" };
         source.title = replay.title;
       }

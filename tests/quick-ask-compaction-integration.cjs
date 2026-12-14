@@ -997,7 +997,7 @@ test('official compaction leaves configuration updates out', async () => {
 });
 
 test('GPT-6 summary compaction restores the effort after the checkpoint', async () => {
-  const fixture = makeFixture({ settings: { protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' } });
+  const fixture = makeFixture({ settings: { protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol', effortUpdates: true } });
   const id = await start(fixture);
   await fixture.conversation.send(id, 'Older question '.repeat(400), { additions: [] });
   fixture.conversation.setReasoningEffort(id, 'low');

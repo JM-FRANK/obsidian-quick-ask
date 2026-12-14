@@ -5,10 +5,12 @@ const { quickAskPage } = require('../../src/quick-ask/settings-ui');
 const { quickAskControlValue, quickAskControlPatch } = require('../../src/quick-ask/settings-controls');
 const { QuickAskSettings } = require('./settings-store');
 const { registerReleaseNotes } = require('./release-notes-ui');
+const { t } = require('../../src/quick-ask/i18n');
 
 class QuickAskSettingsTab extends PluginSettingTab {
-  constructor(app, plugin) {
+  constructor(app, plugin, showChangelog) {
     super(app, plugin);
+    this.showChangelog = showChangelog;
     this.settings = plugin.settings;
     this.quickAskIntegration = plugin.quickAsk;
   }
@@ -35,13 +37,19 @@ class QuickAskSettingsTab extends PluginSettingTab {
       desc: chinese
         ? '建议关闭 Scholar Workbench 内置的快速提问。两者独立保存会话；可使用数据导出／导入迁移会话，并重新选择 API 密钥和模型。'
         : 'Disable Quick Ask inside Scholar Workbench when switching. History is stored separately; use Export/Import to transfer sessions and select your API secret and model again.',
-    }, ...quickAskPage(this, SecretComponent).items];
+    }, ...quickAskPage(this, SecretComponent).items, {
+      name: t(this.settings, 'updates.changelog'),
+      render: setting => {
+        setting.addButton(button => button.setButtonText(t(this.settings, 'updates.view')).onClick(this.showChangelog));
+      },
+    }];
   }
 }
 
 module.exports = class QuickAskPlugin extends Plugin {
   async onload() {
-    this.settings = new QuickAskSettings(await this.loadData(), data => this.saveData(data));
+    const saved = await this.loadData();
+    this.settings = new QuickAskSettings(saved, data => this.saveData(data));
     this.quickAsk = createQuickAsk({
       plugin: this,
       getSettings: () => this.settings.values(),
@@ -49,9 +57,9 @@ module.exports = class QuickAskPlugin extends Plugin {
       loadEditorModules: () => ({ EditorView: require.desktop('@codemirror/view').EditorView, editorInfoField }),
     });
     this.quickAsk.sync();
-    const tab = new QuickAskSettingsTab(this.app, this);
+    const showChangelog = registerReleaseNotes(this, saved?.lastSeenReleaseNotesVersion);
+    const tab = new QuickAskSettingsTab(this.app, this, showChangelog);
     this.addSettingTab(tab);
-    registerReleaseNotes(this);
     void this.quickAsk.refreshStorageSummary().then(() => tab.update()).catch(error => {
       console.error('Quick Ask: storage summary failed', error);
       new Notice(this.settings.values().language === 'zh-CN' ? '快速提问：无法读取会话存储信息。' : 'Quick Ask: could not read session storage information.');

@@ -4,7 +4,7 @@ function userMessage(content) { return { role: "user", content }; }
 function assistantMessage(content) { return { role: "assistant", content }; }
 function buildRequestBody({ model, instructions, input = [], tools = [], toolChoice = "auto", parallelToolCalls = true, maxOutputTokens, reasoningEffort, serverSearch } = {}) {
   const messages = serverSearch?.native ? input : input.map(item => {
-    if (!item?.extra_content?.google?.nativeContent) return item;
+    if (item?.type || !item?.extra_content?.google?.nativeContent) return item;
     // Native search metadata belongs to our preserved response. Standard Chat
     // requests replay its text, without sending app-owned native wrapper fields.
     const { extra_content, ...message } = item;

@@ -19,6 +19,33 @@ const FALLBACK_SUMMARY_MAX_TOKENS = 8192;
 const TOOL_RESULT_CHARACTER_LIMIT = 2000;
 const RETAIN_RATIO = 0.16;
 
+// Durable ranges use the 1.1.0 item array. A portable Responses switch
+// removed these types from the entire prefix then present. Treat newer
+// configuration updates the same way for coordinate purposes only.
+const OMITTED_ON_SWITCH = new Set(["reasoning", "web_search_call", "compaction", "configuration_update"]);
+
+function compactionCoordinates(items, portablePrefixLength = 0) {
+  const omitted = [];
+  for (let index = 0; index < portablePrefixLength; index++) {
+    if (OMITTED_ON_SWITCH.has(items[index].type)) omitted.push(index);
+  }
+  return {
+    toStored(fullEnd) {
+      return fullEnd - omitted.filter(index => index <= fullEnd).length;
+    },
+    toFull(storedEnd) {
+      // Both ends are inclusive. Absorb any gap before the first survivor
+      // in the retained tail, including consecutive omissions at the cut.
+      let end = storedEnd;
+      for (const index of omitted) {
+        if (index > end + 1) break;
+        end++;
+      }
+      return end;
+    },
+  };
+}
+
 const SUMMARY_SECTIONS = [
   "Goal",
   "Constraints & Preferences",
@@ -415,6 +442,7 @@ async function requestInputTokens({ network, baseUrl, apiKey, body, signal = nul
 }
 
 module.exports = {
+  compactionCoordinates,
   FALLBACK_SUMMARY_MAX_TOKENS,
   TOOL_RESULT_CHARACTER_LIMIT,
   RETAIN_RATIO,
