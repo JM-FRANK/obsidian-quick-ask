@@ -1778,6 +1778,9 @@ class QuickAskView {
         view.editingDraftLocked = false;
         if (view.mounted) {
           view.composer?.setReadOnly?.(view.composerLocked);
+          // The restored draft rendered while locked; its transfer remove
+          // buttons were disabled then.
+          view.renderPending();
           view.renderSendButton();
         }
       }
