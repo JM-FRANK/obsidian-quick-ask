@@ -1,4 +1,4 @@
-const { sanitizeHTMLToDom, AbstractInputSuggest, Component, Keymap, MarkdownView, MarkdownRenderer, Modal, Notice, Platform, TFile, Menu, normalizePath, prepareFuzzySearch, renderMatches, requestUrl, setIcon, setTooltip } = require("obsidian");
+const { sanitizeHTMLToDom, AbstractInputSuggest, Component, Keymap, MarkdownView, MarkdownRenderer, Modal, Notice, Platform, TFile, Menu, normalizePath, parseLinktext, prepareFuzzySearch, renderMatches, requestUrl, setIcon, setTooltip } = require("obsidian");
 const { t } = require("./i18n");
 const { createImageViewer } = require("./image-viewer");
 const { createDiagramPreview } = require("./diagram-preview");
@@ -14,6 +14,7 @@ const { QUICK_ASK_VIEW_TYPE } = require("./view-type");
 const { sessionMenuEntries } = require("./session-navigation");
 const { showModelMenu } = require("./model-menu");
 const { createReferenceResolver } = require("./reference-resolution");
+const { createInternalLinks } = require("./internal-links");
 
 // The Quick Ask host seam, matching the factory convention of
 // src/obsidian-adapter.js. It builds the capability slices that Quick Ask core
@@ -93,6 +94,12 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
     const file = vault.getAbstractFileByPath(path);
     return file instanceof TFile ? file : null;
   }
+
+  const internalLinks = createInternalLinks({
+    app: plugin.app, Keymap, Menu, parseLinktext, hoverSource: viewType,
+    translate: (key, variables) => t(language, key, variables),
+    notice: message => new Notice(message),
+  });
 
   const resolveReference = createReferenceResolver({
     exactPath: path => fileOf(path)?.path ?? null,
@@ -374,7 +381,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         selectionCleanups.delete(element);
         for (const component of markdownComponents.get(element) ?? []) component.unload();
         markdownComponents.delete(element);
-        hoverParents.get(element)?.hoverPopover?.unload();
+        internalLinks.dismissHover(hoverParents.get(element));
         hoverParents.delete(element);
         element.empty();
       },
@@ -420,6 +427,10 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         });
         components.add(component);
         component.load();
+        const hoverParent = { hoverPopover: null };
+        component.register(() => internalLinks.dismissHover(hoverParent));
+        internalLinks.bind(element, { sourcePath: sourcePath ?? "", hoverParent,
+          on: (type, handler) => component.registerDomEvent(element, type, handler) });
         if (previewImages) {
           // Delegate to the answer root so delayed native image embeds work too.
           // Capture before the host's image/link handlers open another viewer.
@@ -670,7 +681,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         anchor.addEventListener("click", (event) => {
           event.preventDefault();
           event.stopPropagation();
-          void workspace.openLinkText(path, sourcePath ?? "", Keymap.isModEvent(event));
+          internalLinks.open(path, sourcePath ?? "", Keymap.isModEvent(event));
         });
         anchor.addEventListener("mouseover", event => {
           let hoverParent = hoverParents.get(previewOwner);
@@ -678,10 +689,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
             hoverParent = { hoverPopover: null };
             hoverParents.set(previewOwner, hoverParent);
           }
-          workspace.trigger("hover-link", {
-            event, source: viewType, hoverParent,
-            targetEl: anchor, linktext: path, sourcePath: sourcePath ?? "",
-          });
+          internalLinks.hover(event, anchor, path, sourcePath ?? "", hoverParent);
         });
         return anchor;
       },

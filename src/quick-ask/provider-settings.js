@@ -265,7 +265,7 @@ function providerSettings(host, SecretComponent) {
       watch(setting, () => input.setValue(selectedModel(profile()).protocol));
     } },
     { name: tr('settings.quickAsk.contextWindow.name'), desc: `${tr('providers.modelSettings')} ${tr('settings.quickAsk.contextWindow.desc')}`, render: setting => {
-      let input;
+      let input, shown = null;
       setting.addText(control => {
         input = control;
         control.inputEl.setAttribute('aria-label', `${tr('settings.quickAsk.contextWindow.name')} (K)`);
@@ -278,10 +278,19 @@ function providerSettings(host, SecretComponent) {
       });
       setting.controlEl.createSpan({ text: 'K' });
       watch(setting, () => {
-        const tokens = selectedModel(profile()).contextWindowTokens;
+        const current = profile();
+        const tokens = selectedModel(current).contextWindowTokens;
         const text = quickAskControlValue({ quickAsk: { contextWindowTokens: tokens } }, 'quickAsk.contextWindowTokens');
-        if (input.getValue() !== text) input.setValue(text);
-        setting.setErrorMessage(validContextWindowControl(text) ? '' : tr('settings.quickAsk.validation.contextWindow'));
+        // An unrelated refresh, such as model discovery finishing, keeps what
+        // the reader is typing, even an incomplete "1" on the way to "128.5".
+        // A different model, connection or saved value still shows.
+        const key = `${current.id}\n${current.selectedModelId}`;
+        const editing = input.inputEl.ownerDocument?.activeElement === input.inputEl && shown?.key === key && shown.tokens === tokens;
+        shown = { key, tokens };
+        // Keep text that already means the saved value, such as "128." while
+        // typing "128.5"; rewriting it would drop the decimal point.
+        if (!editing && input.getValue() !== text && contextWindowControlTokens(input.getValue()) !== tokens) input.setValue(text);
+        setting.setErrorMessage(validContextWindowControl(input.getValue()) ? '' : tr('settings.quickAsk.validation.contextWindow'));
       });
     } },
   ];

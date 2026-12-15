@@ -155,6 +155,10 @@ Details:
 
 In **Appearance**, adjust user/assistant bubble colors, text size and paragraph spacing. Drag the top edge of the input to resize it. Quick Ask leaves room at the bottom when a status bar overlaps its pane, unless the theme already does.
 
+#### Links to notes
+
+Links to notes in answers, explorations and moved exploration cards work like links in Obsidian's reading view. Click to open the note; Ctrl/Cmd-click or middle-click opens it in a new tab. Hover for a page preview (by default with Ctrl/Cmd held; change this under **Page preview** for Quick Ask). Right-click for the link menu, or drag the link into a note to insert it. Clicking a link to a note that does not exist shows a notice instead of creating the note.
+
 #### Formulas, diagrams and code
 
 Once an answer finishes, formulas and Mermaid code blocks use Obsidian's renderer.

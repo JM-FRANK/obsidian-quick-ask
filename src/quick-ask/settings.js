@@ -210,6 +210,14 @@ function validateQuickAskSettings(settings) {
 
 // The immutable per-session configuration snapshot. Later setting changes
 // affect new sessions only.
+// A session's capacity comes from its snapshot. An explicit null there means
+// the user cleared it, so fall back to current settings only when the
+// snapshot has no capacity field at all.
+function sessionContextWindow(config, quickAsk) {
+  if (config && Object.hasOwn(config, "contextWindowTokens")) return config.contextWindowTokens;
+  return normalizeQuickAskSettings(quickAsk).contextWindowTokens;
+}
+
 function sessionConfigSnapshot(settings, { createdAt } = {}) {
   const values = normalizeQuickAskSettings(settings);
   const provider = activeProvider(values);
@@ -286,6 +294,7 @@ module.exports = {
   baseUrlError,
   validateQuickAskSettings,
   sessionConfigSnapshot,
+  sessionContextWindow,
   redactQuickAskSettings,
 };
 

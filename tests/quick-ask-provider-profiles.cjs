@@ -1,7 +1,7 @@
 // quick-ask-suite: portable
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeQuickAskSettings, applyQuickAskPatch, sessionConfigSnapshot, redactQuickAskSettings } = require('../src/quick-ask/settings');
+const { normalizeQuickAskSettings, applyQuickAskPatch, sessionConfigSnapshot, sessionContextWindow, redactQuickAskSettings } = require('../src/quick-ask/settings');
 const { activeProvider, selectedModel } = require('../src/quick-ask/provider-profiles');
 const { discoverModels, createProviderManager } = require('../src/quick-ask/model-discovery');
 const { QuickAskSettings } = require('../release/quick-ask/settings-store');
@@ -253,6 +253,117 @@ test('native settings initialization and refresh callbacks never persist or disc
   await f.manager.run({ type: 'rename', id: 'default', name: 'Saved' });
   await f.tick(); assert.equal(f.calls.length, 0); assert.equal(f.notices.length, 0);
   f.manager.dispose();
+});
+
+test('editing the context window on the settings page saves it on the selected model', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const f = fixture(), host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager } };
+  class Control {
+    constructor() { this.value = ''; this.inputEl = { setAttribute() {} }; }
+    onChange(callback) { this.change = callback; return this; }
+    setValue(value) { this.value = value; return this; }
+    getValue() { return this.value; }
+  }
+  const row = providerSettings(host, Control).flatMap(group => group.items).find(item => item.name === 'Context window tokens');
+  let input = null, error = null;
+  const setting = { settingEl: { isConnected: true }, controlEl: { createSpan() {} }, setErrorMessage(message) { error = message; },
+    addText(callback) { input = new Control(); callback(input); return setting; } };
+  row.render(setting);
+  const capacity = () => selectedModel(activeProvider(f.store.values().quickAsk)).contextWindowTokens;
+  // A user edit, not a refresh: the callback runs outside the sync guard.
+  input.change('128.5');
+  await flush();
+  assert.equal(error, '');
+  assert.equal(capacity(), 128500);
+  input.change('');
+  await flush();
+  assert.equal(capacity(), null, 'clearing keeps only provider overflow recovery');
+  input.change('16.384');
+  await flush();
+  assert.notEqual(error, '');
+  assert.equal(capacity(), null, 'an invalid capacity is not saved');
+  f.manager.dispose();
+});
+
+test('typing a decimal capacity keeps the decimal point across a save between keystrokes', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const f = fixture(), host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager } };
+  class Control {
+    constructor() { this.value = ''; this.inputEl = { setAttribute() {} }; }
+    onChange(callback) { this.change = callback; return this; }
+    setValue(value) { this.value = value; return this; }
+    getValue() { return this.value; }
+  }
+  const row = providerSettings(host, Control).flatMap(group => group.items).find(item => item.name === 'Context window tokens');
+  let input = null;
+  const setting = { settingEl: { isConnected: true }, controlEl: { createSpan() {} }, setErrorMessage() {},
+    addText(callback) { input = new Control(); callback(input); return setting; } };
+  row.render(setting);
+  const capacity = () => selectedModel(activeProvider(f.store.values().quickAsk)).contextWindowTokens;
+  // Each keystroke is one input event; each valid value saves and refreshes the row.
+  let text = '';
+  for (const key of '128.5') {
+    text += key;
+    input.value = text;
+    input.change(text);
+    await flush(); await flush();
+    text = input.getValue();
+  }
+  assert.equal(input.getValue(), '128.5');
+  assert.equal(capacity(), 128500);
+  // A saved value that the text does not mean is still shown.
+  await f.manager.run({ type: 'model-edit', id: activeProvider(f.store.values().quickAsk).id,
+    modelId: activeProvider(f.store.values().quickAsk).selectedModelId, patch: { contextWindowTokens: 64000 } });
+  await flush();
+  assert.equal(input.getValue(), '64');
+  f.manager.dispose();
+});
+
+test('an unrelated refresh keeps an incomplete capacity while the field has focus', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const f = fixture(), host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager } };
+  const doc = { activeElement: null };
+  class Control {
+    constructor() { this.value = ''; this.inputEl = { setAttribute() {}, ownerDocument: doc }; }
+    onChange(callback) { this.change = callback; return this; }
+    setValue(value) { this.value = value; return this; }
+    getValue() { return this.value; }
+  }
+  const row = providerSettings(host, Control).flatMap(group => group.items).find(item => item.name === 'Context window tokens');
+  let input = null;
+  const setting = { settingEl: { isConnected: true }, controlEl: { createSpan() {} }, setErrorMessage() {},
+    addText(callback) { input = new Control(); callback(input); return setting; } };
+  row.render(setting);
+  const id = () => activeProvider(f.store.values().quickAsk).id;
+  const modelId = () => activeProvider(f.store.values().quickAsk).selectedModelId;
+  assert.equal(input.getValue(), '200');
+  doc.activeElement = input.inputEl;
+  input.value = '1';
+  input.change('1');
+  // Too small to save; discovery or a rename finishing refreshes the row.
+  await f.manager.run({ type: 'rename', id: id(), name: 'Renamed' });
+  await flush();
+  assert.equal(input.getValue(), '1');
+  // A change of the saved value is shown even while focused.
+  await f.manager.run({ type: 'model-edit', id: id(), modelId: modelId(), patch: { contextWindowTokens: 64000 } });
+  await flush();
+  assert.equal(input.getValue(), '64');
+  // Without focus, a refresh restores the saved value over incomplete text.
+  input.value = '1';
+  doc.activeElement = null;
+  await f.manager.run({ type: 'rename', id: id(), name: 'Again' });
+  await flush();
+  assert.equal(input.getValue(), '64');
+  f.manager.dispose();
+});
+
+test('a session keeps its own unconfigured capacity and falls back only when it has none', () => {
+  const current = { baseUrl: 'https://one.test/v1', secretId: 'one', model: 'a', contextWindowTokens: 64000 };
+  assert.equal(sessionContextWindow({ contextWindowTokens: null }, current), null, 'an explicit null means no configured capacity');
+  assert.equal(sessionContextWindow({ contextWindowTokens: 128000 }, current), 128000);
+  assert.equal(sessionContextWindow({ model: 'a' }, current), 64000, 'a snapshot without the field uses current settings');
+  assert.equal(sessionContextWindow(undefined, current), 64000);
+  assert.equal(sessionContextWindow({ model: 'a' }, { ...current, contextWindowTokens: null }), null);
 });
 
 test('provider search mode is a manual two-choice preference, defaults to mixed and survives export', () => {

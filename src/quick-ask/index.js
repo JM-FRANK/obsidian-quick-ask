@@ -2,7 +2,7 @@ const { estimateText } = require("./tokens");
 const { createProfileManager, normalizeProfiles, activeProfile, profileName } = require("./profiles");
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
-const { normalizeQuickAskSettings } = require("./settings");
+const { normalizeQuickAskSettings, sessionContextWindow } = require("./settings");
 const { QuickAskSessionStore, parseLog, isSupportedSession, isWritableSession, hasUnknownSchema } = require("./sessions");
 const { Plugin, ItemView, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
@@ -224,8 +224,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     getContextBudget: (path, sessionId) => {
       if (!sessionId) return true;
       const snapshot = conversation.snapshot(sessionId);
-      const capacity = snapshot?.config?.contextWindowTokens
-        ?? normalizeQuickAskSettings(settings().quickAsk).contextWindowTokens;
+      const capacity = sessionContextWindow(snapshot?.config, settings().quickAsk);
       if (!Number.isInteger(capacity) || capacity <= 0) return true;
       const tracked = trackerFor(sessionId).trackedFiles().find((file) => file.path === path);
       const estimate = tracked?.observedRawText ? estimateText(tracked.observedRawText) : 0;

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 — Exploration transfers and note links
 
 ### Changed
 
@@ -10,6 +10,8 @@
 
 ### Fixed
 
+- Editing a model's context window in Quick Ask settings now saves. Since connection profiles were added, the field showed the new value but kept the old one. Existing conversations keep the capacity they started with; new conversations use the new value.
+- Links to notes in answers, explorations and moved exploration cards now work like links in Obsidian's reading view: click or middle-click to open, Ctrl/Cmd-hover for a page preview, right-click for the link menu, or drag into a note. Clicking a link to a note that does not exist shows a notice instead of creating the note.
 - A collapsed transfer card under a short question no longer overlaps the note name with the turn count. The card widens to fit its label, and a long note name ends in an ellipsis.
 
 ### Compatibility

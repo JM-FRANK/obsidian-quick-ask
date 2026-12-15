@@ -26,7 +26,7 @@ const { renderTurn, renderContextEnvelope, renderSearchState, RENDERER_VERSION, 
 const { createContextProjection } = require('./context-projection');
 const { withSelectionUnits } = require('./selection-position');
 const { acceptedExplorations } = require('./selection-transfer');
-const { validateQuickAskSettings, normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS } = require("./settings");
+const { validateQuickAskSettings, normalizeQuickAskSettings, sessionContextWindow, ANSWER_RESERVE_TOKENS } = require("./settings");
 const { createToolLoop, TOOL_NAMES } = require("./tool-loop");
 const { createToolExecutor, GET_IMAGE_TOOL } = require("./tool");
 const { createAbortController } = require("./transport");
@@ -939,9 +939,7 @@ function createConversation(options) {
       // Without a configured capacity, a provider-reported context-window
       // overflow is the only signal: compact once, then retry the unchanged
       // request exactly once. A second overflow keeps the question retryable.
-      const capacityConfigured = capacityBudget(
-        state.config?.contextWindowTokens ?? normalizeQuickAskSettings(getSettings()?.quickAsk).contextWindowTokens,
-      ).configured;
+      const capacityConfigured = capacityBudget(sessionContextWindow(state.config, getSettings()?.quickAsk)).configured;
       if (error.code === "CONTEXT_OVERFLOW" && !capacityConfigured && !state.overflowRecoveryDone) {
         state.overflowRecoveryDone = true;
         const compaction = await compactSession(state, { reason: "overflow" });

@@ -26,6 +26,10 @@ From 1.1.1 on, older versions handle newer data as follows:
 
 Writers must declare an incompatible feature in `session/features` before writing any record that depends on it, and must never change the meaning of an existing field.
 
+### Going back from 1.1.2 to 1.1.1
+
+1.1.1 opens 1.1.2 conversations normally. An exploration transfer with several branches appears there as a single thread, and question-only ancestors count as turns with empty answers. Resending uses the saved text, so the model still receives the branch structure, and note access and withdrawal still work.
+
 ### Going back from 1.1.1 to 1.1.0
 
 1.1.0 predates these rules, so going back has known limits:
@@ -40,7 +44,7 @@ Writers must declare an incompatible feature in `session/features` before writin
 
 In the standalone repository, `npm test` runs the portable suites: logic, editor-state and host-stub tests. Upstream CI runs `npm run test:quick-ask-core`, which adds upstream-only tests such as sidebar state and DOM structure on offline test doubles, and `npm run test:quick-ask-distribution` for module isolation, settings persistence, identities and source export. None of these needs a browser, Obsidian or a live AI provider. Release preparation adds version/manifest/lock/provenance and packaging checks. Builds use pinned dependencies and committed lockfiles. CI runs on Ubuntu with Node.js 22. Local builds and source tests require Node.js 22.12+ for synchronous loading of tokenx ESM; installed plugins use its bundled CommonJS factory.
 
-Before a patch release, the maintainer completes the compatibility checklist in the upstream `docs/development/branch-management.md` and, from an upstream checkout with Git history, runs `node scripts/quick-ask-replay-previous.cjs <previous-release-commit>`. That check replays conversations written by the current code with the previous release's code, covering the next Responses request after connection switches and compaction with both official compaction and fallback summaries; it does not cover every conversation shape. Results are recorded in the release ticket.
+Before a patch release, the maintainer completes the compatibility checklist in the upstream `docs/development/branch-management.md` and, from an upstream checkout with Git history, runs `node scripts/quick-ask-replay-previous.cjs <previous-release-commit>`. That check replays conversations written by the current code with the previous release's code, covering the next Responses request after connection switches and compaction with both official compaction and fallback summaries; it does not cover every conversation shape. A clean check needs no write-up; a problem it finds is recorded in the ticket that introduced it.
 
 These checks do not open Obsidian or send a request to an actual AI provider, and they do not establish a Windows/macOS/Linux UI acceptance matrix.
 

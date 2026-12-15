@@ -51,4 +51,4 @@ function quickAskControlPatch(key, value) {
   return patch;
 }
 
-module.exports = { quickAskControlValue, quickAskControlPatch, validContextWindowControl };
+module.exports = { contextWindowControlTokens, quickAskControlValue, quickAskControlPatch, validContextWindowControl };
