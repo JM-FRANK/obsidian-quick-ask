@@ -6,6 +6,11 @@
 
 - Dropping a note exploration on a sidebar conversation now uses the same scope as Markdown export at drag start. Move the current answer path, selected tree nodes or the whole tree. Expanded cards show how branches connect and mark question-only ancestors. The preview and card count only completed answers.
 - New transfers skip unfinished answers, including partial answers from stopped or failed requests. They no longer add `[answer interrupted]` or `[answer incomplete]`. Previously saved transfers keep their original text.
+- Explorations now follow the sidebar's formatting rules for math and Mermaid diagrams, including the invitation to draw a diagram when it helps. Like the sidebar, they never claim to have changed your notes.
+
+### Fixed
+
+- A collapsed transfer card under a short question no longer overlaps the note name with the turn count. The card widens to fit its label, and a long note name ends in an ellipsis.
 
 ### Compatibility
 

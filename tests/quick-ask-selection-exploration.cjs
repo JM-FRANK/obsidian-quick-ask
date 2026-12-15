@@ -7,7 +7,8 @@ const { createSelectionExploration } = require("../src/quick-ask/selection-explo
 const { createSelectionStore, createSelectionHistory, measureBytes, createByteMeter, utf8Length, countUtf8Bytes, SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES } = require("../src/quick-ask/selection-state");
 const { highlightSlot } = require("../src/quick-ask/selection-popup");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS } = require("../src/quick-ask/selection-prompts");
-const { renderContextEnvelope, RENDERER_VERSION } = require("../src/quick-ask/prompt-renderer");
+const { buildInstructions, renderContextEnvelope, RENDERER_VERSION } = require("../src/quick-ask/prompt-renderer");
+const { CONVERSATION_INSTRUCTIONS } = require("../src/quick-ask/selection-conversation-prompts");
 const { withSelectionUnits } = require("../src/quick-ask/selection-position");
 const { applyQuickAskPatch, normalizeQuickAskSettings } = require("../src/quick-ask/settings");
 const { createContextTracker } = require("../src/quick-ask/tracking");
@@ -244,6 +245,18 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.match(ANSWER_INSTRUCTIONS, /<quick_ask_context>.*"N \| ".*start_line.*start_unit.*line_origin/);
     assert.match(ANSWER_INSTRUCTIONS, /Unless explicitly requested by the user, you must not include any line-number-related information in your responses\./);
     assert.doesNotMatch(ANSWER_INSTRUCTIONS, /get-full-file|\bdiffs?\b/i);
+    // Explorations carry the sidebar's format and read-only sentences word for word.
+    const sidebar = buildInstructions({ rendererVersion: RENDERER_VERSION });
+    const shared = [
+      'Use Obsidian math syntax: `$...$` inline, `$$...$$` on separate lines for display equations. Use code formatting only for LaTeX source.',
+      'When a diagram would help explain your answer, use a fenced code block with the language identifier `mermaid` and valid Mermaid syntax. Keep the diagram definition self-contained. Do not introduce diagrams when they are unnecessary.',
+      'In Mermaid, use `$$...$$` for math; quote flowchart labels containing math.',
+      'Quick Ask is read-only: it cannot create, modify, rename, or delete Vault files, and you must never claim to have changed anything in the Vault.',
+    ];
+    for (const sentence of shared) {
+      assert.ok(sidebar.includes(sentence));
+      for (const instructions of [ANSWER_INSTRUCTIONS, CONVERSATION_INSTRUCTIONS]) assert.ok(instructions.includes(sentence));
+    }
     assert.equal(reads, 1);
     assert.deepEqual([...files], original);
   });

@@ -2208,7 +2208,8 @@ button.scholar-quick-ask-effort-trigger {
   border-bottom-right-radius: 2px;
 }
 /* Selection Exploration transfer (QA-054). The pending row and the history
-   card share one label: the note name, then a muted kind and size. */
+   card share one label: the note name, then a muted kind and size. A long
+   name ends in an ellipsis so the kind and size always stay readable. */
 .scholar-quick-ask-transfer-icon {
   display: flex;
   flex: 0 0 auto;
@@ -2223,20 +2224,20 @@ button.scholar-quick-ask-effort-trigger {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
-  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 32px)), transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 32px)), transparent);
 }
-.scholar-quick-ask-transfer-name { flex: 0 1 auto; min-width: 0; color: var(--text-normal); }
+.scholar-quick-ask-transfer-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text-normal); }
 .scholar-quick-ask-transfer-meta { flex: 0 0 auto; color: var(--text-faint); font-size: var(--font-ui-smaller); }
 
 /* Composer: the row follows File Rows, centred because it has one line. */
 .scholar-quick-ask-transfer-pending { align-items: center; }
 
-/* History: a chip in the question's turn, sized by the question like the
-   quoted-selection chips, and widened to the whole turn while open. */
+/* History: a chip in the question's turn. Unlike a long quote, the label is
+   short, so a closed card fits its label (up to 22em) and is never narrower
+   than the question; it widens to the whole turn while open. */
 .scholar-quick-ask-transfer-card {
-  width: 0;
-  min-width: max(100%, 14em);
+  width: max-content;
+  max-width: 22em;
+  min-width: 100%;
   box-sizing: border-box;
   border-radius: 12px;
   --scholar-transfer-surface: color-mix(in oklch, var(--scholar-user-bubble-tint, var(--color-blue)) 6%, var(--scholar-bubble-base));
@@ -2245,7 +2246,7 @@ button.scholar-quick-ask-effort-trigger {
   line-height: 1.5;
 }
 .scholar-quick-ask-user-turn.has-open-transfer { width: 90%; }
-.scholar-quick-ask-transfer-card[open] { width: 100%; }
+.scholar-quick-ask-transfer-card[open] { width: 100%; max-width: none; }
 .scholar-quick-ask-transfer-summary {
   display: flex;
   align-items: center;

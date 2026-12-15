@@ -4,7 +4,10 @@
 // writes the input messages. Explorations live only in memory, so no
 // historical versions are kept: changing a block changes every new request.
 
-const { RENDERER_VERSION, SELECTION_QUESTION, renderContextEnvelope } = require("./prompt-renderer");
+const {
+  LATEX_INSTRUCTIONS, MERMAID_INSTRUCTIONS, MERMAID_MATH_INSTRUCTIONS, READ_ONLY_INSTRUCTIONS,
+  RENDERER_VERSION, SELECTION_QUESTION, renderContextEnvelope,
+} = require("./prompt-renderer");
 
 const SUGGESTIONS_MARKER = "<!--QA_SUGGESTIONS-->";
 
@@ -12,8 +15,12 @@ const SUGGESTIONS_MARKER = "<!--QA_SUGGESTIONS-->";
 const ROLE_INSTRUCTIONS = "Help the reader understand the selected passage or follow-up in the context of their Markdown note.";
 const TASK_INSTRUCTIONS = "For a selection, explain what it means here, why it exists or is used, and how to apply it where relevant. For a follow-up question, answer it directly.";
 const LANGUAGE_INSTRUCTIONS = "Use the language of the note, or the language of the question if the reader explicitly asks in another language.";
-const STYLE_INSTRUCTIONS = "Be concise and specific. State what is uncertain. Do not invent history or claim to have searched the web.";
-const FORMAT_INSTRUCTIONS = "Return Markdown. Use $...$ for inline math and $$...$$ for display math. In Mermaid, use $$...$$ for math and quote flowchart labels containing math.";
+// The read-only sentence is the sidebar's own: an exploration cannot change
+// the Vault either, and must not claim to.
+const STYLE_INSTRUCTIONS = `Be concise and specific. State what is uncertain. Do not invent history or claim to have searched the web. ${READ_ONLY_INSTRUCTIONS}`;
+// Math and diagram rules are the sidebar's own sentences, so both surfaces
+// format answers alike.
+const FORMAT_INSTRUCTIONS = `Return Markdown. ${LATEX_INSTRUCTIONS} ${MERMAID_INSTRUCTIONS} ${MERMAID_MATH_INSTRUCTIONS}`;
 // The answer carries its own suggestions after the marker; splitSelectionAnswer
 // and parseSuggestions below are the parsing half of this contract.
 const SUGGESTION_PROTOCOL_INSTRUCTIONS = `After the answer, on a new line, write ${SUGGESTIONS_MARKER} followed by a JSON array of exactly three distinct, short follow-up questions grounded in this answer. Use the answer's language. Do not wrap the array in a code fence.`;
