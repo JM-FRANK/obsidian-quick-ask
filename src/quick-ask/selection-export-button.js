@@ -4,24 +4,37 @@
 // drag to the sidebar conversation, which moves the exploration there.
 // Clicking copies the same Markdown. The plugin writes no file either way.
 //
-// `exportNote()` returns { markdown, count } for what the popup currently
-// shows (the answer path, or the tree selection), with an empty markdown when
-// nothing can be exported. It runs only when the reader drags or copies.
+// Only a note exploration offers a transfer alongside its Markdown. Keep the
+// capture for the drag only, including when the popup closes before dragend.
 
-function createExportButton({ parent, ui, translate, exportNote, canTransfer = false }) {
+function createExportButton({ parent, ui, translate, exportNote, explorationDrag, onTransfer }) {
   const doc = parent.ownerDocument;
   const button = ui.createEl(parent, "button", { cls: "clickable-icon scholar-quick-ask-exploration-export",
     attributes: { type: "button", draggable: "true" } });
   ui.setIcon(button, "file-input");
   let ghost = null;
+  let captured = null;
+  const dragOffer = {
+    get blocked() { return !captured; },
+    transfer(sessionId) {
+      if (captured) void onTransfer(captured, sessionId);
+    },
+  };
 
   function removeGhost() {
     ghost?.remove();
     ghost = null;
   }
 
+  function endDrag() {
+    captured = null;
+    if (explorationDrag.get() === dragOffer) explorationDrag.clear();
+    removeGhost();
+    button.classList.remove("is-dragging");
+  }
+
   button.addEventListener("dragstart", event => {
-    const { markdown, count } = exportNote();
+    const { markdown, count, captured: transfer } = exportNote({ drag: true });
     if (!markdown || !event.dataTransfer) {
       event.preventDefault();
       return;
@@ -39,14 +52,15 @@ function createExportButton({ parent, ui, translate, exportNote, canTransfer = f
     event.dataTransfer.setDragImage(ghost, 12, 12);
     doc.defaultView.requestAnimationFrame(removeGhost);
     button.classList.add("is-dragging");
+    if (onTransfer && !event.defaultPrevented) {
+      captured = transfer;
+      explorationDrag.set(dragOffer);
+    }
   });
-  button.addEventListener("dragend", () => {
-    removeGhost();
-    button.classList.remove("is-dragging");
-  });
+  button.addEventListener("dragend", endDrag);
 
   button.addEventListener("click", () => {
-    const { markdown } = exportNote();
+    const { markdown } = exportNote({ drag: false });
     if (!markdown) return;
     void ui.writeClipboard(markdown, button).then(() => ui.notice(translate("explore.export.copied")))
       .catch(() => ui.notice(translate("composer.copyFailed")));
@@ -57,11 +71,11 @@ function createExportButton({ parent, ui, translate, exportNote, canTransfer = f
     // `scope` is "path", "tree" or "selection"; `count` is the selection size.
     // Only a note exploration can be dropped on the sidebar conversation.
     describe(scope, count = 0) {
-      const label = `${translate(`explore.export.${scope}`, { count })}\n${translate(canTransfer ? "explore.export.hintTransfer" : "explore.export.hint")}`;
+      const label = `${translate(`explore.export.${scope}`, { count })}\n${translate(onTransfer ? "explore.export.hintTransfer" : "explore.export.hint")}`;
       button.setAttribute("aria-label", label);
       ui.setTooltip(button, label);
     },
-    dispose: removeGhost,
+    dispose: endDrag,
   };
 }
 

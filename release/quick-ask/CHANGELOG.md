@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Dropping a note exploration on a sidebar conversation now uses the same scope as Markdown export at drag start. Move the current answer path, selected tree nodes or the whole tree. Expanded cards show how branches connect and mark question-only ancestors. The preview and card count only completed answers.
+- New transfers skip unfinished answers, including partial answers from stopped or failed requests. They no longer add `[answer interrupted]` or `[answer incomplete]`. Previously saved transfers keep their original text.
+
+### Compatibility
+
+- Quick Ask 1.1.1 can read and resend these transfers. It displays branches as a single thread and counts question-only ancestors as turns with empty answers. The model still receives the saved text, and note access and withdrawal still work.
+
 ## 1.1.1 — Sidebar explorations, note export and model switching
 
 ### Added

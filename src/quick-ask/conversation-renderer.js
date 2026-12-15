@@ -6,7 +6,7 @@ const { formatTokens } = require("./tokens");
 const { createToolHistoryView } = require("./tool-history-view");
 const { processParts } = require("./turn-process");
 const { safeSourceUrl } = require("./web-search");
-const { explorationTitle } = require("./selection-transfer");
+const { explorationTitle, explorationTurnCount, hasExplorationBranches } = require("./selection-transfer");
 const { REASONING_LEVELS } = require("./reasoning");
 const { STUDY_PROFILE_ID } = require("./profiles");
 
@@ -117,8 +117,7 @@ function createConversationRenderer({
   }
 
   // Collapsed, a transfer reads like the quoted-selection chips beside it.
-  // Opened, it shows the branch as one thread: each step's quote, the typed
-  // question if there was one, and the answer. Answers render on first open.
+  // Render the stored turns in message order only on first open.
   function renderTransferCards(turn, entries, generation) {
     for (const entry of entries) {
       const card = ui.createEl(turn, "details", { cls: "scholar-quick-ask-transfer-card" });
@@ -127,7 +126,7 @@ function createConversationRenderer({
       const title = ui.createEl(summary, "span", { cls: "scholar-quick-ask-transfer-title" });
       ui.createEl(title, "span", { cls: "scholar-quick-ask-transfer-name", text: explorationTitle(entry.path) });
       ui.createEl(title, "span", { cls: "scholar-quick-ask-transfer-meta",
-        text: translate("explore.transfer.meta", { count: entry.turns.length }) });
+        text: translate("explore.transfer.meta", { count: explorationTurnCount(entry.turns) }) });
       ui.setIcon(ui.createEl(summary, "span", { cls: "scholar-quick-ask-transfer-chevron", attributes: { "aria-hidden": "true" } }), "chevron-right");
       summary.setAttribute("aria-label", translate("explore.transfer.title", { name: entry.path }));
       ui.setTooltip?.(summary, entry.path);
@@ -144,18 +143,49 @@ function createConversationRenderer({
     }
   }
 
+  let locateTimer = null;
+  let locatedStep = null;
+  function locateTransferStep(item) {
+    if (!item) return;
+    const win = item.ownerDocument?.defaultView ?? globalThis;
+    const reduced = win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    item.scrollIntoView?.({ block: "nearest", behavior: reduced ? "auto" : "smooth" });
+    if (locateTimer !== null) win.clearTimeout(locateTimer);
+    locatedStep?.classList.remove("is-located");
+    locatedStep = item;
+    item.classList.add("is-located");
+    locateTimer = win.setTimeout(() => { item.classList.remove("is-located"); locateTimer = null; }, 1600);
+  }
+
   function paintTransferThread(card, entry, generation) {
-    const thread = ui.createEl(card, "ol", { cls: "scholar-quick-ask-transfer-thread" });
-    for (const step of entry.turns) {
+    const branched = hasExplorationBranches(entry.turns);
+    const thread = ui.createEl(card, "ol", { cls: branched ? "scholar-quick-ask-transfer-thread is-branched" : "scholar-quick-ask-transfer-thread" });
+    const items = [];
+    for (const [index, step] of entry.turns.entries()) {
       const item = ui.createEl(thread, "li", { cls: "scholar-quick-ask-transfer-step" });
+      items.push(item);
       const user = ui.createEl(item, "div", { cls: "scholar-quick-ask-transfer-user" });
       labelMessageRole(user, "user");
+      if (branched) {
+        ui.createEl(item, "span", { cls: "scholar-quick-ask-transfer-index", text: String(index + 1),
+          attributes: { "aria-label": translate("explore.transfer.turn", { index: index + 1 }) } });
+        // The rail already shows a parent directly above; only a jump needs a chip.
+        if (step.parent != null && step.parent !== index) {
+          const chip = ui.createEl(user, "button", { cls: "scholar-quick-ask-transfer-ref", text: `\u21b3 ${step.parent}`,
+            attributes: { type: "button", "aria-label": translate("explore.transfer.goTo", { index: step.parent }) } });
+          chip.addEventListener("click", () => locateTransferStep(items[step.parent - 1]));
+        }
+      }
       if (step.quote != null) {
         const quote = ui.createEl(user, "div", { cls: "scholar-quick-ask-transfer-quote" });
         ui.setIcon(ui.createEl(quote, "span", { cls: "scholar-quick-ask-history-selection-icon", attributes: { "aria-hidden": "true" } }), "quote");
         ui.createEl(quote, "span", { text: step.quote.replace(/\s+/g, " ").trim() });
       }
       if (step.question != null) ui.createEl(user, "div", { cls: "scholar-quick-ask-transfer-question", text: step.question });
+      if (step.skeleton === true) {
+        item.classList.add("is-skeleton");
+        continue;
+      }
       const answer = ui.createEl(item, "div", { cls: "scholar-quick-ask-transfer-answer" });
       labelMessageRole(answer, "assistant");
       const body = ui.createEl(answer, "div", { cls: "scholar-quick-ask-message-body" });

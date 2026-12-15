@@ -205,15 +205,17 @@ Details: the exploration sends the conversation's questions, the passages attach
 
 - **Drag it into a note or the sidebar's input** to insert it where you drop it; Ctrl+Z undoes the insert.
 - **Click it** to copy the Markdown, for example in Reading view, which does not accept drops.
-- **Drag a note exploration onto the sidebar conversation** to move the current branch into the open conversation. A conversation with no questions yet also takes the exploration's model and reasoning effort, as a new one would. Explorations started from the sidebar can't be moved into a conversation.
+- **Drag a note exploration onto the sidebar conversation** to add the same questions and answers to the open conversation. A conversation with no questions yet also takes the exploration's model and reasoning effort, as a new one would. Explorations started from the sidebar can't be moved into a conversation.
 
 Quick Ask never writes the file itself. To export into another note, **Pin** the popup before switching, or open both notes side by side.
 
-What is exported:
+The same scope applies to Markdown and sidebar transfers. Dragging fixes the scope when you pick up the icon.
 
 - In the answer view, the current branch, from the first question to the answer you are viewing.
 - In the tree view, the nodes you selected, or the whole tree when nothing is selected. Drag on empty space to select the nodes the box touches; Ctrl-click (Cmd-click on macOS) adds or removes one node; Shift-click selects every node between it and the last one you picked; Space selects the focused node and Esc clears the selection.
-- Ancestors of selected nodes come along automatically and appear lighter in the tree; they export their question only. Click a lighter node to export its answer too.
+- Unselected ancestors appear lighter in the tree. They contribute only their question and any passage it quotes. Click a lighter node to include its answer too.
+- Only finished answers count in the drag preview and sidebar card. Pending, running, stopped and failed answers are skipped, even if some text has arrived. You can still move other finished answers. If none have finished in this scope, Quick Ask cancels the drag.
+- Expand a saved card to read the questions and answers. When you move several branches or skip an ancestor, the card numbers the turns in the order you asked them. **From turn** identifies the parent and **Question only** marks a missing answer.
 
 Details:
 
@@ -232,7 +234,7 @@ Details:
 
 Explorations themselves stay in memory and are never written to disk; quitting Obsidian or disabling Quick Ask clears them. Closing a secondary Obsidian window moves its explorations to the tray, where you can restore them in another window. To keep an answer, export it or copy it into a note.
 
-A branch you move into a sidebar conversation is the exception: it becomes part of that conversation's history and is saved locally like the rest of it. Once moved, the model can also read the original note's full text in that conversation when it needs to.
+A transfer waits above the sidebar input until you send a question. You can remove it there. If it exceeds the conversation’s context window, the full card stays pending. Once the request is accepted and saved, the transfer becomes part of local conversation history and the model can read the original note on demand. Withdrawing that question restores the pending card and removes the access granted by that transfer.
 
 Each exploration holds up to **8 MiB** of text, and all explorations together up to **32 MiB**. At either limit, new questions are refused with a message until you close an exploration. A draft you were typing is kept.
 

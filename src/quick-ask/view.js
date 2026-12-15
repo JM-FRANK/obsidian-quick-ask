@@ -16,7 +16,7 @@ const { conversationFromRecords, questionFromInput, messageKey } = require("./co
 const { switchEntries } = require("./session-switch");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
-const { explorationTitle } = require("./selection-transfer");
+const { explorationTitle, explorationTurnCount } = require("./selection-transfer");
 const { MIN_INPUT_HEIGHT, inputHeight, draggedInputHeight, availableInputHeight } = require("./composer-layout");
 const {
   createPendingContext, addFile, addSelection, removeFile, removeSelection, removeExplorations,
@@ -657,7 +657,7 @@ class QuickAskView {
         attributes: { "aria-label": this.t(this.getSettings(), "explore.transfer.title", { name: transfer.path }) } });
       ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-name", text: explorationTitle(transfer.path) });
       ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-meta",
-        text: this.t(this.getSettings(), "explore.transfer.meta", { count: transfer.turns.length }) });
+        text: this.t(this.getSettings(), "explore.transfer.meta", { count: explorationTurnCount(transfer.turns) }) });
       ui.setTooltip?.(label, transfer.path);
       const remove = ui.createEl(row, "button", {
         cls: "scholar-quick-ask-remove",

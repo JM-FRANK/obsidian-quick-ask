@@ -2268,7 +2268,7 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-transfer-chevron svg { width: 14px; height: 14px; }
 .scholar-quick-ask-transfer-card[open] .scholar-quick-ask-transfer-chevron { transform: rotate(90deg); }
 
-/* The branch as one thread: a rail with a node per question. */
+/* A single list in transfer order, with a node per question. */
 .scholar-quick-ask-transfer-thread {
   margin: 2px 0 0;
   padding: 0 10px 10px;
@@ -2323,6 +2323,72 @@ button.scholar-quick-ask-effort-trigger {
   overflow: hidden;
 }
 .scholar-quick-ask-transfer-question { color: var(--text-normal); font-weight: var(--font-medium); }
+.scholar-quick-ask-transfer-step.is-skeleton .scholar-quick-ask-transfer-question,
+.scholar-quick-ask-transfer-step.is-skeleton .scholar-quick-ask-transfer-quote {
+  color: var(--text-faint);
+  font-weight: normal;
+}
+/* Several branches: the rail node carries the turn number. A skeleton step was
+   not selected and only completes the path, so it recedes. */
+/* The transition sits on the step, not on .is-located, so the highlight
+   fades out as well as in. */
+.scholar-quick-ask-transfer-thread.is-branched .scholar-quick-ask-transfer-step {
+  padding-left: 24px;
+  border-radius: 8px;
+  transition: background-color 600ms ease;
+}
+.scholar-quick-ask-transfer-thread.is-branched .scholar-quick-ask-transfer-step::before { display: none; }
+.scholar-quick-ask-transfer-thread.is-branched .scholar-quick-ask-transfer-step:not(:last-child)::after { top: 24px; bottom: -8px; left: 7px; z-index: 1; }
+.scholar-quick-ask-transfer-index {
+  position: absolute;
+  top: 8px;
+  left: 0;
+  min-width: 15px;
+  height: 15px;
+  box-sizing: border-box;
+  padding: 0 3px;
+  border: 1.5px solid color-mix(in oklch, var(--scholar-user-bubble-tint, var(--color-blue)) 55%, var(--text-faint));
+  border-radius: 8px;
+  background: var(--scholar-transfer-surface);
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 12px;
+  text-align: center;
+  z-index: 1;
+}
+.scholar-quick-ask-transfer-step.is-skeleton .scholar-quick-ask-transfer-index {
+  border-style: dashed;
+  border-color: var(--background-modifier-border);
+  color: var(--text-faint);
+}
+.scholar-quick-ask-transfer-thread.is-branched .scholar-quick-ask-transfer-step.is-skeleton { padding-top: 2px; }
+.scholar-quick-ask-transfer-thread.is-branched .scholar-quick-ask-transfer-step.is-skeleton .scholar-quick-ask-transfer-index { top: 4px; }
+.scholar-quick-ask-transfer-step.is-skeleton .scholar-quick-ask-transfer-quote > span:last-child { -webkit-line-clamp: 1; }
+/* button: Obsidian's button:not(.clickable-icon) would otherwise restore its fill and shadow. */
+button.scholar-quick-ask-transfer-ref {
+  align-self: flex-start;
+  height: auto;
+  margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  /* A lighter take on the theme's button: a faint fill and soft shadow, so it
+     reads as clickable without outshining the turn's text. */
+  box-shadow: 0 0 0 1px color-mix(in oklch, var(--text-normal) 7%, transparent),
+    0 1px 1px color-mix(in oklch, var(--text-normal) 6%, transparent);
+  background: color-mix(in oklch, var(--background-primary) 55%, transparent);
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.5;
+  cursor: pointer;
+}
+button.scholar-quick-ask-transfer-ref:hover,
+button.scholar-quick-ask-transfer-ref:focus-visible {
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+}
+button.scholar-quick-ask-transfer-ref:focus-visible { outline: 1px solid color-mix(in oklch, var(--interactive-accent) 60%, transparent); outline-offset: 0; }
+.scholar-quick-ask-transfer-step.is-located { background: color-mix(in oklch, var(--interactive-accent) 14%, transparent); }
 .scholar-quick-ask-transfer-answer {
   margin-top: 6px;
   padding: 8px 10px;
@@ -2332,7 +2398,8 @@ button.scholar-quick-ask-effort-trigger {
   overflow-wrap: anywhere;
 }
 @media (prefers-reduced-motion: reduce) {
-  .scholar-quick-ask-transfer-chevron { transition: none; }
+  .scholar-quick-ask-transfer-chevron,
+  .scholar-quick-ask-transfer-thread.is-branched .scholar-quick-ask-transfer-step { transition: none; }
 }
 
 /* The take-out icon ends the path row: dragged into a note or the sidebar

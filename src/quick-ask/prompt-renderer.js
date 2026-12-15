@@ -89,12 +89,12 @@ const ELEMENT_RENDERERS = {
     const body = turns.map((turn, index) => {
       const quote = index === 0
         ? ELEMENT_RENDERERS.selection({ path, text: turn.quote, ...position }, rendererVersion, positionVersion)
-        : turn.quote == null ? "" : `<answer_quote turn="${index}">${turn.quote}</answer_quote>`;
+        : turn.quote == null ? "" : `<answer_quote turn="${turn.parent ?? index}">${turn.quote}</answer_quote>`;
       const user = [quote, turn.question ?? SELECTION_QUESTION].filter(Boolean).join("\n");
-      return element(`<turn index="${index + 1}">`, [
-        element("<user>", user, "</user>"),
-        element("<assistant>", turn.answer, "</assistant>"),
-      ].join("\n"), "</turn>");
+      const parent = turn.parent == null ? "" : ` parent="${turn.parent}"`;
+      const parts = [element("<user>", user, "</user>")];
+      if (turn.skeleton !== true) parts.push(element("<assistant>", turn.answer, "</assistant>"));
+      return element(`<turn index="${index + 1}"${parent}>`, parts.join("\n"), "</turn>");
     }).join("\n");
     return element(`<context_exploration path="${pathAttribute(path)}">`, body, "</context_exploration>");
   },

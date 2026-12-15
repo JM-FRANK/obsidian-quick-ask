@@ -235,43 +235,23 @@ function createSelectionPopup({
   treeIcon(treeButton);
   ui.setTooltip(treeButton, translate("explore.tree.toggle"));
   const crumbs = create(nav, "div", "scholar-quick-ask-exploration-crumbs");
-  // One button takes the exploration out of the popup, at the end of the path
-  // it exports. Dropped in a note or the sidebar input it inserts the export,
-  // dropped on the sidebar conversation it moves the active branch there;
-  // clicking copies the export. The export scope follows the view: the
-  // answer's path, or the tree selection.
-  let transferBlocked = false;
-  const exportButton = createExportButton({ parent: nav, ui, translate, canTransfer: Boolean(onTransfer), exportNote() {
-    const turns = history.view().turns;
-    const request = treeOpen ? { view: "tree", selected: tree.selectedIds() } : { view: "answer", activeId: history.active.id };
-    const scope = resolveExportScope(turns, request);
-    if (!scope.full.size) {
-      ui.notice(translate("explore.export.empty"));
-      return { markdown: "", count: 0 };
-    }
-    const { noteText, rootPosition } = runtime.snapshot();
-    const markdown = renderExplorationNote({ turns, scope, order: settings().quickAsk?.selectionExportOrder, path, noteText,
-      rootOffset: rootOffsetFor(noteText, rootPosition, rootText), translate, suffix: blockIdSuffix() });
-    return { markdown, count: scope.full.size };
-  } });
-  // While the icon is dragged, the sidebar can ask this panel to move its
-  // active branch into a session: the given one, or a new one when null.
-  // Only a note exploration moves into a session; a sidebar one has no
-  // way back into the conversation in this version (QA-064).
-  const dragOffer = {
-    get blocked() { return closed || transferBlocked || !onTransfer; },
-    transfer(sessionId) {
-      if (closed || transferBlocked || !onTransfer) return;
-      const captured = captureExploration(path, history.ancestors(history.active.id), runtime.snapshot().rootPosition);
-      if (!captured) return;
-      void onTransfer(captured, sessionId, runtime.selection());
+  // The Markdown, drag preview and sidebar transfer share one scope.
+  const exportButton = createExportButton({ parent: nav, ui, translate, explorationDrag,
+    onTransfer: onTransfer && ((captured, sessionId) => onTransfer(captured, sessionId, runtime.selection())),
+    exportNote({ drag }) {
+      const turns = history.view().turns;
+      const request = treeOpen ? { view: "tree", selected: tree.selectedIds() } : { view: "answer", activeId: history.active.id };
+      const scope = resolveExportScope(turns, request);
+      if (!scope.full.size) {
+        ui.notice(translate("explore.export.empty"));
+        return { markdown: "", count: 0 };
+      }
+      const { noteText, rootPosition } = runtime.snapshot();
+      const markdown = renderExplorationNote({ turns, scope, order: settings().quickAsk?.selectionExportOrder, path, noteText,
+        rootOffset: rootOffsetFor(noteText, rootPosition, rootText), translate, suffix: blockIdSuffix() });
+      const captured = drag && onTransfer ? captureExploration(path, turns, scope, rootPosition) : null;
+      return { markdown, count: scope.full.size, captured };
     },
-  };
-  exportButton.el.addEventListener("dragstart", event => {
-    if (!event.defaultPrevented && onTransfer) explorationDrag.set(dragOffer);
-  });
-  exportButton.el.addEventListener("dragend", () => {
-    if (explorationDrag.get() === dragOffer) explorationDrag.clear();
   });
   function describeExport() {
     const count = treeOpen ? tree.selectedIds().length : 0;
@@ -728,7 +708,6 @@ function createSelectionPopup({
       // A hidden button cannot keep focus; leave it on the panel instead.
       if (!stoppable && stopButton.contains(doc.activeElement)) panel.focus({ preventScroll: true });
       stopButton.hidden = !stoppable;
-      transferBlocked = running || (turn.parentId === null && turn.status === "failed" && !turn.answer.trim());
       const wasHidden = form.hidden;
       form.hidden = !completed;
       if (wasHidden && !form.hidden) syncInput();
@@ -826,7 +805,6 @@ function createSelectionPopup({
     if (closed) return;
     closed = true;
     closeModelMenu?.();
-    if (explorationDrag.get() === dragOffer) explorationDrag.clear();
     exportButton.dispose();
     runtime.close();
     stops.clear();

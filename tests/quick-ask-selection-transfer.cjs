@@ -3,8 +3,9 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EditorState } = require("@codemirror/state");
 const { captureFromState } = require("../src/quick-ask/drag-source");
+const { resolveExportScope } = require("../src/quick-ask/selection-note-export");
 const { createSelectionHistory } = require("../src/quick-ask/selection-state");
-const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, captureExploration, prepareExploration } = require("../src/quick-ask/selection-transfer");
+const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, captureExploration, prepareExploration, explorationTurnCount } = require("../src/quick-ask/selection-transfer");
 const { createPendingContext, addExploration, removeExplorations } = require("../src/quick-ask/pending-context");
 const { createConversation } = require("../src/quick-ask/conversation");
 const { createContextTracker } = require("../src/quick-ask/tracking");
@@ -31,7 +32,11 @@ function explore() {
     { status: "completed", answer: "It controls approach to equilibrium." });
   const third = history.followUp(second.id, "selection", "equilibrium", { text: "equilibrium" });
   const snapshotPosition = { startLine, startColumn, startUnit: 2, lineOrigin: "current" };
-  return { history, root, third, snapshotPosition, capture: () => captureExploration(PATH, history.ancestors(third.id), snapshotPosition) };
+  function capture(request = { view: "answer", activeId: third.id }) {
+    const { turns } = history.view();
+    return captureExploration(PATH, turns, resolveExportScope(turns, request), snapshotPosition);
+  }
+  return { history, root, second, third, capture };
 }
 
 function transfer() {
@@ -52,15 +57,117 @@ test("transfers only the selected branch and identifies the answer supplying eac
   assert.doesNotMatch(prepared.text, /Other note details|hidden|Not on this branch|<context_file /);
 });
 
-test("only a failed empty tip is omitted; stopped and failed partial answers keep their text with a marker", () => {
+test("unfinished tips never block completed ancestors or contribute partial answers", () => {
   const f = explore();
-  assert.equal(f.capture(), null);
-  Object.assign(f.third, { status: "failed", answer: "" });
-  assert.equal(f.capture().turns.length, 2);
-  Object.assign(f.third, { status: "stopped", answer: "Partial" });
-  assert.equal(f.capture().turns.at(-1).answer, "Partial\n\n[answer interrupted]");
-  Object.assign(f.third, { status: "failed", answer: "Partial" });
-  assert.equal(f.capture().turns.at(-1).answer, "Partial\n\n[answer incomplete]");
+  for (const status of ["new", "running", "stopped", "failed"]) {
+    for (const answer of ["", "Partial"]) {
+      Object.assign(f.third, { status, answer });
+      const prepared = prepareExploration(f.capture(), NOTE);
+      assert.equal(prepared.turns.length, 2);
+      assert.doesNotMatch(JSON.stringify(prepared), /Partial|answer interrupted|answer incomplete|parent=|skeleton/);
+      assert.equal(f.capture({ view: "tree", selected: [f.third.id] }), null);
+    }
+  }
+});
+
+function branches() {
+  const f = explore();
+  Object.assign(f.third, { status: "completed", answer: "Left answer" });
+  const other = f.history.followUp(0, "question", "Other branch");
+  Object.assign(other, { status: "completed", answer: "Other answer" });
+  const right = f.history.followUp(f.second.id, "question", "What about <rates>?", { text: "approach & decay" });
+  Object.assign(right, { status: "completed", answer: "Right answer" });
+  f.history.select(0);
+  return { ...f, right, captureTree: selected => f.capture({ view: "tree", selected }) };
+}
+
+function treeTransfer() {
+  return prepareExploration(branches().captureTree([5, 4]), NOTE);
+}
+
+test("tree scopes include only completed answers, even with a running sibling or a different active turn", () => {
+  const f = branches();
+  const whole = f.captureTree([]);
+  assert.equal(explorationTurnCount(whole.turns), 5);
+  assert.deepEqual(whole.turns.map(turn => turn.parent), [undefined, 1, 2, 1, 2]);
+  assert.ok(whole.turns.every(turn => !turn.skeleton));
+  assert.match(prepareExploration(whole, NOTE).text, /<turn index="4" parent="1">\n<user>\nOther branch/);
+  const deep = f.captureTree([f.third.id]);
+  assert.deepEqual(deep.turns.map(turn => turn.skeleton), [true, true, undefined]);
+  assert.equal(explorationTurnCount(deep.turns), 1);
+  const gap = f.captureTree([f.third.id, f.root.id]);
+  assert.deepEqual(gap.turns.map(turn => turn.parent), [undefined, 1, 2]);
+  assert.equal(explorationTurnCount(gap.turns), 2);
+  assert.match(prepareExploration(gap, NOTE).text, /parent attribute/);
+  const full = f.captureTree([f.third.id, f.root.id, f.second.id]);
+  assert.deepEqual(prepareExploration(full, NOTE), prepareExploration(f.capture(), NOTE));
+  assert.doesNotMatch(JSON.stringify(full), /parent|skeleton/);
+});
+
+test("sparse selections remap nonadjacent parents, including quotes from question-only ancestors", () => {
+  const f = branches();
+  // Supply the sibling of turn 2 as a second full node and keep 2 as a skeleton.
+  const other = f.history.get(4);
+  other.quote = { text: "sets" };
+  const captured = f.captureTree([5, 4]);
+  const prepared = prepareExploration(captured, NOTE);
+  assert.deepEqual(prepared.turns, [
+    { quote: PASSAGE, question: null, answer: "", skeleton: true },
+    { quote: "relaxation rate", question: "Why does that rate matter?", answer: "", parent: 1, skeleton: true },
+    { quote: "sets", question: "Other branch", answer: "Other answer", parent: 1 },
+    { quote: "approach & decay", question: "What about <rates>?", answer: "Right answer", parent: 2 },
+  ]);
+  assert.equal(explorationTurnCount(prepared.turns), 2);
+  assert.doesNotMatch(JSON.stringify(prepared), /hidden|sets the relaxation rate|controls approach|Left answer|Not on this branch|Other note details/);
+  const intro = transfer().text.split("\n\n")[0].replace(
+    "This is one branch of that tree, from the first question to the point where the user moved it here.",
+    "This is what the user moved here from that tree. Each non-root turn's parent attribute identifies its parent by that turn's `turn index`. A turn without an answer is a node the user did not select, included only to show the path.");
+  assert.equal(prepared.text, `${intro}
+
+<quick_ask_context>
+<context_file_reference path="Notes/Context &amp; decay.md" />
+<context_exploration path="Notes/Context &amp; decay.md">
+<turn index="1">
+<user>
+<context_selection path="Notes/Context &amp; decay.md" start_line="3" start_unit="2" line_origin="current">
+3 | relaxation time
+</context_selection>
+Explain the selected text.
+</user>
+</turn>
+<turn index="2" parent="1">
+<user>
+<answer_quote turn="1">relaxation rate</answer_quote>
+Why does that rate matter?
+</user>
+</turn>
+<turn index="3" parent="1">
+<user>
+<answer_quote turn="1">sets</answer_quote>
+Other branch
+</user>
+<assistant>
+Other answer
+</assistant>
+</turn>
+<turn index="4" parent="2">
+<user>
+<answer_quote turn="2">approach & decay</answer_quote>
+What about <rates>?
+</user>
+<assistant>
+Right answer
+</assistant>
+</turn>
+</context_exploration>
+</quick_ask_context>`);
+  assert.match(prepareExploration(captured, "").text, /line_origin="capture"/);
+  f.right.kind = "selection";
+  assert.match(prepareExploration(f.captureTree([4, 5]), NOTE).text,
+    /<answer_quote turn="2">What about <rates>\?<\/answer_quote>\nExplain the selected text\./);
+  f.second.kind = "selection";
+  assert.match(prepareExploration(f.captureTree([4, 5]), NOTE).text,
+    /<answer_quote turn="1">Why does that rate matter\?<\/answer_quote>\nExplain the selected text\.\n<\/user>\n<\/turn>/);
 });
 
 test("transfer recomputes a matching range and falls back to captured or unknown positions", () => {
@@ -175,7 +282,7 @@ function inputMessages(protocol, body) {
 for (const protocol of ["responses", "chat-completions"]) {
   test(`${protocol}: only accepted transfers are saved, authorize the note, and survive replay and export`, async () => {
     const h = await setup(protocol);
-    const staged = transfer();
+    const staged = treeTransfer();
     const before = (await h.store.readLog(h.id)).records;
     const pending = addExploration(createPendingContext(), staged);
     const editDraft = { version: 1, composer: "Continue", pending, images: [] };
@@ -264,37 +371,57 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.equal(replay.tracker.applyFullFileResult(PATH, NOTE).tracked, false);
     assert.deepEqual(replay.tracker.trackedFiles(), []);
   });
+
+  test(`${protocol}: a transfer that exceeds context capacity does not become canonical`, async () => {
+    const h = await setup(protocol, 40000);
+    const staged = treeTransfer();
+    staged.text += " A unique context phrase that is still expensive.".repeat(30000);
+    const result = await h.runtime.send(h.id, "Continue", { explorations: [staged] });
+    assert.equal(result.blocked, true);
+    assert.equal(h.requests.length, 0);
+    assert.deepEqual(h.tracker.allowlist(), []);
+    assert.equal((await h.store.readLog(h.id)).records.some(record => record.kind === "item/input"), false);
+  });
+
+  test(`${protocol}: a failed accepted-input write grants no access and leaves the transfer retryable`, async () => {
+    const h = await setup(protocol);
+    const staged = treeTransfer();
+    h.failInput(true);
+    h.respond(() => response(protocol, true));
+    const result = await h.runtime.send(h.id, "Continue", { explorations: [staged] });
+    assert.equal(result.status, "failed");
+    assert.equal(result.accepted, false);
+    assert.equal(result.error.message, "Could not save accepted input");
+    assert.deepEqual(h.runtime.snapshot(h.id).items, []);
+    assert.deepEqual(h.tracker.allowlist(), []);
+    assert.deepEqual(h.reads, []);
+    h.failInput(false);
+    h.respond(() => response(protocol));
+    assert.equal((await h.runtime.send(h.id, "Continue", { explorations: [staged] })).status, "complete");
+    assert.deepEqual(h.tracker.allowlist(), [PATH]);
+    assert.equal(inputMessages(protocol, h.requests.at(-1)).filter(text => text === staged.text).length, 1);
+  });
+
+  test(`${protocol}: multiple transfers survive withdrawal, resend and a model switch exactly once`, async () => {
+    const h = await setup(protocol);
+    const explorations = [treeTransfer(), transfer()];
+    const pending = explorations.reduce(addExploration, createPendingContext());
+    const editDraft = { version: 1, composer: "Continue", pending, images: [] };
+    assert.equal((await h.runtime.send(h.id, "Continue", { explorations, editDraft })).status, "complete");
+    const withdrawn = await h.runtime.withdraw(h.id);
+    assert.deepEqual(withdrawn.draft.pending.explorations, explorations);
+    assert.deepEqual(h.tracker.allowlist(), []);
+    const copy = h.open(h.id);
+    await copy.runtime.load(h.id);
+    assert.equal((await copy.runtime.send(h.id, "Again", { explorations: withdrawn.draft.pending.explorations })).status, "complete");
+    assert.deepEqual(copy.tracker.allowlist(), [PATH]);
+    assert.equal((await copy.runtime.configure(h.id, { model: "other" })).status, "committed");
+    assert.equal((await copy.runtime.send(h.id, "Next")).status, "complete");
+    assert.equal(h.requests.at(-1).model, "other");
+    assert.deepEqual(inputMessages(protocol, h.requests.at(-1)).filter(text => text.includes("<context_exploration")),
+      explorations.map(entry => entry.text));
+  });
 }
-
-test("a transfer that exceeds context capacity does not become canonical", async () => {
-  const h = await setup("chat-completions", 40000);
-  const staged = transfer();
-  staged.text += " A unique context phrase that is still expensive.".repeat(30000);
-  const result = await h.runtime.send(h.id, "Continue", { explorations: [staged] });
-  assert.equal(result.blocked, true);
-  assert.equal(h.requests.length, 0);
-  assert.deepEqual(h.tracker.allowlist(), []);
-  assert.equal((await h.store.readLog(h.id)).records.some(record => record.kind === "item/input"), false);
-});
-
-test("a failed accepted-input write grants no access and leaves the transfer retryable", async () => {
-  const h = await setup("responses");
-  const staged = transfer();
-  h.failInput(true);
-  h.respond(() => response("responses", true));
-  const result = await h.runtime.send(h.id, "Continue", { explorations: [staged] });
-  assert.equal(result.status, "failed");
-  assert.equal(result.accepted, false);
-  assert.equal(result.error.message, "Could not save accepted input");
-  assert.deepEqual(h.runtime.snapshot(h.id).items, []);
-  assert.deepEqual(h.tracker.allowlist(), []);
-  assert.deepEqual(h.reads, []);
-  h.failInput(false);
-  h.respond(() => response("responses"));
-  assert.equal((await h.runtime.send(h.id, "Continue", { explorations: [staged] })).status, "complete");
-  assert.deepEqual(h.tracker.allowlist(), [PATH]);
-  assert.equal(inputMessages("responses", h.requests.at(-1)).filter(text => text === staged.text).length, 1);
-});
 
 test("an ordinary turn keeps its accepted input in memory when the input write fails", async () => {
   const h = await setup("responses");
