@@ -73,6 +73,10 @@ On a minor or major upgrade, Quick Ask shows the important notices for the cross
 
 Stable builds use the manifest version as their tag. For preview builds, set `QUICK_ASK_RELEASE_TAG` to the exact tag (for example `1.1.0-beta.2`) during build and consistency checks; the numeric manifest remains unchanged.
 
+## Render check
+
+Before a release that changes how answers render, compare Quick Ask with Reading view by eye using the [render check](render-check.md) and its [sample](render-check-sample.md).
+
 ## Prepare a release
 
 Commit the synchronized source snapshot, then use the **Prepare Quick Ask release** workflow. It copies only the files `upstream.json` records, after verifying their bytes, into a new directory, then installs, builds and tests there, and attests and uploads the installation files built in that directory. No other file in the checkout can reach a release.
