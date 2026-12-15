@@ -71,7 +71,6 @@ class QuickAskView {
       },
       onRetry: submission => this.send(submission),
       onRetryFailed: () => this.retryFailedSubmission(),
-      registerTokenPanel: panel => this.registerTokenPanel(panel),
     });
     this.createComposer = createComposer;
     this.runtime = conversation;
@@ -439,6 +438,8 @@ class QuickAskView {
     }
     root.classList.toggle("hide-reasoning", !display.showReasoning);
     root.classList.toggle("hide-usage", !display.showUsage);
+    // Hiding the pills would otherwise strand an open panel without its toggle.
+    if (!display.showUsage) this.conversationRenderer.closeUsagePanels();
     this.renderSendButton();
     this.scheduleConversationPaint();
   }
@@ -450,6 +451,7 @@ class QuickAskView {
 
   closeTokenPanels() {
     for (const panel of this.tokenPanels ?? []) panel.hidden = true;
+    this.conversationRenderer.closeUsagePanels();
     this.occupancyPanelOpen = false;
     this.roots.occupancyButton?.setAttribute("aria-expanded", "false");
   }

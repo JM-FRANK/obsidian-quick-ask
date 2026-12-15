@@ -5,6 +5,7 @@ const { selectionSnapshots } = require("./history-selections");
 const { toolHistory } = require('./tool-history');
 const { acceptedExplorations } = require('./selection-transfer');
 const { switchesByTurn } = require("./session-switch");
+const { createTurnUsage } = require("./tokens");
 
 // Identity is independent of the legacy edit permission carried by turnId.
 function messageKey(turnId, role) {
@@ -19,8 +20,33 @@ function questionFromInput(text) {
   return trimmed || null;
 }
 
+// Turn Token Usage as the live turn reported it: legacy `turn/usage` records,
+// replaced by the terminal `turn/finished.usageSamples` when present.
+function turnUsage(records) {
+  let usage = createTurnUsage();
+  for (const record of records) {
+    const payload = record.payload ?? {};
+    if (record.kind === "turn/started") usage = createTurnUsage();
+    if (record.kind === "turn/usage") usage.record(payload, { attemptId: payload.attemptId ?? `attempt-${usage.attempts() + 1}` });
+    if (record.kind === "turn/finished" && Array.isArray(payload.usageSamples)) {
+      usage = createTurnUsage();
+      for (const sample of payload.usageSamples) usage.record(sample, { attemptId: sample.attemptId });
+    }
+  }
+  return usage.totals();
+}
+
+// The reopened answer carries the same usage pill as when it finished.
+function attachUsage(assistant, records, config) {
+  const usage = turnUsage(records);
+  if (!usage.total) return;
+  assistant.usage = usage;
+  if (config?.model && !assistant.model) assistant.model = config.model;
+}
+
 function legacyConversationFromRecords(records, switches = null) {
   const messages = [];
+  let turnStart = 0;
   let assistant = null;
   let nativeReasoning = "";
   let selections = [];
@@ -38,6 +64,7 @@ function legacyConversationFromRecords(records, switches = null) {
       finishIdentity();
       messages.push(...(switches?.get(payload.turnId) ?? []));
       assistant = null; nativeReasoning = ""; turnId = payload.turnId; config = payload.config ?? null; editable = Boolean(payload.editDraft);
+      turnStart = index;
       activeTurnId = turnId;
       selections = selectionSnapshots(payload.additions);
     }
@@ -83,6 +110,7 @@ function legacyConversationFromRecords(records, switches = null) {
       if (assistant && payload.sources?.length) assistant.sources = payload.sources;
       if (assistant && payload.searchSuggestions?.length) assistant.searchSuggestions = payload.searchSuggestions;
       if (assistant && payload.searchStatuses?.length) assistant.searchStatuses = payload.searchStatuses;
+      if (assistant) attachUsage(assistant, records.slice(turnStart, index + 1), payload.config ?? config);
       if (payload.state === "interrupted") messages.push({ kind: "interrupted", text: payload.error?.message ?? "" });
     }
     if (record.kind === "compaction/checkpoint") messages.push({
@@ -155,8 +183,12 @@ function processConversation(records) {
   if (answer?.text) {
     const { reasoning: _reasoning, ...visible } = answer;
     result.push({ ...visible, turnId: start.turnId });
-  } else if (finished && parts.answer) result.push({ role: 'assistant', text: parts.answer, turnId: start.turnId,
-    ...(start.turnId ? { messageKey: messageKey(start.turnId, "assistant") } : {}) });
+  } else if (finished && parts.answer) {
+    const assistant = { role: 'assistant', text: parts.answer, turnId: start.turnId,
+      ...(start.turnId ? { messageKey: messageKey(start.turnId, "assistant") } : {}) };
+    attachUsage(assistant, records, finished.config ?? start.config);
+    result.push(assistant);
+  }
   result.push(...base.filter(entry => entry.kind === 'interrupted'));
   return result;
 }

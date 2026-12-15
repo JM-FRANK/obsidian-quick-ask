@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { EditorState } = require("@codemirror/state");
 const { captureFromState, validateDrop } = require("../src/quick-ask/drag-source");
 const { createSelectionExploration } = require("../src/quick-ask/selection-exploration");
+const { usageTotals } = require("../src/quick-ask/usage-pill");
 const { createSelectionStore, createSelectionHistory, measureBytes, createByteMeter, utf8Length, countUtf8Bytes, SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES } = require("../src/quick-ask/selection-state");
 const { highlightSlot } = require("../src/quick-ask/selection-popup");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS } = require("../src/quick-ask/selection-prompts");
@@ -783,4 +784,72 @@ test("inline reasoning stays separate even if the opening and closing tags are s
   assert.equal(result.reasoning, "Some reasoning");
   assert.equal(result.text, "Answer");
   exploration.close();
+});
+
+test("exploration answers and fallback suggestions report their usage per request", async () => {
+  const usage = (input, output) => ({ input_tokens: input, output_tokens: output, total_tokens: input + output });
+  let call = 0;
+  const runtime = setup("responses", async () => {
+    call += 1;
+    const text = call === 1 ? "An answer without suggestions" : JSON.stringify(QUESTIONS);
+    return { status: 200, body: [
+      sse({ type: "response.output_text.delta", delta: text }),
+      sse({ type: "response.completed", response: { id: "r" + call, output: [], usage: call === 1 ? usage(100, 20) : usage(30, 5) } }),
+    ] };
+  }, async () => NOTE);
+  const answer = await runtime.answer(ROOT);
+  assert.equal(answer.status, "completed");
+  assert.equal(answer.usage.model, "preview-model");
+  assert.deepEqual(answer.usage.samples.map(sample => [sample.source, sample.usage.total_tokens]), [["terminal", 120]]);
+  const reported = [];
+  assert.deepEqual(await runtime.suggest({ ...ROOT, answer: answer.text }, usage => reported.push(usage)), QUESTIONS);
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0].samples[0].usage.total_tokens, 35);
+  // Each request is its own attempt, so the two never replace each other.
+  assert.notEqual(reported[0].samples[0].attemptId, answer.usage.samples[0].attemptId);
+});
+
+test("stopping an answer keeps reported usage and a retry adds only its final sample", async () => {
+  const stop = new AbortController();
+  const partial = sse({ type: "response.output_text.delta", delta: "Partial", usage: { total_tokens: 500 } });
+  const retry = sse({ type: "response.completed", response: { output: [], usage: { total_tokens: 800 } } });
+  const runtime = setup("responses", () => ({
+    status: 200, body: stop.signal.aborted ? [partial, retry] : [partial],
+  }), () => NOTE);
+  const stopped = await runtime.answer(ROOT, [], () => stop.abort(), null, stop.signal);
+  assert.equal(stopped.status, "aborted");
+  assert.equal(stopped.usage.model, "preview-model");
+  assert.equal(usageTotals(stopped.usage.samples).total, 500);
+  const answer = await runtime.answer(ROOT);
+  assert.equal(answer.status, "completed");
+  assert.equal(usageTotals([...stopped.usage.samples, ...answer.usage.samples]).total, 1300);
+  runtime.close();
+});
+
+test("restored explorations count retries and suggestions separately from retained requests", async () => {
+  const store = createSelectionStore();
+  const history = createSelectionHistory(ROOT.text);
+  const open = (text, total, snapshot, type = "response.completed") => setup("responses", () => ({ status: 200, body: [
+    sse({ type: "response.output_text.delta", delta: text }),
+    sse({ type, response: { output: [], usage: { total_tokens: total } } }),
+  ] }), () => NOTE, snapshot);
+  const runtime = open("Partial", 120, null, "response.incomplete");
+  const answer = await runtime.answer(history.active);
+  assert.equal(answer.status, "failed");
+  Object.assign(history.active, { answer: answer.text, status: answer.status, usageSamples: answer.usage.samples });
+  store.save(1, PATH, "Root", { request: runtime.snapshot(), history: history.suspend() });
+  runtime.close();
+
+  const { snapshot } = store.take(1);
+  const turn = createSelectionHistory(null, snapshot.history).active;
+  const restored = open("Retry", 80, snapshot.request);
+  const retry = await restored.answer(turn);
+  Object.assign(turn, { answer: retry.text, status: retry.status });
+  turn.usageSamples.push(...retry.usage.samples);
+  assert.equal(usageTotals(turn.usageSamples).total, 200);
+  const resumed = open(JSON.stringify(QUESTIONS), 35, restored.snapshot());
+  restored.close();
+  await resumed.suggest(turn, usage => turn.usageSamples.push(...usage.samples));
+  assert.equal(usageTotals(turn.usageSamples).total, 235);
+  resumed.close();
 });

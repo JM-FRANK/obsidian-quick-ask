@@ -101,14 +101,34 @@ function createInternalLinks({ app, Keymap, Menu, parseLinktext, translate, noti
     else popover.unload?.();
   }
 
-  // `on(type, handler)` registers on `root` for the lifetime of its owner.
   // Links inside a nested rendered root belong to that root.
+  function owns(root, anchor) {
+    if (anchor.closest("[data-quick-ask-markdown-root]") !== root) return false;
+    const native = anchor.closest(NATIVE_VIEWS);
+    return !(native && native !== root && root.contains(native));
+  }
+
+  // Reading view marks links to missing files `is-unresolved`, which the
+  // theme styles; MarkdownRenderer.render does not. Run again whenever the
+  // root's content or the vault's links change. Returns whether the root has
+  // links of its own to watch.
+  function markUnresolved(root, sourcePath = "") {
+    let owned = false;
+    for (const anchor of root.querySelectorAll("a.internal-link")) {
+      if (!owns(root, anchor)) continue;
+      const linktext = linkText(anchor);
+      if (!linktext) continue;
+      owned = true;
+      anchor.classList.toggle("is-unresolved", !resolve(linktext, sourcePath));
+    }
+    return owned;
+  }
+
+  // `on(type, handler)` registers on `root` for the lifetime of its owner.
   function bind(root, { sourcePath = "", on, hoverParent }) {
     const linkAt = target => {
       const anchor = target?.closest?.("a.internal-link");
-      if (!anchor || anchor.closest("[data-quick-ask-markdown-root]") !== root) return null;
-      const native = anchor.closest(NATIVE_VIEWS);
-      if (native && native !== root && root.contains(native)) return null;
+      if (!anchor || !owns(root, anchor)) return null;
       const linktext = linkText(anchor);
       return linktext ? { anchor, linktext } : null;
     };
@@ -144,7 +164,7 @@ function createInternalLinks({ app, Keymap, Menu, parseLinktext, translate, noti
     });
   }
 
-  return { resolve, open, hover, showMenu, drag, bind, dismissHover };
+  return { resolve, open, hover, showMenu, drag, bind, markUnresolved, dismissHover };
 }
 
 module.exports = { createInternalLinks };

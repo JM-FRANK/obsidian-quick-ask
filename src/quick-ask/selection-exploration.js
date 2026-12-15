@@ -137,8 +137,12 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
     } };
   }
 
+  // Restored turns still carry the attempt IDs of their earlier requests.
+  let requests = snapshot?.requests ?? 0;
   async function request(bound, reasoningEffort, instructions, input, signal, onText, onReasoning) {
     const { config, apiKey, protocol, nonStreaming } = bound;
+    // One request is one attempt, as in a sidebar turn.
+    const attemptId = `request-${++requests}`;
     let raw = "";
     let reasoning = "";
     let inlineReasoning = "";
@@ -162,10 +166,12 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       },
     });
     if (result.nonStreaming) bound.nonStreaming = true;
-    if (signal.aborted) return { status: "aborted" };
+    const usage = { model: config.model ?? null,
+      samples: (result.usageSamples ?? []).map(sample => ({ source: sample.source, usage: sample.usage, attemptId })) };
+    if (signal.aborted) return usage.samples.length ? { status: "aborted", usage } : { status: "aborted" };
     const output = result.output?.filter(item => isMessage(item) && item.role === "assistant").map(messageText).join("");
     return { status: result.status, text: result.text || output || raw, detail: result.error && errorDetail(result.error),
-      reasoning: result.reasoning || reasoning };
+      reasoning: result.reasoning || reasoning, usage };
   }
 
   return {
@@ -212,7 +218,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
         if (result.status === "completed" && text.trim() && !suggestions.length) {
           suggestionRequests.set(turn, { bound, effort: selectedEffort });
         }
-        return { text, suggestions, reasoning: result.reasoning || reasoning, detail: result.detail,
+        return { text, suggestions, reasoning: result.reasoning || reasoning, detail: result.detail, usage: result.usage,
           status: result.status === "completed" && text.trim() ? "completed" : "failed",
           error: result.status === "incomplete" ? "incomplete" : "request" };
       } catch (error) {
@@ -221,7 +227,10 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
           text: turn.answer, reasoning: turn.reasoning };
       } finally { release?.(); }
     },
-    async suggest(turn) {
+    // Suggestions normally arrive inside the answer. This fallback request
+    // runs only when they did not, or when the reader retries them; its usage
+    // goes to `onUsage` so the answer's figure includes it.
+    async suggest(turn, onUsage) {
       const { signal } = controller;
       const followUp = suggestionRequests.get(turn);
       const bound = followUp?.bound ?? connection;
@@ -230,10 +239,11 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       if (signal.aborted || !bound.protocol) return [];
       const input = suggestionPrompt(bound.protocol, turn);
       const result = await request(bound, selectedEffort, SUGGESTION_INSTRUCTIONS, input, signal);
+      if (result.usage) onUsage?.(result.usage);
       return result.status === "completed" ? parseSuggestions(splitSelectionAnswer(result.text).text) : [];
     },
     snapshot() {
-      return { noteText, rootPosition, ...(material ? { sidebar: { ...material } } : {}), nonStreaming: connection.nonStreaming, ...selection() };
+      return { noteText, rootPosition, requests, ...(material ? { sidebar: { ...material } } : {}), nonStreaming: connection.nonStreaming, ...selection() };
     },
     close() { controller.abort(); sidebar = null; material = null; notePromise = null; noteText = null; rootPosition = null; },
   };

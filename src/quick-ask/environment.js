@@ -72,6 +72,19 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
   const markdownVisuals = new WeakMap();
   const liveVisuals = new Set();
   let markdownProcessorRegistered = false;
+  // Rendered roots that hold links of their own, with their source paths. One
+  // vault-wide listener restyles them all when files appear, move or vanish.
+  const linkedRoots = new Map();
+  let linkedRootsListening = false;
+  function watchLinks(element, sourcePath) {
+    if (internalLinks.markUnresolved(element, sourcePath)) linkedRoots.set(element, sourcePath);
+    else linkedRoots.delete(element);
+    if (linkedRootsListening || !linkedRoots.size) return;
+    linkedRootsListening = true;
+    plugin.registerEvent(plugin.app.metadataCache.on('resolved', () => {
+      for (const [root, source] of linkedRoots) internalLinks.markUnresolved(root, source);
+    }));
+  }
   const imageDirectory = `${pluginDirectory}/quick-ask/image-cache`;
   const imageCache = createImageCache({ adapter: vault.adapter, directory: imageDirectory });
   // The renderer/application realm outlives a plugin reload; it disappears on
@@ -417,6 +430,9 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         let active = true;
         markdownRoots.set(element, component);
         element.setAttribute('data-quick-ask-markdown-root', '');
+        // Obsidian and themes scope Reading view's Markdown styles, such as
+        // inline code, quotes and links to missing notes, to this class.
+        element.classList.add('markdown-rendered');
         component.register(() => {
           active = false;
           components.delete(component);
@@ -468,12 +484,17 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         const visuals = createMarkdownVisuals({ ui: environment.ui, translate: key => t(language, key),
           tableSources: () => require('./composer-view').tableSources(markdown),
           onLayout: () => element.dispatchEvent(new element.ownerDocument.defaultView.Event('quick-ask-render-layout', { bubbles: true })),
-          renderMarkdown: (target, text) => MarkdownRenderer.render(plugin.app, text, target, sourcePath ?? "", component) });
+          renderMarkdown: async (target, text) => {
+            await MarkdownRenderer.render(plugin.app, text, target, sourcePath ?? "", component);
+            if (active) watchLinks(element, sourcePath ?? "");
+          } });
         markdownVisuals.set(element, visuals);
         liveVisuals.add(visuals);
-        component.register(() => { visuals.dispose(); markdownVisuals.delete(element); liveVisuals.delete(visuals); });
+        component.register(() => { visuals.dispose(); markdownVisuals.delete(element); liveVisuals.delete(visuals); linkedRoots.delete(element); });
         await MarkdownRenderer.render(plugin.app, markdown, element, sourcePath ?? "", component);
-        if (active) visuals.settled(element);
+        if (!active) return;
+        watchLinks(element, sourcePath ?? "");
+        visuals.settled(element);
       },
       // The host's own fuzzy matcher and highlight helper; the picker does not
       // reinvent Obsidian's ranking.

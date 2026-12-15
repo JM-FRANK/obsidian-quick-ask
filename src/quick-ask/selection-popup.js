@@ -9,6 +9,7 @@ const { createExportButton } = require("./selection-export-button");
 const { resolveExportScope, renderExplorationNote, blockIdSuffix, rootOffsetFor, turnTitle: exportTurnTitle } = require("./selection-note-export");
 const { labelWithHiddenText, hiddenHint } = require("./hidden-label");
 const { REASONING_LEVELS } = require("./reasoning");
+const { createUsagePill, buildUsageDetail, usageTotals } = require("./usage-pill");
 
 const EDGE = 12;
 const GAP = 8;
@@ -350,12 +351,26 @@ function createSelectionPopup({
     turn.suggesting = true;
     repaint(turn);
     let suggestions;
-    try { suggestions = await runtime.suggest(turn); }
+    try { suggestions = await runtime.suggest(turn, usage => addUsage(turn, usage)); }
     catch { suggestions = []; }
     if (closed) return;
     turn.suggestions = suggestions;
     turn.suggesting = false;
     repaint(turn);
+  }
+
+  // Every billed request of an answer counts toward it, including earlier
+  // attempts before a retry and a fallback suggestion request.
+  function addUsage(turn, usage) {
+    if (closed || !usage?.samples?.length) return;
+    turn.usageSamples = [...(turn.usageSamples ?? []), ...usage.samples];
+    turn.usageModel = usage.model ?? turn.usageModel ?? null;
+    // Inactive turns skip repaint(), but their usage changes the open total.
+    if (current && current.turn !== turn) current.paintUsage();
+  }
+
+  function explorationUsage() {
+    return history.view().turns.reduce((total, turn) => total + (usageTotals(turn.usageSamples).total ?? 0), 0);
   }
 
   async function send(turn) {
@@ -392,6 +407,7 @@ function createSelectionPopup({
       Object.assign(turn, { status: result.status, answer: result.text ?? "", reasoning: result.reasoning ?? turn.reasoning,
         detail: result.detail, error: result.error, suggestions: result.suggestions ?? [] });
     }
+    addUsage(turn, result.usage);
     repaint(turn);
     branchChanged(turn);
     paintTree();
@@ -555,6 +571,24 @@ function createSelectionPopup({
       follow.submit();
       void send(turn);
     });
+    // The same usage pill as under a sidebar answer; its panel opens below
+    // the actions and ends with the whole exploration's total.
+    const { pill: usageButton, setTotal: setUsageTotal } = createUsagePill(ui, actions, translate);
+    usageButton.setAttribute("aria-expanded", "false");
+    const usagePanel = create(content, "div", "scholar-quick-ask-token-panel scholar-quick-ask-exploration-usage");
+    usagePanel.hidden = true;
+    const paintUsage = () => {
+      if (usagePanel.hidden) return;
+      ui.clear(usagePanel);
+      buildUsageDetail(ui, usagePanel, translate, usageTotals(turn.usageSamples), turn.usageModel,
+        [["token.explorationUsage", explorationUsage()]]);
+    };
+    const showUsagePanel = open => {
+      usagePanel.hidden = !open;
+      usageButton.setAttribute("aria-expanded", String(open));
+      if (open) paintUsage();
+    };
+    usageButton.addEventListener("click", () => showUsagePanel(usagePanel.hidden));
     const childSlot = create(content, "section", "scholar-quick-ask-exploration-children");
     const suggestions = create(content, "div", "scholar-quick-ask-exploration-suggestions");
     const draftQuote = create(content, "div", "scholar-quick-ask-exploration-draft-quote");
@@ -703,7 +737,14 @@ function createSelectionPopup({
       statusDetail.hidden = !detail;
       copy.hidden = running || !turn.answer;
       retry.hidden = running || completed;
-      actions.hidden = copy.hidden && retry.hidden;
+      const usage = usageTotals(turn.usageSamples);
+      usageButton.hidden = running || !usage.total || settings().quickAsk?.display?.showUsage === false;
+      if (usageButton.hidden) showUsagePanel(false);
+      else {
+        setUsageTotal(usage.total);
+        paintUsage();
+      }
+      actions.hidden = copy.hidden && retry.hidden && usageButton.hidden;
       const stoppable = running && stops.has(turn.id);
       // A hidden button cannot keep focus; leave it on the panel instead.
       if (!stoppable && stopButton.contains(doc.activeElement)) panel.focus({ preventScroll: true });
@@ -712,7 +753,7 @@ function createSelectionPopup({
       form.hidden = !completed;
       if (wasHidden && !form.hidden) syncInput();
       if (completed) dockModel(form, submit);
-      else if (!retry.hidden) dockModel(actions);
+      else if (!retry.hidden) dockModel(actions, usageButton);
       draftQuote.hidden = !completed || !turn.draftQuote;
 
       answer.classList.toggle("scholar-quick-ask-stream-text", running);
@@ -734,7 +775,7 @@ function createSelectionPopup({
         ui.clear(answer);
         renderedRoot = null;
         if (rendered) {
-          const root = create(answer, "div", "scholar-quick-ask-message-body markdown-rendered");
+          const root = create(answer, "div", "scholar-quick-ask-message-body");
           renderedRoot = root;
           const markdown = rendered;
           void ui.renderMarkdown(root, markdown, path ?? "", { previewImages: true }).catch(() => {
@@ -771,7 +812,7 @@ function createSelectionPopup({
     }
 
     current = {
-      turn, paint, paintBranches,
+      turn, paint, paintBranches, paintUsage,
       focusTitle() { title.focus({ preventScroll: true }); },
       quoteAt(range) { return bodyReady && turn.status === "completed" ? passageAt(renderedRoot, range) : null; },
       draftQuote(quote) {

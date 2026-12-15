@@ -157,7 +157,7 @@ In **Appearance**, adjust user/assistant bubble colors, text size and paragraph 
 
 #### Links to notes
 
-Links to notes in answers, explorations and moved exploration cards work like links in Obsidian's reading view. Click to open the note; Ctrl/Cmd-click or middle-click opens it in a new tab. Hover for a page preview (by default with Ctrl/Cmd held; change this under **Page preview** for Quick Ask). Right-click for the link menu, or drag the link into a note to insert it. Clicking a link to a note that does not exist shows a notice instead of creating the note.
+Links to notes in answers, explorations and moved exploration cards work like links in Obsidian's reading view. Click to open the note; Ctrl/Cmd-click or middle-click opens it in a new tab. Hover for a page preview (by default with Ctrl/Cmd held; change this under **Page preview** for Quick Ask). Right-click for the link menu, or drag the link into a note to insert it. A link to a note that does not exist looks as it does in reading view; clicking it shows a notice instead of creating the note.
 
 #### Formulas, diagrams and code
 
@@ -183,6 +183,7 @@ Details:
 - Every request sends the selected text and the full note. A follow-up also sends the whole branch, from the first question to the answer it continues.
 - Quick Ask reads the note once, when the exploration starts; later edits do not reach it.
 - Reasoning returned by the provider appears in the same process list as in the sidebar. You can't select it, and it is never sent with follow-ups.
+- Each answer shows its token usage next to its copy button, as in the sidebar; click it for details and the exploration's total. The figure includes earlier attempts before a retry and the occasional extra request for suggested questions. It follows **Show turn usage**, is kept only while the exploration is open, and does not count toward the sidebar conversation's total.
 
 #### Explore a sidebar message
 

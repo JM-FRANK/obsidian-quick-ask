@@ -705,7 +705,8 @@ for (const protocol of ['responses', 'chat-completions']) {
     await runtime.load(id);
     assert.deepEqual(conversationFromRecords(parsed.records), [
       { role: 'user', messageKey: 'one:user', text: 'Question', images: ['photo.png'] },
-      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer' },
+      // The reopened answer shows its own usage; the unknown record's 80 tokens stay out.
+      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer', usage: { attempts: 1, input: 0, output: 0, total: 12 } },
     ]);
     assert.deepEqual(projectConversationMessages(parsed.records).map(row => row.text), ['Question', 'Answer']);
     assert.equal(runtime.snapshot(id).sessionUsage, 12);

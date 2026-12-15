@@ -2,7 +2,14 @@
 
 ## 1.1.2 — Exploration transfers and note links
 
+### Added
+
+- Each exploration answer shows its token usage next to its copy button. Click it for details and the exploration's total; it follows **Show turn usage**.
+
 ### Changed
+
+- A sidebar answer's token usage now sits next to its copy button instead of below the answer.
+- Sidebar answers, moved exploration cards and reasoning now use Obsidian's reading-view styles, as explorations already did: inline code, quotes, lists, tables and links to missing notes look as they do in your notes and follow your theme.
 
 - Dropping a note exploration on a sidebar conversation now uses the same scope as Markdown export at drag start. Move the current answer path, selected tree nodes or the whole tree. Expanded cards show how branches connect and mark question-only ancestors. The preview and card count only completed answers.
 - New transfers skip unfinished answers, including partial answers from stopped or failed requests. They no longer add `[answer interrupted]` or `[answer incomplete]`. Previously saved transfers keep their original text.
@@ -11,7 +18,9 @@
 ### Fixed
 
 - Editing a model's context window in Quick Ask settings now saves. Since connection profiles were added, the field showed the new value but kept the old one. Existing conversations keep the capacity they started with; new conversations use the new value.
-- Links to notes in answers, explorations and moved exploration cards now work like links in Obsidian's reading view: click or middle-click to open, Ctrl/Cmd-hover for a page preview, right-click for the link menu, or drag into a note. Clicking a link to a note that does not exist shows a notice instead of creating the note.
+- Links to notes in answers, explorations and moved exploration cards now work like links in Obsidian's reading view: click or middle-click to open, Ctrl/Cmd-hover for a page preview, right-click for the link menu, or drag into a note. A link to a note that does not exist looks as it does in reading view, and clicking it shows a notice instead of creating the note.
+- Answers keep showing their token usage after you reopen Obsidian. Previously only answers finished since opening showed it.
+- In explorations, the copy, zoom and source buttons on code, tables, formulas and diagrams now look like the sidebar's, and images show the zoom cursor, as do images in moved exploration cards.
 - After withdrawing a question that carried a moved exploration, the restored exploration above the input can be removed with its × button again.
 - A collapsed transfer card under a short question no longer overlaps the note name with the turn count. The card widens to fit its label, and a long note name ends in an ellipsis.
 

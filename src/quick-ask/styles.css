@@ -156,7 +156,7 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-release-notes .markdown-rendered { overflow-wrap: anywhere; }
 .scholar-quick-ask-message-assistant { white-space: normal; }
 .scholar-quick-ask-message-assistant.is-streaming { white-space: pre-wrap; }
-.scholar-quick-ask-message-assistant .scholar-quick-ask-message-body img { cursor: zoom-in; }
+:is(.scholar-quick-ask-message-assistant, .scholar-quick-ask-transfer-answer, .scholar-quick-ask-exploration-answer) .scholar-quick-ask-message-body img { cursor: zoom-in; }
 .scholar-quick-ask-stream-text { white-space: pre-wrap; }
 .scholar-quick-ask-message-body :is(p, ul, ol, blockquote) {
   margin-block: var(--scholar-chat-paragraph-spacing, 0.65em);
@@ -182,6 +182,30 @@ button.scholar-quick-ask-effort-trigger {
   cursor: pointer;
 }
 .scholar-quick-ask-view button.scholar-quick-ask-copy:hover { background: var(--background-modifier-hover); }
+/* An answer's copy button and usage pill share one row. */
+.scholar-quick-ask-message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 6px;
+}
+.scholar-quick-ask-view .scholar-quick-ask-message-actions button.scholar-quick-ask-copy { margin-top: 0; }
+.scholar-quick-ask-view .scholar-quick-ask-message-actions button.scholar-quick-ask-token-pill {
+  align-self: center;
+  height: 26px;
+  padding: 4px 6px;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  cursor: pointer;
+}
+.scholar-quick-ask-view .scholar-quick-ask-message-actions button.scholar-quick-ask-token-pill:hover { background: var(--background-modifier-hover); }
+.scholar-quick-ask-message-usage {
+  width: fit-content;
+  margin-top: 4px;
+}
+.scholar-quick-ask-message-usage[hidden] { display: none; }
 
 /* Scoped block styles avoid changing the entire message's Markdown cascade. */
 .scholar-quick-ask-message-assistant .scholar-quick-ask-message-body pre {
@@ -195,7 +219,7 @@ button.scholar-quick-ask-effort-trigger {
   white-space: pre;
 }
 .scholar-quick-ask-message-body pre > code { white-space: pre; overflow-wrap: normal; word-break: normal; }
-.scholar-quick-ask-view button.scholar-quick-ask-visual-action {
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) button.scholar-quick-ask-visual-action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -211,7 +235,7 @@ button.scholar-quick-ask-effort-trigger {
   color: var(--text-muted);
   cursor: pointer;
 }
-.scholar-quick-ask-view button.scholar-quick-ask-visual-action:is(:hover, :focus-visible) {
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) button.scholar-quick-ask-visual-action:is(:hover, :focus-visible) {
   opacity: 1;
   background: var(--background-modifier-hover);
   color: var(--text-normal);
@@ -247,7 +271,7 @@ button.scholar-quick-ask-effort-trigger {
 /* Overlay controls without reserving a header row, including on hover/focus. */
 .scholar-quick-ask-visual.is-block:is(.is-math, .is-code, .is-mermaid) { padding-top: 0; }
 .scholar-quick-ask-visual:is(.is-math, .is-code, .is-mermaid):is(:hover, :focus-within, .has-copy-feedback) > .scholar-quick-ask-visual-toolbar { opacity: .6; }
-.scholar-quick-ask-view button.scholar-quick-ask-visual-action.is-copied { color: var(--text-success); }
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) button.scholar-quick-ask-visual-action.is-copied { color: var(--text-success); }
 .scholar-quick-ask-visual-rendered { display: block; min-width: 0; max-width: 100%; overflow-x: auto; }
 .scholar-quick-ask-visual.is-math > .scholar-quick-ask-visual-rendered {
   overflow-x: hidden;
@@ -290,12 +314,17 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-visual.is-math .MathJax[display="true"] { margin: 0; }
 .scholar-quick-ask-visual.is-math:not(.is-source) { padding-bottom: 0; }
 .scholar-quick-ask-visual.is-math:not(.is-source) > .scholar-quick-ask-visual-toolbar > .scholar-quick-ask-visual-copy { display: none; }
-.scholar-quick-ask-view .scholar-quick-ask-message-body .scholar-quick-ask-visual pre > button.copy-code-button { display: none; }
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) .scholar-quick-ask-message-body .scholar-quick-ask-visual pre > button.copy-code-button { display: none; }
 .scholar-quick-ask-visual.is-code { border-radius: var(--radius-s); background: var(--code-background); }
 .scholar-quick-ask-message-body .scholar-quick-ask-visual-rendered > pre { margin: 0; padding: 12px; }
-.scholar-quick-ask-visual.is-table table { border-collapse: collapse; min-width: 100%; width: max-content; margin: 0; }
-.scholar-quick-ask-visual.is-table :is(th, td) { border: 1px solid var(--table-border-color); padding: 6px 10px; }
-.scholar-quick-ask-visual.is-table th { background: var(--background-secondary); font-weight: var(--font-semibold); }
+/* Cells follow Reading view through `markdown-rendered`; wide tables scroll. */
+.scholar-quick-ask-visual.is-table table { width: max-content; margin: 0; }
+/* The theme's table border is meant for the note background and fades on a
+   tinted bubble; derive one from the text color that shows on any tint. */
+:is(.scholar-quick-ask-message-assistant, .scholar-quick-ask-transfer-answer) {
+  --table-border-color: color-mix(in oklch, var(--text-normal) 18%, transparent);
+  --table-header-border-color: var(--table-border-color);
+}
 .scholar-quick-ask-visual.is-mermaid .mermaid { margin: 0; }
 .scholar-quick-ask-visual.is-mermaid svg { display: block; max-width: 100%; height: auto; margin-inline: auto; }
 /* Pele sets display inline and measures the toolbar to avoid covering labels. */
@@ -2114,6 +2143,25 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-exploration-actions[hidden] { display: none; }
 .scholar-quick-ask-exploration-actions .clickable-icon { padding: 4px; color: var(--text-faint); }
 .scholar-quick-ask-exploration-actions .clickable-icon:hover { color: var(--text-normal); }
+/* The answer's usage pill sits with the quiet actions; its panel opens below. */
+.scholar-quick-ask-exploration-actions button.scholar-quick-ask-token-pill {
+  align-self: center;
+  height: auto;
+  padding: 4px;
+  color: var(--text-faint);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  cursor: pointer;
+}
+.scholar-quick-ask-exploration-actions button.scholar-quick-ask-token-pill:hover,
+.scholar-quick-ask-exploration-actions button.scholar-quick-ask-token-pill[aria-expanded="true"] { color: var(--text-normal); }
+.scholar-quick-ask-exploration-actions .scholar-quick-ask-token-pill[hidden] { display: none; }
+.scholar-quick-ask-exploration-usage {
+  width: fit-content;
+  margin-top: 4px;
+}
+.scholar-quick-ask-exploration-usage[hidden] { display: none; }
 
 /* Continue exploring */
 .scholar-quick-ask-exploration-suggestions {

@@ -3,6 +3,7 @@ const { renderImages } = require("./image-ui");
 const { createProcessView } = require("./process-view");
 const { createReasoningView } = require("./reasoning-view");
 const { formatTokens } = require("./tokens");
+const { createUsagePill, buildUsageDetail } = require("./usage-pill");
 const { createToolHistoryView } = require("./tool-history-view");
 const { processParts } = require("./turn-process");
 const { safeSourceUrl } = require("./web-search");
@@ -30,7 +31,7 @@ function appendLucideIcon(parent, name, paths) {
 }
 
 function createConversationRenderer({
-  environment, translate, onLayout, onToggle, onRetry, onRetryFailed, registerTokenPanel,
+  environment, translate, onLayout, onToggle, onRetry, onRetryFailed,
 }) {
   const ui = environment.ui;
   const toolHistoryViews = new Map();
@@ -40,6 +41,9 @@ function createConversationRenderer({
   const bubbles = new WeakMap();
   const reasoningViews = new Set();
   let historyGeneration = 0;
+  // Answers' usage panels, forgotten when history resets so discarded bubbles
+  // are not kept alive.
+  const usagePanels = new Set();
   let liveParts = null;
   let settlingReasoning = null;
 
@@ -92,6 +96,7 @@ function createConversationRenderer({
         reasoning.update(entry.reasoning, false);
       }
       const body = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-body" });
+      let actions = null;
       if (entry.role === "assistant" && entry.settled !== false) {
         paints.push(ui.renderMarkdown(body, entry.displayText ?? entry.text, entry.sourcePath ?? "", { previewImages: true }).catch(() => {
           if (generation !== historyGeneration) return;
@@ -99,7 +104,10 @@ function createConversationRenderer({
         }).then(() => {
           if (generation === historyGeneration) onLayout();
         }));
-        if (entry.text) renderCopyButton(bubble, entry.text);
+        // Copy and the usage pill share one quiet row, as in the exploration popup.
+        if (entry.text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
+        if (entry.text) renderCopyButton(actions, entry.text);
+        if (entry.usage?.total) renderUsagePill(bubble, actions, entry);
       } else ui.setText(body, entry.text);
       if (entry.images?.length) renderImages({ parent: body, paths: entry.images, environment, translate });
       if (entry.retry) {
@@ -110,7 +118,6 @@ function createConversationRenderer({
       if (entry.role === "assistant" && entry.sources?.length) renderSearchSources(bubble, entry.sources);
       if (entry.role === "assistant" && entry.searchStatuses?.some(status => status.status === "failed"))
         ui.createEl(bubble, "small", { cls: "scholar-quick-ask-search-status", text: translate("search.failed") });
-      if (entry.role === "assistant" && entry.usage?.total) renderUsagePill(area, entry);
     }
     flushTransfers();
     return paints;
@@ -318,40 +325,19 @@ function createConversationRenderer({
     });
   }
 
-  // A small database icon opens the detail panel for this turn.
-  function renderUsagePill(area, entry) {
-    const pill = ui.createEl(area, "button", {
-      cls: "scholar-quick-ask-token-pill",
-      attributes: { type: "button", "aria-label": translate("token.turnUsage") },
-    });
-    ui.setIcon(pill, "database");
-    ui.createEl(pill, "span", { text: formatTokens(entry.usage.total) });
-    const panel = ui.createEl(area, "div", { cls: "scholar-quick-ask-token-panel" });
+  // A small database icon in the answer's actions opens this turn's detail
+  // panel just below the row.
+  function renderUsagePill(bubble, actions, entry) {
+    const { pill, setTotal } = createUsagePill(ui, actions, translate);
+    setTotal(entry.usage.total);
+    // The actions row is the bubble's last child here, so the panel follows it.
+    const panel = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-token-panel scholar-quick-ask-message-usage" });
     panel.hidden = true;
-    panel.appendChild(buildUsageDetail(panel, entry.usage, entry.model));
+    buildUsageDetail(ui, panel, translate, entry.usage, entry.model);
     pill.addEventListener("click", () => {
       panel.hidden = !panel.hidden;
     });
-    registerTokenPanel(panel);
-  }
-
-  function buildUsageDetail(parent, usage, model) {
-    const list = ui.createEl(parent, "dl", { cls: "scholar-quick-ask-token-detail" });
-    const rows = [
-      ["token.model", model ?? translate("token.unknownModel")],
-      ["token.input", usage.input],
-      ["token.cachedInput", usage.cachedInput],
-      ["token.output", usage.output],
-      ["token.reasoning", usage.reasoning],
-      ["token.total", usage.total],
-    ];
-    for (const [key, value] of rows) {
-      // A missing fact is omitted rather than rendered as zero.
-      if (value === undefined || value === null) continue;
-      ui.createEl(list, "dt", { text: translate(key) });
-      ui.createEl(list, "dd", { text: typeof value === "number" ? String(value) : value });
-    }
-    return list;
+    usagePanels.add(panel);
   }
 
   // The divider displays a durable compaction boundary in the conversation.
@@ -407,6 +393,7 @@ function createConversationRenderer({
     for (const view of reasoningViews) view.destroy();
     reasoningViews.clear();
     toolHistoryViews.clear();
+    usagePanels.clear();
     truncation?.disconnect();
     historyGeneration += 1;
   }
@@ -420,6 +407,7 @@ function createConversationRenderer({
     markExplorable,
     renderHistoryEntries,
     resetHistory,
+    closeUsagePanels() { for (const panel of usagePanels) panel.hidden = true; },
     renderLive,
     resetLive,
     renderCompacting,

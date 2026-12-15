@@ -262,6 +262,36 @@ test("links inside a native embed or Bases view are left to that view", () => {
   assert.equal(calls.open.length, 1);
 });
 
+test("links to missing files get Reading view's is-unresolved class, and lose it once they resolve", () => {
+  const files = ["Papers/A.md", "Notes/Source.md"];
+  const { links } = setup({ files });
+  const root = element({ root: true });
+  const anchors = [];
+  const link = (href, parent = root) => {
+    const node = element({ link: href, parent });
+    const classes = new Set(["internal-link"]);
+    node.classList = { toggle: (name, on) => (on ? classes.add(name) : classes.delete(name)), contains: name => classes.has(name) };
+    anchors.push(node);
+    return node;
+  };
+  root.querySelectorAll = selector => (selector === "a.internal-link" ? anchors : []);
+  const found = link("Papers/A.md");
+  const heading = link("#Intro");
+  const missing = link("Papers/Missing.md");
+  const nested = link("Papers/Missing.md", element({ root: true, parent: root }));
+  const embedded = link("Papers/Missing.md", element({ nativeView: true, parent: root }));
+  // Only roots with links of their own are worth watching.
+  assert.equal(links.markUnresolved(root, "Notes/Source.md"), true);
+  const bare = element({ root: true });
+  bare.querySelectorAll = () => [nested, embedded];
+  assert.equal(links.markUnresolved(bare, ""), false);
+  const unresolved = () => [found, heading, missing, nested, embedded].map(node => node.classList.contains("is-unresolved"));
+  assert.deepEqual(unresolved(), [false, false, true, false, false]);
+  files.push("Papers/Missing.md");
+  links.markUnresolved(root, "Notes/Source.md");
+  assert.deepEqual(unresolved(), [false, false, false, false, false]);
+});
+
 test("dismissing a page preview hides it, or unloads it on hosts without hide()", () => {
   const { links } = setup();
   const seen = [];

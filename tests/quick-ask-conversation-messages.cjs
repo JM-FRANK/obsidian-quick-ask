@@ -125,3 +125,43 @@ test('long selection hover uses the larger available side and bounds its scroll 
   const nearRight = selectionHoverPosition({ top: 600, bottom: 630, right: 1020 }, { width: 1000, height: 800 }, 100);
   assert.equal(nearRight.left + nearRight.width, 988);
 });
+
+test('a reopened answer carries the usage it showed when it finished', () => {
+  const usage = (input, output) => ({ input_tokens: input, output_tokens: output, total_tokens: input + output });
+  const answer = text => ({ kind: 'item/output', payload: { item: { type: 'message', content: [{ text }] } } });
+  const messages = conversationFromRecords([
+    // Terminal samples replace legacy per-sample records and include search.
+    { kind: 'turn/started', payload: { turnId: 'one', editDraft: { version: 1 }, config: { model: 'gpt-x' } } },
+    { kind: 'turn/usage', payload: { source: 'stream', usage: usage(1, 1) } },
+    answer('First'),
+    { kind: 'turn/finished', payload: { turnId: 'one', state: 'complete', text: 'First', usageSamples: [
+      { source: 'terminal', attemptId: 'a1', usage: usage(100, 20) },
+      { source: 'terminal', attemptId: 'a2', scope: 'search', usage: usage(10, 5) },
+    ] } },
+    // An older turn with only legacy records, and no config.
+    { kind: 'turn/started', payload: { turnId: 'two' } },
+    { kind: 'turn/usage', payload: { source: 'terminal', usage: usage(7, 3) } },
+    answer('Second'),
+    { kind: 'turn/finished', payload: { turnId: 'two', state: 'complete', text: 'Second' } },
+    // A turn with no reported usage shows no pill.
+    { kind: 'turn/started', payload: { turnId: 'three' } },
+    answer('Third'),
+    { kind: 'turn/finished', payload: { turnId: 'three', state: 'complete', text: 'Third', usageSamples: [] } },
+  ]).filter(entry => entry.role === 'assistant');
+  assert.deepEqual(messages.map(entry => [entry.text, entry.usage?.total ?? null, entry.model ?? null]),
+    [['First', 135, 'gpt-x'], ['Second', 10, null], ['Third', null, null]]);
+  assert.deepEqual(messages[0].usage, { attempts: 2, input: 110, output: 25, total: 135 });
+});
+
+test('a process-version turn carries its usage and model', () => {
+  const messages = conversationFromRecords([
+    { kind: 'turn/started', payload: { turnId: 'p', processVersion: 1, config: { model: 'gpt-y' } } },
+    { kind: 'turn/process', payload: { turnId: 'p', event: 'answer', text: 'Streamed' } },
+    { kind: 'turn/finished', payload: { turnId: 'p', state: 'complete', text: 'Streamed', usageSamples: [
+      { source: 'terminal', attemptId: 'a', usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 } },
+    ] } },
+  ]).filter(entry => entry.role === 'assistant');
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].usage.total, 6);
+  assert.equal(messages[0].model, 'gpt-y');
+});
