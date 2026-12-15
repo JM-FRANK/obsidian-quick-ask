@@ -139,6 +139,8 @@ function createConversationRenderer({
       ui.setTooltip?.(summary, entry.path);
       let painted = false;
       card.addEventListener("toggle", () => {
+        // A toggle queued before history was replaced must not paint the discarded card.
+        if (generation !== historyGeneration) return;
         // An open card needs the turn's full width; a closed one follows the question.
         turn.classList.toggle("has-open-transfer", Boolean(turn.querySelector(".scholar-quick-ask-transfer-card[open]")));
         if (card.open && !painted) {

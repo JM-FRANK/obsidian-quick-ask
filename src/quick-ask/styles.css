@@ -348,7 +348,7 @@ button.scholar-quick-ask-effort-trigger {
 }
 .scholar-quick-ask-visual-error { display: block; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 /* Outrank the owned action buttons and source/rendered display declarations. */
-.scholar-quick-ask-view .scholar-quick-ask-visual [hidden] { display: none; }
+:is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) .scholar-quick-ask-visual [hidden] { display: none; }
 
 .scholar-quick-ask-message-user {
   --scholar-bubble-surface: color-mix(in oklch, var(--scholar-user-bubble-tint, var(--color-blue)) 16%, var(--scholar-bubble-base));

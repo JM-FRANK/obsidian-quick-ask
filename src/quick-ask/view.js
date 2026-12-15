@@ -1602,6 +1602,9 @@ class QuickAskView {
       this.streaming = null;
       this.restoreDraft();
       await this.activateSession(id, { recover: true });
+      // Closing the view while the switch awaited storage already cleared it;
+      // painting now would leave rendered answers no cleanup reaches.
+      if (!this.mounted) return id;
       this.renderPending();
       this.renderConversation();
       this.renderSendButton();
