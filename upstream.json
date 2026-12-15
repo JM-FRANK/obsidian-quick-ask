@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "505fb9957aa8f1fb2600f50837a72777b7e2325e",
+  "upstreamCommit": "a555ad2011f1bb1e29e0c5a87e428d8ddcdb3d65",
   "preview": false,
-  "sourceTreeSha256": "9b15c9266cc5f863493161097586cb25823e696733feb915ab07d052b3a4babc",
+  "sourceTreeSha256": "a2ba770a88eab02e8d1161249c90686b27b3c440f57168313ff63e92275abe4b",
   "files": {
     "release/quick-ask/CHANGELOG.md": "09b7a094f7f9cb51874d18a74bb8936fb1c32bccd4f7f930db61231d316858ff",
     "release/quick-ask/CONTRIBUTING.md": "90f9a7bb164a4234786658fa31b1f6064284c4f0c7a4daf74b4c30a91de437b5",
@@ -169,7 +169,7 @@
     "tests/quick-ask-release-assets.cjs": "6cc37c5407e6c13f5e9778856ad2e2657b15a1aa86c636c6aa3012e1cc3a30df",
     "tests/quick-ask-release-notes.cjs": "61f0e98ddee0cfa9fac720bf67e04aa421ca37f1d16c0752af42804d730187c3",
     "tests/quick-ask-selection-conversation.cjs": "1654948c864ca95367d1d61582458804bb7f392ed8e73c16823a10f79e88b83f",
-    "tests/quick-ask-selection-exploration.cjs": "e2af8945c8e4ef3247dc66abe71bd51d36c47d92524cbacd82a90d4275a50a03",
+    "tests/quick-ask-selection-exploration.cjs": "81e49ca88de7d707e7ac67ec673cc96bddf100d2ffadbf1c888253886691b20a",
     "tests/quick-ask-selection-note-export.cjs": "187e3863f2ecea1476d989430b4f72e9ed23f7a0c1aefa90049e182a473f3f99",
     "tests/quick-ask-selection-position.cjs": "2419d22c291a83cf99994052882062133d8743bda513845044b3efaf20f07f18",
     "tests/quick-ask-selection-transfer.cjs": "4eef7a74106064db229d7922e6628525d43d44936d2e3471702723499e02df2d",

@@ -247,6 +247,52 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.equal(reads, 1);
     assert.deepEqual([...files], original);
   });
+
+  // Tree a → b → {c → e, d}, then f from b after the deeper branches exist.
+  // Every request from b must repeat the same bytes up to b's answer, so a
+  // provider prompt cache can reuse the a-b prefix.
+  test(`asking again from a middle answer repeats its branch prefix byte for byte with ${protocol}`, async () => {
+    const bodies = [];
+    const exploration = setup(protocol, async (_url, request) => {
+      bodies.push(JSON.parse(request.body));
+      return { status: 200, body: stream(protocol, [`answer ${bodies.length}`]) };
+    }, () => NOTE);
+    const { from, to, startLine, startColumn } = captureSelection();
+    const history = createSelectionHistory(ROOT.text, null, { from, to, startLine, startColumn });
+    const ask = async turn => {
+      const result = await exploration.answer(turn, history.ancestors(turn.parentId));
+      assert.equal(result.status, "completed");
+      Object.assign(turn, { answer: result.text, status: result.status });
+      const body = bodies.at(-1);
+      messages(protocol, body, ANSWER_INSTRUCTIONS);
+      return body.input ?? body.messages;
+    };
+    const a = history.active;
+    await ask(a);
+    const b = history.followUp(a.id, "question", "Question b");
+    await ask(b);
+    const c = history.followUp(b.id, "question", "Question c", { text: "answer", offset: 0 });
+    const C = await ask(c);
+    const e = history.followUp(c.id, "selection", "answer", { text: "answer", offset: 0 });
+    const E = await ask(e);
+    const d = history.followUp(b.id, "question", "Question d");
+    const D = await ask(d);
+    const f = history.followUp(b.id, "question", "Question f");
+    const F = await ask(f);
+    exploration.close();
+
+    const bytes = items => JSON.stringify(items);
+    const prefix = F.slice(0, -1);
+    assert.equal(bytes(C.slice(0, -1)), bytes(prefix));
+    assert.equal(bytes(D.slice(0, -1)), bytes(prefix));
+    assert.equal(bytes(E.slice(0, prefix.length)), bytes(prefix));
+    assert.equal(E.length, prefix.length + 3);
+    // The shared prefix ends with b and its answer, before f's question.
+    assert.deepEqual(messages(protocol, bodies.at(-1), ANSWER_INSTRUCTIONS).slice(-3), [
+      ["user", "Answer this follow-up question:\n\nQuestion b"], ["assistant", "answer 2"],
+      ["user", "Answer this follow-up question:\n\nQuestion f"],
+    ]);
+  });
 }
 
 test("root location is recomputed against the note snapshot when the captured offsets still match", async () => {
