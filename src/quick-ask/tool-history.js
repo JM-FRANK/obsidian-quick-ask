@@ -4,6 +4,8 @@ const { responsesFunctionCallsFrom } = require('./transport');
 const { functionCallsFrom } = require('./chat-completions');
 const { normalizeSources } = require('./web-search');
 
+// Model-facing recovery result. The UI uses its existing interrupted label.
+const UNKNOWN_OUTCOME = 'Tool outcome unknown (TOOL_OUTCOME_UNKNOWN). Call the tool again if needed.';
 const TOOL_NAMES = new Set(['get-full-file', 'get-image', 'web_search']);
 const bounded = value => typeof value === 'string' ? value.slice(0, 2000) : '';
 const sourceSummary = rows => normalizeSources(rows).map(({ url, title }) => ({ url, title }));
@@ -113,7 +115,9 @@ function toolHistory(records = [], { runningTurnIds = new Set() } = {}) {
       }
       if (isToolOutput(item)) {
         const call = byCall.get(`${turnId}:${toolOutputId(item)}`);
-        if (call && !call.recorded) Object.assign(call, legacyResult(call.name, item, payload));
+        if (call && (item.output ?? item.content) === UNKNOWN_OUTCOME)
+          Object.assign(call, { status: 'interrupted', summary: {} });
+        else if (call && !call.recorded) Object.assign(call, legacyResult(call.name, item, payload));
       }
       if (item?.type === 'web_search_call') {
         const existing = (byTurn.get(turnId) ?? []).find(group => group.calls.some(call => call.callId === 'server-search' && call.server));
@@ -151,7 +155,7 @@ function toolHistory(records = [], { runningTurnIds = new Set() } = {}) {
   return groups;
 }
 
-module.exports = { toolHistory, toolSummary, parameters, updateToolGroups, sourceSummary };
+module.exports = { UNKNOWN_OUTCOME, toolHistory, toolSummary, parameters, updateToolGroups, sourceSummary };
 
 // Only an already resolved path or a valid direct Vault path is displayable.
 // Never guess a document-relative link's target without its source contents.

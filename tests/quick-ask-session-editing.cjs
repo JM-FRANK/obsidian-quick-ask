@@ -702,13 +702,13 @@ for (const protocol of ['responses', 'chat-completions']) {
     await store.append(id, 'turn/usage', { turnId: 'one', source: 'terminal', usage: { total_tokens: 12 } });
     await store.append(id, 'turn/finished', { turnId: 'one' });
     const parsed = await store.readLog(id);
-    await runtime.load(id);
-    assert.deepEqual(conversationFromRecords(parsed.records), [
+    const { parsed: replay } = await runtime.load(id);
+    assert.deepEqual(conversationFromRecords(replay.records), [
       { role: 'user', messageKey: 'one:user', text: 'Question', images: ['photo.png'] },
       // The reopened answer shows its own usage; the unknown record's 80 tokens stay out.
       { role: 'assistant', messageKey: 'one:assistant', text: 'Answer', usage: { attempts: 1, input: 0, output: 0, total: 12 } },
     ]);
-    assert.deepEqual(projectConversationMessages(parsed.records).map(row => row.text), ['Question', 'Answer']);
+    assert.deepEqual(projectConversationMessages(replay.records).map(row => row.text), ['Question', 'Answer']);
     assert.equal(runtime.snapshot(id).sessionUsage, 12);
     assert.ok(runtime.snapshot(id).items.some(item => item.type === 'future-input'));
     async function ask(model, expected) {
@@ -721,8 +721,8 @@ for (const protocol of ['responses', 'chat-completions']) {
     await ask('two', []);
     await ask('one', [{ type: 'future-input' }, unknown]);
     const log = await store.readLog(id);
-    assert.equal(log.records[0].payload.future, 9);
-    assert.equal(log.records[2].kind, 'future/action');
+    assert.equal(log.records[1].payload.future, 9);
+    assert.equal(log.records[3].kind, 'future/action');
     assert.deepEqual(log.records.slice(0, parsed.records.length), parsed.records);
     const exported = buildExport({ sessions: [{ id, ...log }] });
     assert.deepEqual(exported.sessions[0].records, log.records);
@@ -862,7 +862,9 @@ test('a foreign opaque item cannot signal an earlier summary or shift the retain
   await store.append(id, 'item/output', { item: { type: 'future', content: '<compacted-summary>opaque' } });
   await store.append(id, 'item/output', { item: assistantMessage('old answer') });
   assert.equal((await runtime.configure(id, { model: 'two' })).status, 'committed');
+  await store.append(id, 'turn/started', { turnId: 'recent' });
   await store.append(id, 'item/input', { item: userMessage('recent') });
+  await store.append(id, 'turn/finished', { turnId: 'recent' });
   const { state } = await runtime.load(id);
   const result = await runtime.compactSession(state, { fallbackOnly: true });
   assert.equal(result.status, 'committed');

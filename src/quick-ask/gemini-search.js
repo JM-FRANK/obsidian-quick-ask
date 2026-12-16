@@ -1,6 +1,7 @@
 // Gemini search and local-function wire for a Chat Completions session. The stored session
 // remains Chat-native; this boundary translates one request and preserves the
 // complete native response for faithful replay of thoughts and signatures.
+const { geminiThinkingConfig, geminiChatUsage } = require('./provider-compat');
 const { normalizeError } = require('./transport');
 
 function protocolError(message) { throw { kind: 'protocol', message }; }
@@ -23,20 +24,6 @@ function contentParts(content) {
     if (part?.type === 'image_url') return imagePart(part.image_url);
     protocolError('Unsupported Gemini search content part');
   });
-}
-function thinkingConfig(model, effort) {
-  if (effort === undefined) return undefined;
-  // Off must never silently become Low. Models that cannot disable thoughts
-  // must reject the explicit zero budget rather than change the user's choice.
-  if (effort === 'none' && /^gemini-(?:2\.5|[34])(?:[.-]|$)/.test(model)) return { thinkingBudget: 0 };
-  if (/^gemini-2\.5(?:-|$)/.test(model)) {
-    // Native 2.5 uses a budget, and newer models use levels. XHigh/Max have no
-    // native counterpart: both use the same documented High boundary here.
-    return { thinkingBudget: effort === 'low' || effort === 'minimal' ? 1024 : effort === 'medium' ? 8192 : 24576 };
-  }
-  if (/^gemini-[34](?:[.-]|$)/.test(model)) return { thinkingLevel: effort === 'medium' ? 'MEDIUM'
-    : ['high', 'xhigh', 'max'].includes(effort) ? 'HIGH' : 'LOW' };
-  return undefined;
 }
 function buildGeminiSearchBody(chatBody = {}) {
   const model = String(chatBody.model ?? '').replace(/^(?:google|models)\//, '');
@@ -86,7 +73,7 @@ function buildGeminiSearchBody(chatBody = {}) {
     ...(declarations.length ? { toolConfig: { includeServerSideToolInvocations: true } } : {}) };
   if (systemParts.length) body.systemInstruction = { parts: systemParts };
   const max = chatBody.max_completion_tokens ?? chatBody.max_tokens;
-  const thinking = thinkingConfig(model, chatBody.reasoning_effort);
+  const thinking = geminiThinkingConfig(model, chatBody.reasoning_effort);
   if ((Number.isInteger(max) && max > 0) || thinking) {
     body.generationConfig = { ...(Number.isInteger(max) && max > 0 ? { maxOutputTokens: max } : {}),
       ...(thinking ? { thinkingConfig: thinking } : {}) };
@@ -159,11 +146,7 @@ function eventsFromResponse(payload, state, emit) {
   if (text) emit({ type: 'text-delta', delta: text });
   const usage = payload.usageMetadata;
   if (usage && typeof usage === 'object') {
-    const value = { ...(Number.isFinite(usage.promptTokenCount) ? { prompt_tokens: usage.promptTokenCount } : {}),
-      ...((Number.isFinite(usage.candidatesTokenCount) || Number.isFinite(usage.thoughtsTokenCount)) ? { completion_tokens: (Number.isFinite(usage.candidatesTokenCount) ? usage.candidatesTokenCount : 0) + (Number.isFinite(usage.thoughtsTokenCount) ? usage.thoughtsTokenCount : 0) } : {}),
-      ...(Number.isFinite(usage.totalTokenCount) ? { total_tokens: usage.totalTokenCount } : {}),
-      ...(Number.isFinite(usage.cachedContentTokenCount) ? { prompt_tokens_details: { cached_tokens: usage.cachedContentTokenCount } } : {}),
-      ...(Number.isFinite(usage.thoughtsTokenCount) ? { completion_tokens_details: { reasoning_tokens: usage.thoughtsTokenCount } } : {}) };
+    const value = geminiChatUsage(usage);
     state.usage = state.terminalUsage = value;
     const sample = { source: 'terminal', usage: value };
     state.usageSamples.push(sample);
@@ -181,12 +164,38 @@ function eventsFromResponse(payload, state, emit) {
     incompleteReason: status === 'completed' ? null : finish, output: state.terminalOutput };
   emit(state.terminal);
 }
+// generateContent is a dedicated JSON interface, even on a Chat connection.
+function handleBufferedResponse(response, state, emit) {
+  let payload = null;
+  try {
+    payload = response?.json;
+  } catch {
+    payload = null;
+  }
+  if (payload === null || typeof payload !== "object") {
+    try {
+      payload = JSON.parse(typeof response?.text === "string" ? response.text : "");
+    } catch {
+      payload = null;
+    }
+  }
+  if (payload === null || typeof payload !== "object") {
+    throw { kind: "empty", status: response.status };
+  }
+
+  eventsFromResponse(payload, state, emit);
+}
+
 const geminiSearchWire = Object.freeze({
   id: 'gemini-search',
   createUrl: nativeUrl,
   requestUrl: nativeUrl,
   requestHeaders: key => ({ 'x-goog-api-key': key, 'Content-Type': 'application/json', Accept: 'application/json' }),
   requestBody,
+  bufferedRequest(apiKey, body) {
+    return { method: 'POST', headers: this.requestHeaders(apiKey), body: JSON.stringify(requestBody(body)) };
+  },
+  handleBufferedResponse,
   streamRequestBody: () => protocolError('Gemini search requires non-streaming transport'),
   handleFrame: () => protocolError('Gemini search requires non-streaming transport'),
   eventsFromResponse,

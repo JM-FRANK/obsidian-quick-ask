@@ -183,3 +183,24 @@ test('Chinese estimates improve over the old ratio against fixed cl100k_base sam
     assert.ok(error / reference < 0.25, 'observed sample error stays below 25%, not a universal 10% bound');
   }
 });
+
+test('provider samples keep inclusive input, disjoint cache counters and reported totals', () => {
+  const { inputUsage } = require('../src/quick-ask/occupancy');
+  const cases = [
+    [{ prompt_tokens: 12, completion_tokens: 7, cached_tokens: 3, total_tokens: 21 }, 12, 3, 21],
+    [{ prompt_tokens: 12, completion_tokens: 7, prompt_cache_hit_tokens: 0, cached_tokens: 9 }, 12, 0, 0],
+    [{ prompt_tokens: 12, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 4, cache_write_tokens: 2 } }, 12, 4, 0],
+    [{ input_tokens: 12, output_tokens: 7, input_tokens_details: { cached_tokens: 5, cache_write_tokens: 2 } }, 12, 5, 0],
+    [{ input_tokens: 6, output_tokens: 7, cache_read_input_tokens: 4, cache_creation_input_tokens: 2 }, 12, 4, 0],
+    [{ promptTokenCount: 12, candidatesTokenCount: 5, thoughtsTokenCount: 2, totalTokenCount: 19, cachedContentTokenCount: 3 }, 12, 3, 19],
+  ];
+  for (const [sample, input, cachedInput, total] of cases) {
+    const usage = createTurnUsage();
+    const before = structuredClone(sample);
+    usage.record({ source: 'terminal', usage: sample });
+    assert.deepEqual(usage.totals(), { attempts: 1, input, cachedInput, output: 7, total,
+      ...(sample.thoughtsTokenCount && { reasoning: 2 }) });
+    assert.equal(inputUsage(sample), input);
+    assert.deepEqual(sample, before);
+  }
+});

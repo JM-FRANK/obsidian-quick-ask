@@ -16,6 +16,12 @@ function makeDataAdapter({ files = {}, failAppend = false } = {}) {
     files: store,
     writes: [],
     appends: [],
+    processes: [],
+    async process(path, update) {
+      const data = update(store.get(path));
+      store.set(path,data);
+      adapter.processes.push({path,data});
+    },
     async read(path) {
       if (!store.has(path)) throw new Error(`ENOENT ${path}`);
       return store.get(path);
@@ -69,15 +75,15 @@ test('initial entry and deletion of the last session ensure exactly one real act
   assert.equal((await store.listSessions()).length, 1);
 });
 
-test('a new session writes one header, then appends records with consecutive seq values', async () => {
+test('a new session declares neutral history after the header, then appends records with consecutive seq values', async () => {
   const { store, adapter } = makeStore();
   const { id } = await store.createSession({});
   const first = await store.append(id, 'turn/started', { turnId: 't1' });
   const second = await store.append(id, 'turn/finished', { turnId: 't1', state: 'complete' });
-  assert.equal(first.seq, 0);
-  assert.equal(second.seq, 1);
+  assert.equal(first.seq, 1);
+  assert.equal(second.seq, 2);
   const lines = adapter.files.get(store.adapterPathFor(id)).trim().split('\n');
-  assert.equal(lines.length, 3);
+  assert.equal(lines.length, 4);
   const header = JSON.parse(lines[0]);
   assert.equal(header.kind, 'header');
   assert.equal(header.schemaVersion, CURRENT_SCHEMA_VERSION);
@@ -85,13 +91,17 @@ test('a new session writes one header, then appends records with consecutive seq
   assert.equal(typeof header.createdAt, 'string');
   assert.equal(typeof header.config, 'object');
   assert.equal(JSON.parse(lines[1]).seq, 0);
+  assert.equal(JSON.parse(lines[1]).kind, 'session/features');
   assert.equal(JSON.parse(lines[2]).seq, 1);
+  assert.equal(JSON.parse(lines[3]).seq, 2);
 });
 
-test('the header is written with write() and later records with append()', async () => {
+test('create writes the header, start uses process and ordinary events use append', async () => {
   const { store, adapter } = makeStore();
   const { id } = await store.createSession({});
   await store.append(id, 'turn/started', {});
+  assert.equal(adapter.processes.length, 1);
+  await store.append(id, 'turn/accepted', {});
   assert.ok(adapter.writes.length >= 2, 'the header and the index are separate writes');
   const headerAt = adapter.writes.findIndex(write => write.path === store.adapterPathFor(id));
   const indexedAt = adapter.writes.findIndex(write => write.path === store.indexPath && write.data?.includes?.(id));
@@ -110,8 +120,8 @@ test('concurrent appends keep their order through the per-session promise tail',
     store.append(id, 'item/input', { n: 3 }),
   ]);
   const records = adapter.files.get(store.adapterPathFor(id)).trim().split('\n').slice(1).map((line) => JSON.parse(line));
-  assert.deepEqual(records.map((record) => record.seq), [0, 1, 2]);
-  assert.deepEqual(records.map((record) => record.payload.n), [1, 2, 3]);
+  assert.deepEqual(records.map((record) => record.seq), [0, 1, 2, 3]);
+  assert.deepEqual(records.slice(1).map((record) => record.payload.n), [1, 2, 3]);
 });
 
 test('session identity, title, and next seq survive a reload in a fresh store', async () => {
@@ -125,7 +135,7 @@ test('session identity, title, and next seq survive a reload in a fresh store', 
   assert.equal(sessions[0].id, id);
   assert.equal(sessions[0].title, 'First question');
   const appended = await reloaded.append(id, 'turn/finished', {});
-  assert.equal(appended.seq, 2, 'seq continues from the durable log, not from memory');
+  assert.equal(appended.seq, 3, 'seq continues from the durable log, not from memory');
 });
 
 test('only the sessions index is read at startup; a session body loads on demand', async () => {
@@ -147,16 +157,19 @@ test('a torn final line is truncated to the valid prefix and later appends conti
   const { id } = await store.createSession({});
   await store.append(id, 'turn/started', {});
   const path = store.adapterPathFor(id);
-  adapter.files.set(path, adapter.files.get(path) + '{"seq":1,"at":"2026-09-12T10:00:05.000Z","kind":"item/inp');
+  adapter.files.set(path, adapter.files.get(path) + '{"seq":2,"at":"2026-09-12T10:00:05.000Z","kind":"item/inp');
   const reloaded = new QuickAskSessionStore({ pluginData, scheduler: makeScheduler() });
+  const before = adapter.processes.length;
   const parsed = await reloaded.readLog(id);
   assert.equal(parsed.damaged, undefined);
   assert.equal(parsed.tornTail, true);
   const record = await reloaded.append(id, 'turn/finished', {});
-  assert.equal(record.seq, 1);
+  assert.equal(record.seq, 2);
+  assert.equal(adapter.processes.length, before + 1);
+  assert.equal(JSON.parse(adapter.processes.at(-1).data.trim().split('\n').at(-1)).kind,'turn/finished');
   const lines = adapter.files.get(path).trim().split('\n');
-  assert.equal(lines.length, 3);
-  assert.equal(JSON.parse(lines[2]).kind, 'turn/finished');
+  assert.equal(lines.length, 4);
+  assert.equal(JSON.parse(lines[3]).kind, 'turn/finished');
 });
 
 test('invalid JSON anywhere earlier marks the session damaged and refuses appends', async () => {
@@ -314,7 +327,7 @@ test('Chat Completions logs have a version boundary while existing Responses log
   assert.equal(chat.header.schemaVersion, 2);
   await store.append(responses.id, 'turn/started', { turnId: 'r' });
   await store.append(chat.id, 'turn/started', { turnId: 'c' });
-  assert.equal((await store.readLog(chat.id)).records.length, 1);
+  assert.equal((await store.readLog(chat.id)).records.length, 2);
 });
 
 test('import preserves a Chat Completions version and rejects a protocol/version mismatch', async () => {
@@ -337,7 +350,7 @@ test('turn records stay immediate while index writes stay at two per turn', asyn
     await store.append(id, 'item/output', { item: { role: 'assistant', content: String(i) } });
   }
   assert.equal(adapter.writes.length - before, 1);
-  assert.equal((await store.readLog(id)).records.length, 21);
+  assert.equal((await store.readLog(id)).records.length, 22);
   assert.equal((await store.listSessions())[0].lastActivity, new Date(scheduler.now()).toISOString());
   scheduler.advance(1);
   await store.append(id, 'turn/finished', { turnId: 't', state: 'stopped' });
@@ -368,15 +381,15 @@ test('a crash between turn boundaries preserves all facts, torn-tail repair and 
   await store.append(id, 'turn/response-created', { turnId: 't', responseId: 'r', stored: false });
   await store.append(id, 'turn/accepted', { turnId: 't' });
   const path = store.adapterPathFor(id);
-  adapter.files.set(path, adapter.files.get(path) + '{"seq":3');
+  adapter.files.set(path, adapter.files.get(path) + '{"seq":4');
   const reloaded = new QuickAskSessionStore({ pluginData, scheduler });
   const log = await reloaded.readLog(id);
   assert.equal(log.running, true);
   assert.equal(log.tornTail, true);
-  assert.deepEqual(log.records.map(r => r.kind), ['turn/started', 'turn/response-created', 'turn/accepted']);
+  assert.deepEqual(log.records.map(r => r.kind), ['session/features', 'turn/started', 'turn/response-created', 'turn/accepted']);
   await reloaded.append(id, 'turn/finished', { turnId: 't', state: 'interrupted' });
   assert.equal((await reloaded.readLog(id)).tornTail, false);
-  assert.equal((await reloaded.readLog(id)).records.at(-1).seq, 3);
+  assert.equal((await reloaded.readLog(id)).records.at(-1).seq, 4);
   assert.equal(JSON.parse(adapter.files.get(store.indexPath)).sessions[0].running, false);
 });
 

@@ -45,15 +45,9 @@ function makeStore() {
   };
 }
 
-// The non-streaming transport answers with the Responses JSON payload rather
-// than an SSE stream, so the fixture can serve either transport.
-function jsonTurn({ id = 'resp_1', text = 'ok' } = {}) {
-  return {
-    id,
-    status: 'completed',
-    output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
-    usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
-  };
+function bufferedTurn(options) {
+  return { status: 200, text: textTurn(options).map(event =>
+    `event: ${event.type}\ndata: ${JSON.stringify(event.data)}\n\n`).join('') };
 }
 
 function makeFixture({ settings = {}, summaryText = '## Goal\nAnswer.', official = null, tracker = null, vault = null, imageSource = null } = {}) {
@@ -78,7 +72,7 @@ function makeFixture({ settings = {}, summaryText = '## Goal\nAnswer.', official
       }
       requests.push({ url: options.url, options });
       const parsed = JSON.parse(options.body);
-      return { status: 200, json: jsonTurn({ text: isSummary(parsed) ? summaryText : 'ok' }) };
+      return bufferedTurn({ text: isSummary(parsed) ? summaryText : 'ok' });
     },
   };
   const merged = {
@@ -153,6 +147,7 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     const fixture = makeFixture({ settings: { protocol }, official: mode === 'official' ? 'supported' : 'unsupported',
       imageSource: { stat: async () => ({ size: bytes.length }), readBinary: async () => { reads++; return bytes; } } });
     const id = await start(fixture);
+    await fixture.sessionStore.append(id, 'turn/started', { turnId: 'old' });
     await fixture.sessionStore.append(id, 'item/input', { items: [native.userMessage('Old image context '.repeat(1000))], images: ['fig.png'] });
     if (protocol === 'chat-completions') await fixture.sessionStore.append(id, 'item/output', { tool: true, item: {
       role: 'assistant', content: null, tool_calls: [{ id: 'img', type: 'function', function: { name: 'get-image', arguments: '{"path":"fig.png"}' } }],
@@ -161,8 +156,11 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     for (const item of items) await fixture.sessionStore.append(id, 'item/output', { item, tool: true,
       ...(isToolOutput(item) ? mode === 'fallback' ? { images: ['fig.png'] } : { imagePaths: ['fig.png'] } : {}) });
     await fixture.sessionStore.append(id, 'item/output', { item: native.assistantMessage('Old answer') });
+    await fixture.sessionStore.append(id, 'turn/finished', { turnId: 'old' });
+    await fixture.sessionStore.append(id, 'turn/started', { turnId: 'recent' });
     await fixture.sessionStore.append(id, 'item/input', { items: [native.userMessage('Recent question')] });
     await fixture.sessionStore.append(id, 'item/output', { item: native.assistantMessage('Recent answer') });
+    await fixture.sessionStore.append(id, 'turn/finished', { turnId: 'recent' });
     await fixture.conversation.load(id);
     const before = JSON.stringify(fixture.sessionStore.records.get(id));
     assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
@@ -216,7 +214,7 @@ test('the exact input-token preflight confirms and blocks an overflow it counts'
       counted += 1;
       return { status: 200, json: { input_tokens: 39000 } };
     }
-    return { status: 200, text: '', json: jsonTurn({ text: 'should not run' }) };
+    return bufferedTurn({ text: 'should not run' });
   };
   const result = await fixture.conversation.send(id, 'x'.repeat(200), {
     additions: [{ kind: 'file', path: 'papers/huge.md', text: 'y'.repeat(40000) }],
@@ -236,7 +234,7 @@ test('an unsupported exact preflight falls back to the marked local estimate', a
   fixture.network.request = async (options) => {
     seen.push(options.url);
     if (String(options.url).endsWith('/responses/input_tokens')) return { status: 404, text: 'unsupported' };
-    return { status: 200, text: '', json: jsonTurn({ text: 'Answered' }) };
+    return bufferedTurn({ text: 'Answered' });
   };
   fixture.network.fetch = async () => sseResponse(textTurn({ text: 'Answered' }));
 
@@ -250,14 +248,6 @@ test('an unsupported exact preflight falls back to the marked local estimate', a
   const occupancy = fixture.conversation.snapshot(id).occupancy;
   assert.equal(typeof occupancy.tokens, 'number');
 });
-
-// The forced-compaction retry for a provider overflow cannot be pinned end to
-// end yet: the transport's own pre-acceptance retry budget absorbs a single
-// overflow and switches to the non-streaming transport first, so a deterministic
-// arrival of CONTEXT_OVERFLOW at the conversation layer needs a scripted
-// transport double rather than the network slice. The pieces that path is built
-// from are covered directly: the labelled overflow code in the transport tests,
-// and the compaction transaction, shrink gate, and durable bracket here.
 
 test('the official compact capability is preferred and its opaque output is preserved', async () => {
   const fixture = makeFixture({ official: 'supported' });
@@ -334,6 +324,7 @@ test('a failed compaction changes no model context and leaves the question retry
   assert.equal(after, before, 'the prior canonical items still stand');
   const ends = fixture.sessionStore.records.get(id).filter((record) => record.kind === 'compaction/end');
   assert.equal(ends.at(-1).payload.ok, false);
+  assert.equal(ends.at(-1).payload.turnId, fixture.conversation.stateFor(id).turn.turnId);
 });
 
 test('session usage folds compaction usage and every settled turn', async () => {
@@ -451,7 +442,7 @@ test('a checkpoint the shrink gate rejects is never activated and a summary repl
       fixture.compactRequests.push(options);
       return { status: 200, json: { output: [huge], usage: { total_tokens: 9 } } };
     }
-    return { status: 200, text: '', json: jsonTurn({ text: 'Answered' }) };
+    return bufferedTurn({ text: 'Answered' });
   };
   const id = await start(fixture);
   for (let index = 0; index < 6; index += 1) {
@@ -498,7 +489,7 @@ test('large tracked bodies no longer set a floor on compacted occupancy', async 
       fixture.compactRequests.push(options);
       return { status: 200, json: { output: [checkpoint], usage: { total_tokens: 9 } } };
     }
-    return { status: 200, text: '', json: jsonTurn() };
+    return bufferedTurn();
   };
   const id = await start(fixture);
   await conversation.load(id);
@@ -530,7 +521,7 @@ test('a checkpoint larger than its prefix is rejected, leaves every item in plac
       fresh.compactRequests.push(options);
       return { status: 200, json: { output: [oversized] } };
     }
-    return { status: 200, text: '', json: jsonTurn() };
+    return bufferedTurn();
   };
   const id = await start(fresh);
   for (let index = 0; index < 6; index += 1) {
@@ -555,7 +546,7 @@ test('the compacted surface carries each part once, files before the checkpoint'
       fixture.compactRequests.push(options);
       return { status: 200, json: { output } };
     }
-    return { status: 200, text: '', json: jsonTurn() };
+    return bufferedTurn();
   };
   const { createConversation } = require('../src/quick-ask/conversation');
   const conversation = createConversation({
@@ -593,42 +584,68 @@ test('the compacted surface carries each part once, files before the checkpoint'
   assert.equal(checkpointIndex > fileIndex, true, 'tracked files come before the checkpoint output');
 });
 
-test('a provider overflow forces one compaction and retries the question, then answers', async () => {
-  // The endpoint rejects every ordinary request with a context-window overflow
-  // until a compaction has run, which is the real sequence the forced-compaction
-  // retry exists for.
-  // No configured capacity: the provider's overflow report is the only pressure
-  // signal, which is the case forced compaction exists for.
-  const fixture = makeFixture({ official: 'supported', summaryText: '## Goal\nCompact.', settings: { contextWindowTokens: '' } });
-  const id = await start(fixture);
-  // An older prefix gives compaction something to replace.
-  const state = fixture.conversation.stateFor(id);
-  state.items.push(
-    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'earlier answer' }] },
-    { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'earlier question' }] },
-  );
+for (const protocol of ['responses', 'chat-completions']) {
+  for (const [error, overflow] of [
+    [{ code: 'max_context_length_exceeded' }, true],
+    [{ code: 'context_length_exceeded', metadata: { headers: { 'x-ratelimit-remaining-tokens': '10000' } } }, true],
+    [{ code: 'rate_limit_exceeded', message: 'Too many tokens per minute' }, false],
+    [{ message: 'Too many tokens requested per minute (TPM)' }, false],
+    [{ message: 'Too many tokens requested in the last minute.' }, false],
+  ]) test(`${protocol}: buffered ${error.code ?? error.message} without a configured capacity`, async () => {
+    const { messageText } = require('../src/quick-ask/protocol');
+    const fixture = makeFixture({ settings: { protocol, baseUrl: 'https://api.openai.com/v1', contextWindowTokens: '' } });
+    const id = await start(fixture);
+    for (const question of ['older '.repeat(500), 'recent']) await fixture.conversation.send(id, question);
+    fixture.conversation.stateFor(id).nonStreaming = true;
+    const calls = [];
+    fixture.network.fetch = async () => { calls.push('fetch'); throw new Error('Unexpected switch to fetch'); };
+    fixture.network.request = async ({ body }) => {
+      const request = JSON.parse(body);
+      const summary = isSummary(request);
+      calls.push(summary ? 'summary' : messageText((request.input ?? request.messages).at(-1)));
+      return { status: 200, text: JSON.stringify({ error }) };
+    };
+    const result = await fixture.conversation.send(id, 'question');
+    const records = fixture.sessionStore.records.get(id);
+    assert.deepEqual(calls, ['question']);
+    assert.ok(!records.some(r => r.kind.startsWith('compaction/')));
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error.code, overflow ? 'CONTEXT_OVERFLOW' : error.code ? 'RATE_LIMIT' : 'PROTOCOL');
+  });
+}
 
-  const overflow = { status: 400, text: JSON.stringify({ error: { code: 'context_length_exceeded', message: 'too long' } }) };
-  let answered = false;
-  fixture.network.fetch = async () => ({ ok: false, status: 400, headers: { get: () => null }, text: async () => overflow.text, body: null });
-  fixture.network.request = async (options) => {
-    if (String(options.url).endsWith('/responses/compact')) {
-      fixture.compactRequests.push(options);
-      return { status: 200, json: { output: [{ type: 'compaction', id: 'cmp_1' }], usage: { total_tokens: 9 } } };
-    }
-    if (!answered && fixture.compactRequests.length === 0) return overflow;
-    answered = true;
-    return { status: 200, text: '', json: jsonTurn({ text: 'Answered after compaction' }) };
-  };
-
-  const result = await fixture.conversation.send(id, 'question', { additions: [] });
-  assert.equal(fixture.compactRequests.length >= 1, true, 'a compaction was forced');
-  assert.equal(result.status, 'complete', 'the unchanged question was answered after compaction');
-  assert.equal(result.text, 'Answered after compaction');
-  const ends = fixture.sessionStore.records.get(id).filter((record) => record.kind === 'compaction/end');
-  assert.equal(ends.length >= 1, true);
-  assert.equal(ends[0].payload.ok, true, 'the compaction bracket closed successfully');
-});
+for (const contextWindowTokens of ['', 262144]) for (const buffered of [false, true]) {
+  test(`overflow keeps the submission for manual retry (capacity: ${contextWindowTokens || 'unset'}, buffered: ${buffered})`, async () => {
+    const fixture = makeFixture({ settings: { baseUrl: 'https://api.openai.com/v1', contextWindowTokens } });
+    const id = await start(fixture);
+    for (const question of ['older '.repeat(500), 'recent']) await fixture.conversation.send(id, question);
+    fixture.conversation.stateFor(id).nonStreaming = buffered;
+    const text = JSON.stringify({ error: { code: 'context_length_exceeded', message: 'too long' } });
+    const calls = [];
+    fixture.network.fetch = async () => {
+      calls.push('fetch');
+      return { status: 400, text: async () => text };
+    };
+    fixture.network.request = async () => {
+      calls.push('requestUrl');
+      return { status: 400, text };
+    };
+    const additions = [{ kind: 'file', path: 'context.md', text: 'Pending context' }];
+    const result = await fixture.conversation.send(id, 'question', { additions });
+    assert.deepEqual(calls, [buffered ? 'requestUrl' : 'fetch']);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error.code, 'CONTEXT_OVERFLOW');
+    assert.equal(result.retryable, true);
+    assert.equal(result.accepted, false);
+    const records = fixture.sessionStore.records.get(id);
+    assert.equal(result.error.message, 'too long');
+    const pending = records.findLast(r => r.kind === 'turn/started');
+    assert.equal(pending.payload.question, 'question');
+    assert.deepEqual(pending.payload.additions, additions);
+    assert.ok(!records.slice(pending.seq).some(r => r.kind === 'item/input'));
+    assert.ok(!records.some(r => r.kind === 'compaction/start'));
+  });
+}
 
 for (const exact of [false, true]) {
   test(`94% context compacts and continues through an unsupported endpoint (exact count: ${exact})`, async () => {
@@ -649,7 +666,7 @@ for (const exact of [false, true]) {
         fixture.compactRequests.push(options);
         return { status: 404, text: 'unsupported' };
       }
-      throw new Error('unexpected non-streaming request');
+      throw new Error('unexpected requestUrl call');
     };
     fixture.network.fetch = async (url, options) => {
       const body = JSON.parse(options.body);
@@ -1040,6 +1057,81 @@ test('compacting on another connection ignores the unusable checkpoint range, so
   const body = JSON.stringify(JSON.parse(fixture.requests.at(-1).options.body).input);
   assert.match(body, /TURN_3/, 'the retained newest turn survives the reload');
   assert.doesNotMatch(body, /OPAQUE-ONE/);
+});
+
+const commentary = { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'Checking.' }] };
+const summaryCall = { type: 'function_call', call_id: 'c', name: 'get-full-file', arguments: '{}' };
+const streamedCommentary = [
+  { type: 'response.output_item.added', data: { output_index: 0, item: { ...commentary, id: 'c', content: [] } } },
+  { type: 'response.output_text.delta', data: { output_index: 0, item_id: 'c', delta: 'Checking.' } },
+  { type: 'response.output_item.done', data: { output_index: 0, item: { ...commentary, id: 'c' } } },
+];
+for (const [label, output, frames = []] of [
+  ['Responses refusal', [{ type: 'message', role: 'assistant', content: [{ type: 'refusal', refusal: 'Cannot summarize.' }] }]],
+  ['commentary', [commentary]],
+  ['streamed commentary with empty terminal output', [], streamedCommentary],
+  ['commentary and a call', [commentary, summaryCall]],
+  ['a call', [summaryCall]],
+  ['Chat refusal', null],
+]) test(`${label} cannot replace context with a summary, but its usage survives reload`, async () => {
+  const protocol = output ? 'responses' : 'chat-completions';
+  const fixture = makeFixture({ settings: { protocol, baseUrl: 'https://api.openai.com/v1' } });
+  const id = await start(fixture);
+  await fixture.conversation.send(id, 'old context '.repeat(1000));
+  await fixture.conversation.send(id, 'recent');
+  const before = fixture.conversation.snapshot(id).sessionUsage;
+  const usage = output ? { input_tokens: 100, output_tokens: 3, total_tokens: 103 }
+    : { prompt_tokens: 100, completion_tokens: 3, total_tokens: 103 };
+  const original = fixture.network.fetch;
+  fixture.network.fetch = () => output ? sseResponse([
+    { type: 'response.created', data: { response: { id: 'summary' } } },
+    ...frames,
+    { type: 'response.completed', data: { response: { id: 'summary', usage, output } } },
+  ]) : { status: 200, body: [
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { refusal: 'Cannot summarize.' }, finish_reason: 'stop' }], usage }) + '\n\n',
+    'data: [DONE]\n\n',
+  ] };
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'failed');
+  const records = fixture.sessionStore.records.get(id);
+  assert.equal(records.some(r => r.kind === 'compaction/checkpoint'), false);
+  assert.deepEqual(records.findLast(r => r.kind === 'compaction/end').payload.usage, usage);
+  assert.equal(fixture.conversation.snapshot(id).sessionUsage, before + usage.total_tokens);
+  fixture.conversation.forget(id);
+  await fixture.conversation.load(id);
+  assert.equal(fixture.conversation.snapshot(id).sessionUsage, before + usage.total_tokens);
+  fixture.network.fetch = original;
+  await fixture.conversation.send(id, 'after');
+  const body = fixture.requests.at(-1).options.body;
+  assert.match(body, /old context old context/);
+  assert.doesNotMatch(body, /Cannot summarize|Checking\./);
+});
+
+for (const [label, content, calls = []] of [
+  ['empty content', []],
+  ['only a prefix', [{ type: 'output_text', text: 'CHECK' }]],
+  ['a tool call', [{ type: 'output_text', text: 'CHECKPOINT' }], [summaryCall]],
+]) test(`a streamed summary survives a terminal frame with ${label}`, async () => {
+  const fixture = makeFixture({ settings: { baseUrl: 'https://api.openai.com/v1' } });
+  const id = await start(fixture);
+  for (const question of ['older '.repeat(1000), 'recent']) await fixture.conversation.send(id, question);
+  const item = { type: 'message', id: 'm', role: 'assistant', phase: 'final_answer',
+    content: [{ type: 'output_text', text: 'CHECKPOINT' }] };
+  const output = [commentary, { ...item, content }, ...calls];
+  const part = { output_index: 1, item_id: 'm', content_index: 0 };
+  fixture.network.fetch = () => sseResponse([
+    ...streamedCommentary,
+    { type: 'response.output_item.added', data: { output_index: 1, item: { ...item, content: [] } } },
+    { type: 'response.output_text.delta', data: { ...part, delta: 'CHECKPOINT' } },
+    { type: 'response.output_text.done', data: { ...part, text: 'CHECKPOINT' } },
+    { type: 'response.output_item.done', data: { output_index: 1, item } },
+    { type: 'response.completed', data: { response: { output } } },
+  ]);
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
+  fixture.conversation.forget(id);
+  await fixture.conversation.load(id);
+  const framed = fixture.conversation.stateFor(id).compactedSurface.checkpoint.framed;
+  assert.match(framed, /CHECKPOINT/);
+  assert.doesNotMatch(framed, /Checking\./);
 });
 
 for (const [label, summaryText, code] of [['rejected by the shrink gate', `## Goal\n${'long summary '.repeat(600)}`, 'NO_SHRINK'], ['empty', '', 'EMPTY_RESPONSE']]) {

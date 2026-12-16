@@ -2,15 +2,7 @@
 // local baseline for that same request so only subsequent changes are estimated.
 const count = value => Number.isFinite(value) && value >= 0 ? value : null;
 
-function inputUsage(usage) {
-  if (!usage || typeof usage !== 'object') return null;
-  // Compatible APIs normally expose totals. Cache details are subsets, except
-  // native Anthropic's explicitly disjoint input/cache-read/cache-write fields.
-  if (count(usage.prompt_tokens) !== null) return usage.prompt_tokens;
-  if (count(usage.input_tokens) !== null) return usage.input_tokens
-    + (count(usage.cache_read_input_tokens) ?? 0) + (count(usage.cache_creation_input_tokens) ?? 0);
-  return count(usage.promptTokenCount);
-}
+const { inputUsage } = require('./provider-compat');
 
 function occupancyAnchor(usage, request) {
   const inputTokens = inputUsage(usage);

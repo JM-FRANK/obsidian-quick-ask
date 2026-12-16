@@ -701,10 +701,10 @@ test('retries stop after two automatic retries and the final normalized error is
   assert.deepEqual(scheduler.pending(), []);
 });
 
-test('a pre-event native transport failure waits the backoff and retries on the non-streaming transport', async () => {
+test('a pre-event native transport failure waits the backoff and retries on the buffered SSE transport', async () => {
   const { network, fetchCalls, requestCalls } = makeNetwork({
     fetchSteps: [new TypeError('fetch failed')],
-    requestSteps: [{ status: 200, text: JSON.stringify(FALLBACK_PAYLOAD), headers: {} }],
+    requestSteps: [{ status: 200, text: fallbackStream(), headers: {} }],
   });
   const scheduler = makeScheduler();
   const result = await drain(
@@ -721,7 +721,7 @@ test('a pre-event native transport failure waits the backoff and retries on the 
   assert.deepEqual(scheduler.fired.map((handle) => handle.milliseconds), [500]);
 });
 
-test('the fallback switch is used once and the remaining budget stays on the non-streaming transport', async () => {
+test('the fallback switch is used once and the remaining budget stays on the buffered SSE transport', async () => {
   const { network, fetchCalls, requestCalls } = makeNetwork({
     fetchSteps: [new TypeError('fetch failed')],
     requestSteps: [new TypeError('requestUrl failed')],
@@ -1030,6 +1030,11 @@ test('an aborted turn returns ABORTED promptly, keeps partial output, and never 
   assert.equal(controller.listenerCount(), 0);
 });
 
+function fallbackStream() {
+  return sseFrame('response.created', { response: { id: FALLBACK_PAYLOAD.id } })
+    + sseFrame('response.completed', { response: FALLBACK_PAYLOAD });
+}
+
 const FALLBACK_PAYLOAD = {
   id: 'resp_fallback',
   status: 'completed',
@@ -1041,10 +1046,10 @@ const FALLBACK_PAYLOAD = {
   usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
 };
 
-test('a pre-event native transport failure falls back to the non-streaming transport within the budget', async () => {
+test('a pre-event native transport failure falls back to the buffered SSE transport within the budget', async () => {
   const { network, fetchCalls, requestCalls } = makeNetwork({
     fetchSteps: [new TypeError('fetch failed')],
-    requestSteps: [{ status: 200, text: JSON.stringify(FALLBACK_PAYLOAD), headers: {} }],
+    requestSteps: [{ status: 200, text: fallbackStream(), headers: {} }],
   });
   const scheduler = makeScheduler();
   const events = [];
@@ -1063,13 +1068,13 @@ test('a pre-event native transport failure falls back to the non-streaming trans
   assert.equal(requestCalls[0].url, RESPONSES_URL);
   assert.equal(requestCalls[0].method, 'POST');
   assert.equal(requestCalls[0].headers.Authorization, 'Bearer sk-test');
-  // The non-streaming call does not ask the endpoint for a stream.
-  assert.equal('stream' in JSON.parse(requestCalls[0].body), false);
+  assert.equal(requestCalls[0].body, fetchCalls[0].options.body);
+  assert.equal(requestCalls[0].headers.Accept, 'text/event-stream');
 
   assert.equal(result.status, 'completed');
   assert.equal(result.accepted, true);
   assert.equal(result.attempts, 2);
-  // The caller marks this endpoint non-streaming for the rest of the lifecycle.
+  // The caller marks this endpoint buffered SSE for the rest of the lifecycle.
   assert.equal(result.nonStreaming, true);
   assert.equal(result.responseId, 'resp_fallback');
   assert.equal(result.text, 'Fallback answer');
@@ -1082,17 +1087,17 @@ test('a pre-event native transport failure falls back to the non-streaming trans
     { source: 'terminal', usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 } },
   ]);
   assert.deepEqual(events.map((event) => event.type), [
-    'created', 'reasoning-summary-delta', 'text-delta', 'function-call', 'usage', 'terminal',
+    'created', 'usage', 'reasoning-summary-delta', 'text-delta', 'function-call', 'terminal',
   ]);
-  // The non-streaming path supplies the same canonical items for local replay.
+  // The buffered SSE path supplies the same canonical items for local replay.
   assert.deepEqual(events[events.length - 1].output, FALLBACK_PAYLOAD.output);
   assert.deepEqual(scheduler.fired.map((handle) => handle.milliseconds), [500]);
 });
 
-test('a caller-marked non-streaming endpoint never touches native fetch', async () => {
+test('a caller-marked buffered SSE endpoint never touches native fetch', async () => {
   const { network, fetchCalls, requestCalls } = makeNetwork({
     fetchSteps: [new TypeError('fetch must not be reached for a marked endpoint')],
-    requestSteps: [{ status: 200, text: JSON.stringify(FALLBACK_PAYLOAD), headers: {} }],
+    requestSteps: [{ status: 200, text: fallbackStream(), headers: {} }],
   });
   const scheduler = makeScheduler();
   const result = await drain(
@@ -1107,7 +1112,7 @@ test('a caller-marked non-streaming endpoint never touches native fetch', async 
   assert.equal(result.text, 'Fallback answer');
 });
 
-test('the non-streaming path normalizes its own HTTP and transport failures', async () => {
+test('the buffered SSE path normalizes its own HTTP and transport failures', async () => {
   const rejected = makeNetwork({
     requestSteps: [{ status: 401, text: '{"error":{"message":"Incorrect API key provided"}}', headers: {} }],
   });
@@ -1399,6 +1404,51 @@ test('a provider context-window overflow is labelled for recovery, not as a gene
   assert.equal(provider.code, 'CONTEXT_OVERFLOW');
 });
 
+test('only provider error fields determine overflow and explicit overflow codes beat rate wording', () => {
+  const metadata = { headers: { 'x-ratelimit-remaining-tokens': '10000' } };
+  for (const [error, expected] of [
+    [{ code: 'context_length_exceeded', message: 'Maximum context length is 8192 tokens.', metadata }, 'CONTEXT_OVERFLOW'],
+    [{ message: 'Maximum context length exceeded', metadata }, 'CONTEXT_OVERFLOW'],
+    [{ message: 'Bad parameter', metadata: { reason: 'context_length_exceeded' } }, 'PROTOCOL'],
+    [{ code: 'invalid_request', type: 'tokens_per_minute', message: 'Too many tokens' }, 'PROTOCOL'],
+    [{ message: 'Too many tokens requested per 1 minute.' }, 'PROTOCOL'],
+    ...['context_length_exceeded', 'max_context_length_exceeded', 'CONTEXT_OVERFLOW'].map(code =>
+      [{ code, message: 'Rate limit applies per minute.' }, 'CONTEXT_OVERFLOW']),
+  ]) {
+    for (const body of [error, { error }]) {
+      const bodyText = JSON.stringify(body);
+      assert.equal(normalizeError({ kind: 'http', status: 400, bodyText }).code, expected, bodyText);
+    }
+    assert.equal(normalizeError({ kind: 'provider', status: 400, error }).code, expected);
+  }
+});
+
+// Representative compatible-endpoint messages, exercised offline.
+for (const [provider, overflow, quota] of [
+  ['OpenAI', "This model's maximum context length is 128000 tokens.",
+    'Too many tokens requested per minute (TPM)'],
+  ['DeepSeek', 'This model\'s maximum context length is 65536 tokens. You requested 68000 tokens.',
+    'Too many tokens per min. Please try again later.'],
+  ['OpenRouter', 'This model has a context window of 8192 tokens.',
+    'Rate limit exceeded: too many tokens requested'],
+  ['xAI', 'Prompt is too long for this model.',
+    'Too many tokens requested. TPM exceeded.'],
+  ['Bailian', 'Input length is too long for this model.',
+    'Too many tokens requested. The per-minute quota has been exceeded.'],
+  ['Gemini-compatible', 'The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).',
+    'Too many tokens requested. Quota exceeded for input_tokens_per_minute.'],
+]) test(provider + ' distinguishes context overflow from token rate limits', () => {
+  for (const status of [400, 413, 422]) {
+    for (const [message, expected] of [[overflow, 'CONTEXT_OVERFLOW'], [quota, 'PROTOCOL']]) {
+      const error = { message };
+      for (const body of [error, { error }]) {
+        assert.equal(normalizeError({ kind: 'http', status, bodyText: JSON.stringify(body) }).code, expected, message);
+      }
+      assert.equal(normalizeError({ kind: 'provider', status, error }).code, expected, message);
+    }
+  }
+});
+
 test('a completed attempt returns its canonical output items verbatim', async () => {
   const output = [
     { type: 'reasoning', id: 'rs_1', encrypted_content: 'opaque' },
@@ -1475,4 +1525,245 @@ test('an attempt refuses anything that is not a protocol adapter', async () => {
   assert.equal(result.status, 'failed');
   assert.equal(result.error.code, 'PROTOCOL');
   assert.equal(result.attempts, 0, 'a bad adapter spends no attempt');
+});
+
+async function terminalAttempt(output, { frames = [], transformations, type = 'response.completed' } = {}) {
+  const response = { id: 'r', output, input_transformations: transformations };
+  const events = [];
+  const { network } = makeNetwork({ fetchSteps: [makeResponse({ chunks: [
+    ...frames, sseFrame(type, { response }),
+  ] })] });
+  const result = await streamAttempt(baseAttemptOptions({ network, scheduler: makeScheduler(), onEvent: e => events.push(e) }));
+  return { result, events };
+}
+
+test('terminal-only ciphertext replaces a sparse done item without entering readable reasoning', async () => {
+  const item = { type: 'reasoning', id: 'rs', summary: [] };
+  const output = [{ ...item, encrypted_content: 'opaque', content: [{ type: 'encrypted', text: 'hidden' }] }];
+  for (const frames of [[], [sseFrame('response.output_item.done', { output_index: 0, item })]]) {
+    const { result, events } = await terminalAttempt(output, { frames });
+    assert.deepEqual(result.output, output);
+    assert.equal(result.reasoning, '');
+    assert.deepEqual(events.map(e => e.type), ['terminal']);
+  }
+});
+
+test('terminal recovery completes only the streamed representation without creating acceptance', async () => {
+  const output = [
+    { type: 'reasoning', summary: [{ type: 'summary_text', text: 'Summary' }],
+      content: [{ type: 'reasoning_text', text: 'Reason' }], encrypted_content: 'hidden' },
+    { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer' }, { type: 'refusal', refusal: 'No' }] },
+  ];
+  for (const type of ['response.completed', 'response.incomplete', 'response.failed']) {
+    const { result, events } = await terminalAttempt(output, { type, frames: [
+      sseFrame('response.reasoning_summary_text.delta', { output_index: 0, delta: 'Sum' }),
+      sseFrame('response.output_text.delta', { output_index: 1, delta: 'Answer' }),
+    ] });
+    assert.equal(result.text, 'Answer');
+    assert.equal(result.reasoning, 'Summary');
+    assert.deepEqual(result.output, output);
+    assert.ok(!events.some(e => e.type === 'created'));
+    assert.deepEqual(events.filter(e => e.delta).map(e => e.delta), ['Sum', 'Answer', 'mary']);
+  }
+  const { result } = await terminalAttempt(output, { frames: [sseFrame('response.output_text.delta', { output_index: 1, delta: 'Different' })] });
+  assert.equal(result.text, 'Different');
+});
+
+test('reasoning recovery matches each item and part independently, without adding the other representation', async () => {
+  const output = [
+    { type: 'reasoning', id: 'a', summary: [{ type: 'summary_text', text: 'Read' }] },
+    { type: 'reasoning', id: 'b', summary: [{ type: 'summary_text', text: 'Read files' }],
+      content: [{ type: 'reasoning_text', text: 'Read files' }] },
+    { type: 'reasoning', id: 'c', summary: [{ type: 'summary_text', text: 'Summary' }],
+      content: [{ type: 'reasoning_text', text: 'First' }, { type: 'reasoning_text', text: 'Detail' }] },
+  ];
+  const { result, events } = await terminalAttempt(output, { frames: [
+    sseFrame('response.reasoning_summary_text.delta', { item_id: 'b', summary_index: 0, delta: 'Read files' }),
+    sseFrame('response.reasoning_text.delta', { output_index: 2, content_index: 1, delta: 'Det' }),
+  ] });
+  assert.equal(result.reasoning, 'ReadRead filesFirstDetail');
+  assert.deepEqual(events.filter(e => e.delta).map(e => e.delta), ['Read files', 'Det', 'Read', 'First', 'ail']);
+});
+
+test('terminal recovery inserts missing parts before streamed parts in the same item', async () => {
+  const output = [
+    { type: 'reasoning', summary: [{ text: 'One' }, { text: 'Two' }] },
+    { type: 'message', content: [{ type: 'output_text', text: 'One' }, { type: 'output_text', text: 'Two' }] },
+  ];
+  const { result } = await terminalAttempt(output, { frames: [
+    sseFrame('response.reasoning_summary.delta', { output_index: 0, summary_index: 1, delta: 'Two' }),
+    sseFrame('response.output_text.delta', { output_index: 1, content_index: 1, delta: 'Two' }),
+  ] });
+  assert.equal(result.reasoning, 'OneTwo');
+  assert.equal(result.text, 'OneTwo');
+});
+
+test('a relay omitting part indices completes the remaining suffix within one item', async () => {
+  const output = [{ type: 'reasoning', summary: [{ text: 'A' }, { text: 'B' }, { text: 'C' }] }];
+  const { result, events } = await terminalAttempt(output, { frames: [
+    sseFrame('response.reasoning_summary_text.delta', { output_index: 0, delta: 'A' }),
+    sseFrame('response.reasoning_summary_text.delta', { output_index: 0, delta: 'B' }),
+  ] });
+  assert.equal(result.reasoning, 'ABC');
+  assert.deepEqual(events.filter(e => e.delta).map(e => e.delta), ['A', 'B', 'C']);
+});
+
+test('without item coordinates, even a matching prefix leaves streamed text untouched', async () => {
+  const output = [
+    { type: 'reasoning', summary: [{ text: 'Read' }] },
+    { type: 'reasoning', summary: [{ text: 'Write' }] },
+    { type: 'message', phase: 'commentary', content: [{ type: 'output_text', text: 'Looking' }] },
+    { type: 'message', phase: 'final_answer', content: [{ type: 'output_text', text: 'Result' }] },
+  ];
+  const frames = [
+    sseFrame('response.reasoning_summary_text.delta', { delta: 'Read' }),
+    sseFrame('response.reasoning_summary_text.delta', { delta: 'Write' }),
+    sseFrame('response.output_text.delta', { delta: 'Looking' }),
+  ];
+  const partial = await terminalAttempt(output, { frames });
+  assert.equal(partial.result.reasoning, 'ReadWrite');
+  assert.equal(partial.result.text, 'Looking');
+  assert.equal(partial.events.filter(e => e.delta).length, frames.length);
+  frames.push(sseFrame('response.output_text.delta', { delta: 'Result' }));
+  const full = await terminalAttempt(output, { frames });
+  assert.equal(full.result.reasoning, 'ReadWrite');
+  assert.equal(full.result.text, 'LookingResult');
+  assert.equal(full.events.filter(e => e.delta).length, frames.length);
+});
+
+test('fully streamed messages and reasoning retain their original deltas and concatenation', async () => {
+  const output = [
+    { type: 'message', id: 'a', phase: 'commentary', content: [{ type: 'output_text', text: 'Looking' }] },
+    { type: 'reasoning', id: 'b', summary: [{ text: 'Think' }], content: [{ type: 'reasoning_text', text: 'Think' }] },
+    { type: 'message', id: 'c', phase: 'final_answer', content: [{ type: 'output_text', text: 'Result' }] },
+  ];
+  const { result, events } = await terminalAttempt(output, { frames: [
+    sseFrame('response.output_text.delta', { item_id: 'a', delta: 'Looking' }),
+    sseFrame('response.reasoning_summary_text.delta', { item_id: 'b', delta: 'Think' }),
+    sseFrame('response.output_text.delta', { item_id: 'c', delta: 'Result' }),
+  ] });
+  assert.equal(result.text, 'LookingResult');
+  assert.equal(result.reasoning, 'Think');
+  assert.deepEqual(events.filter(e => e.delta).map(e => e.delta), ['Looking', 'Think', 'Result']);
+});
+
+test('reasoning removal diagnostics omit expected boundaries and unrelated provider data', async () => {
+  const ignored = [null, {}, { type: 'reasoning', action: 'removed', reason: 'turn_boundary' },
+    { type: 'message', action: 'removed' }, { type: 'reasoning', action: 'changed' }];
+  const removal = { id: 'rs', reason: 'prefix_mismatch' };
+  const { result, events } = await terminalAttempt([], { transformations: [
+    ...ignored, { type: 'reasoning', action: 'removed', ...removal, encrypted_content: 'hidden' },
+  ] });
+  assert.deepEqual(result.reasoningRemovals, [removal]);
+  assert.deepEqual(events[0], { type: 'diagnostic', code: 'REASONING_REMOVED', removed: [removal] });
+  assert.equal(result.reasoning, '');
+  assert.deepEqual(result.output, []);
+  for (const transformations of [ignored, {}, null]) {
+    assert.deepEqual((await terminalAttempt([], { transformations })).events.map(e => e.type), ['terminal']);
+  }
+});
+
+test('buffered HTTP errors are normalized before parsing and share the native retry budget', async () => {
+  const scheduler = makeScheduler();
+  const { network, requestCalls } = makeNetwork({ requestSteps: [
+    { status: 503, text: '{"error":{"message":"Try later"}}', headers: { 'retry-after': '2' } },
+  ] });
+  const result = await drain(streamAttempt(baseAttemptOptions({ network, scheduler, nonStreaming: true })), scheduler);
+  assert.equal(result.error.code, 'SERVER');
+  assert.equal(result.error.message, 'Try later');
+  assert.equal(result.error.retryAfterMs, 2000);
+  assert.equal(result.accepted, false);
+  assert.equal(requestCalls.length, MAX_ATTEMPTS);
+});
+
+for (const protocol of ['responses', 'chat-completions']) test(protocol + ' buffered JSON errors match HTTP 400 classification', async () => {
+  const wire = require('../src/quick-ask/protocol').protocolFor({ protocol });
+  async function classify(status, text) {
+    const scheduler = makeScheduler();
+    const { network, requestCalls } = makeNetwork({ requestSteps: [{ status, text }] });
+    const options = baseAttemptOptions({ network, scheduler, nonStreaming: true, protocol: wire });
+    const result = await drain(streamAttempt(options), scheduler);
+    assert.equal(requestCalls.length, 1, text);
+    assert.equal(result.error.status, status);
+    assert.equal(result.error.retryable, false);
+    return result.error.code;
+  }
+  for (const [body, expected] of [
+    [{ code: 'max_context_length_exceeded', message: 'exceeded' }, 'CONTEXT_OVERFLOW'],
+    [{ error: 'context_length_exceeded' }, 'CONTEXT_OVERFLOW'],
+    [{ type: 'context_length_exceeded' }, 'CONTEXT_OVERFLOW'],
+    [{ error: 'context_length_exceeded', message: 'Input exceeds limit' }, 'CONTEXT_OVERFLOW'],
+    [{ error: 'rate_limit_exceeded', message: 'Too many tokens' }, 'PROTOCOL'],
+    [{ error: 'context_overflow', message: 'Rate limit applies per minute.' }, 'CONTEXT_OVERFLOW'],
+    [{ error: 'rate_limit_exceeded', type: 'context_length_exceeded' }, 'CONTEXT_OVERFLOW'],
+    [{ error: 'invalid_request', message: 'Too many tokens', metadata: { headers: { 'x-rate-limit': '0' } } }, 'CONTEXT_OVERFLOW'],
+    [{ error: 'invalid_request', message: 'Bad parameter', metadata: { reason: 'context_length_exceeded' } }, 'PROTOCOL'],
+  ]) {
+    const text = JSON.stringify(body);
+    assert.equal(await classify(400, text), expected, text);
+    assert.equal(await classify(200, text), expected, text);
+  }
+  for (const [error, expected] of [
+    [{ code: 'max_context_length_exceeded' }, 'CONTEXT_OVERFLOW'],
+    [{ type: 'max_context_length_exceeded', message: 'Input rejected' }, 'CONTEXT_OVERFLOW'],
+    [{ code: 'context_overflow' }, 'CONTEXT_OVERFLOW'],
+    [{ message: 'Maximum context length exceeded' }, 'CONTEXT_OVERFLOW'],
+    [{ code: 'rate_limit_exceeded', message: 'Too many tokens per minute' }, 'RATE_LIMIT'],
+    [{ message: 'Too many tokens per minute' }, 'PROTOCOL'],
+    [{ code: 'invalid_api_key' }, 'AUTH'],
+    [{ code: 'unknown', message: 'Unsupported parameter' }, 'PROTOCOL'],
+    [{}, 'PROTOCOL'],
+  ]) {
+    const text = JSON.stringify({ error });
+    const http = await classify(400, text);
+    assert.equal(await classify(200, text), http, text);
+    assert.equal(http, expected, text);
+  }
+});
+
+for (const protocol of ['responses', 'chat-completions']) test(protocol + ' buffered 2xx JSON fails once and preserves provider diagnostics', async () => {
+  for (const [body, code, message] of [
+    [FALLBACK_PAYLOAD, 'PROTOCOL', /SSE/],
+    [{ error: { code: 'context_length_exceeded', message: 'Input exceeds limit' } }, 'CONTEXT_OVERFLOW', /Input exceeds limit/],
+    [{ error: { code: 'rate_limit_exceeded', message: 'Slow down' } }, 'RATE_LIMIT', /Slow down/],
+    [{ error: { code: 'rate_limit_exceeded', message: 'Too many tokens per minute. Please try again in 30 seconds.' } },
+      'RATE_LIMIT', /Too many tokens per minute/],
+    [{ error: { message: 'Too many tokens per minute' } }, 'PROTOCOL', /Too many tokens per minute/],
+  ]) {
+    const scheduler = makeScheduler();
+    const { network, requestCalls } = makeNetwork({ requestSteps: [{ status: 200, text: JSON.stringify(body) }] });
+    const result = await drain(streamAttempt(baseAttemptOptions({ network, scheduler, nonStreaming: true,
+      protocol: require('../src/quick-ask/protocol').protocolFor({ protocol }) })), scheduler);
+    assert.equal(requestCalls.length, 1);
+    assert.equal(result.accepted, false);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.error.code, code);
+    assert.equal(result.error.retryable, false);
+    assert.match(result.error.message, message);
+    assert.equal(result.text, '');
+  }
+});
+
+test('buffered Responses never parses successful JSON or retries a truncated accepted stream', async () => {
+  for (const text of [JSON.stringify(FALLBACK_PAYLOAD), CREATED + TEXT_DELTA]) {
+    const scheduler = makeScheduler();
+    const { network, requestCalls } = makeNetwork({ requestSteps: [{ status: 200, text, json: FALLBACK_PAYLOAD }] });
+    const result = await drain(streamAttempt(baseAttemptOptions({ network, scheduler, nonStreaming: true })), scheduler);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.accepted, text.startsWith(CREATED));
+    if (result.accepted) {
+      assert.equal(requestCalls.length, 1);
+      assert.equal(result.error.code, 'PROTOCOL');
+      assert.equal(result.text, 'Hello');
+    } else assert.equal(result.text, '');
+  }
+});
+
+test('terminal-only commentary stays separate from the final answer and its citation offsets', async () => {
+  const commentary = { type: 'message', phase: 'commentary', content: [{ type: 'output_text', text: 'Looking' }] };
+  const answer = { type: 'message', phase: 'final_answer', content: [{ type: 'output_text', text: 'Result',
+    annotations: [{ type: 'url_citation', start_index: 0, end_index: 6, url: 'https://example.org/' }] }] };
+  const { result } = await terminalAttempt([commentary, answer]);
+  assert.equal(result.text, 'Result');
+  assert.deepEqual(result.output, [commentary, answer]);
 });

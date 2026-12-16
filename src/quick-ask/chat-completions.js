@@ -1,29 +1,18 @@
 // Chat Completions wire adapter. The shared transport owns networking/retries;
 // this module only builds native messages and folds protocol payloads.
+const { chatCompat, chatSearchFields, chatHistoryItem } = require("./provider-compat");
+const { reasoningAliases } = chatCompat;
+
 function userMessage(content) { return { role: "user", content }; }
 function assistantMessage(content) { return { role: "assistant", content }; }
-function buildRequestBody({ model, instructions, input = [], tools = [], toolChoice = "auto", parallelToolCalls = true, maxOutputTokens, reasoningEffort, serverSearch } = {}) {
-  const messages = serverSearch?.native ? input : input.map(item => {
-    if (item?.type || !item?.extra_content?.google?.nativeContent) return item;
-    // Native search metadata belongs to our preserved response. Standard Chat
-    // requests replay its text, without sending app-owned native wrapper fields.
-    const { extra_content, ...message } = item;
-    const { nativeContent, groundingMetadata, finishReason, safetyRatings, finishMessage, ...google } = extra_content.google;
-    const remaining = { ...extra_content };
-    if (Object.keys(google).length) remaining.google = google;
-    else delete remaining.google;
-    if (Object.keys(remaining).length) message.extra_content = remaining;
-    return message;
-  });
-  const body = { model, messages: [{ role: "system", content: instructions ?? "" }, ...messages] };
-  if (reasoningEffort !== undefined) body.reasoning_effort = reasoningEffort;
+function buildRequestBody({ model, instructions, input = [], tools = [], toolChoice = "auto", parallelToolCalls = true, maxOutputTokens, reasoningEffort, store, serverSearch } = {}) {
+  const messages = serverSearch?.native ? input : input.map(chatHistoryItem);
+  const body = { model, messages: [{ role: chatCompat.developerRole ? "developer" : "system", content: instructions ?? "" }, ...messages] };
+  if (reasoningEffort !== undefined) body[chatCompat.thinkingField] = reasoningEffort;
   if (tools.length) Object.assign(body, { tools, tool_choice: toolChoice, parallel_tool_calls: parallelToolCalls });
-  if (Number.isInteger(maxOutputTokens) && maxOutputTokens > 0) body.max_completion_tokens = maxOutputTokens;
-  if (serverSearch?.chatSearch === 'google-search') {
-    // CPA's AGY Chat translator recognizes the native-shaped google_search
-    // tool alongside the ordinary local function declarations.
-    body.tools = [...tools, { google_search: {} }];
-  } else if (serverSearch?.provider === "google") body.web_search_options = {};
+  if (Number.isInteger(maxOutputTokens) && maxOutputTokens > 0) body[chatCompat.maxTokensField] = maxOutputTokens;
+  if (chatCompat.store && typeof store === "boolean") body.store = store;
+  Object.assign(body, chatSearchFields(serverSearch, tools));
   return body;
 }
 function functionTool(tool) {
@@ -79,11 +68,10 @@ function complete(state, emit) {
     call.emitted = state.chatFinish === "tool_calls";
     if (call.emitted) emit({ type: "function-call", ...call });
   }
-  const message = state.chatMessage ?? assistantMessage(state.chatContent || (calls.length || state.chatRefusal ? null : ""));
-  if (!state.chatMessage) Object.assign(message, state.chatReasoning ?? {});
-  if (!state.chatMessage) Object.assign(message, metadataFields(state));
-  if (!state.chatMessage && state.chatRefusal) message.refusal = state.chatRefusal;
-  if (!state.chatMessage && calls.length) message.tool_calls = calls.map(call => ({
+  const message = assistantMessage(state.chatContent || (calls.length || state.chatRefusal ? null : ""));
+  Object.assign(message, state.chatReasoning, metadataFields(state));
+  if (state.chatRefusal) message.refusal = state.chatRefusal;
+  if (calls.length) message.tool_calls = calls.map(call => ({
     id: call.callId, type: "function", function: { name: call.name, arguments: call.arguments },
   }));
   state.terminalOutput = [message];
@@ -106,14 +94,14 @@ function handleFrame(frame, state, emit) {
   accept(state, payload, emit);
   const delta = choice.delta;
   searchMetadata(state, delta, emit);
-  for (const key of ["reasoning_content", "reasoning"]) {
+  for (const key of reasoningAliases) {
     if (typeof delta[key] !== "string" || !delta[key]) continue;
     state.chatReasoning ??= {};
     state.chatReasoning[key] = (state.chatReasoning[key] ?? "") + delta[key];
   }
   // Pick one readable alias for this stream and append deltas directly;
   // comparing the growing prefix on every token makes long reasoning quadratic.
-  state.chatReasoningKey ??= ["reasoning_content", "reasoning"].find(key => typeof delta[key] === "string" && delta[key]);
+  state.chatReasoningKey ??= reasoningAliases.find(key => typeof delta[key] === "string" && delta[key]);
   const reasoningDelta = delta[state.chatReasoningKey];
   if (typeof reasoningDelta === "string" && reasoningDelta) {
     state.reasoning += reasoningDelta;
@@ -138,30 +126,13 @@ function handleFrame(frame, state, emit) {
   }
   if (choice.finish_reason != null) state.chatFinish = choice.finish_reason;
 }
-function fromResponse(payload, state, emit) {
-  if (payload.error) throw { kind: "provider", error: payload.error };
-  if (!Array.isArray(payload.choices) || payload.choices.length !== 1 || payload.choices[0].message?.role !== "assistant") {
-    protocolError("Expected a Chat Completions assistant choice; check the selected protocol");
-  }
-  const choice = payload.choices[0];
-  state.accepted = true;
-  accept(state, payload, emit);
-  state.chatMessage = choice.message;
-  searchMetadata(state, choice.message, emit);
-  state.reasoning = readableReasoning(choice.message);
-  if (state.reasoning) emit({ type: "reasoning-text-delta", delta: state.reasoning });
-  state.text = (typeof choice.message.content === "string" ? choice.message.content : "") + (choice.message.refusal ?? "");
-  if (state.text) emit({ type: "text-delta", delta: state.text });
-  state.callOrder = functionCallsFrom([choice.message]).map(call => ({ ...call, emitted: false }));
-  state.chatFinish = choice.finish_reason;
-  usage(state, payload.usage, emit);
-  complete(state, emit);
-}
 // Prefer the explicit reasoning_content alias if both strings are supplied.
 // Opaque/encrypted provider state is never interpreted as readable reasoning.
 function readableReasoning(message) {
-  return typeof message?.reasoning_content === "string" && message.reasoning_content
-    ? message.reasoning_content : typeof message?.reasoning === "string" ? message.reasoning : "";
+  for (const key of reasoningAliases) {
+    if (typeof message?.[key] === "string" && message[key]) return message[key];
+  }
+  return "";
 }
 function partialOutput(state) {
   if (!state.chatCreated) return null;
@@ -180,7 +151,6 @@ const chatWire = Object.freeze({
   createUrl: baseUrl => `${baseUrl}${CHAT_COMPLETIONS_PATH}`,
   streamBodyExtras: CHAT_STREAM_BODY_EXTRAS,
   handleFrame,
-  eventsFromResponse: fromResponse,
   partialOutput,
 });
-module.exports = { chatWire, readableReasoning, partialOutput, userMessage, assistantMessage, buildRequestBody, functionTool, functionCallsFrom, toolContinuationItems, handleFrame, fromResponse };
+module.exports = { chatWire, readableReasoning, partialOutput, userMessage, assistantMessage, buildRequestBody, functionTool, functionCallsFrom, toolContinuationItems, handleFrame };

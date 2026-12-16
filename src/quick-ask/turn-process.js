@@ -39,6 +39,19 @@ function createTurnProcess(initial = []) {
       if (tools.has(key)) return false;
       tools.add(key); active = null; add({ kind: 'tool', groupId, callId }); return true;
     },
+    // Replace only this attempt. Reusing step IDs lets restoreProcess prefer
+    // the corrected order over any boundaries saved while streaming.
+    recover(start, ordered) {
+      const prior = steps.splice(start);
+      saved = Math.min(saved, start);
+      active = null;
+      const tool = prior.find(step => step.kind === 'tool');
+      if (tool && !ordered.some(step => step.kind === 'tool')) ordered.splice(prior.indexOf(tool), 0, tool);
+      for (const { kind, text } of ordered) {
+        if (kind !== 'tool') add({ kind, text });
+        else if (tool) add(tool);
+      }
+    },
     // Close an attempt even when the next attempt also begins with reasoning.
     boundary() { active = null; },
     drain(final = false) {

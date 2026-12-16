@@ -1,4 +1,5 @@
 const { sessionConfigSnapshot } = require("./settings");
+const { NEUTRAL_HISTORY, declaration, declaresNeutral, sessionViews, encodeAppend, sessionConfig, snapshotRecord, sourceConfig } = require("./session-format");
 
 // Durable Quick Ask session storage: one append-only JSONL log per session plus
 // a derived navigation index. The layout is ADR 0010; the tolerant replay and
@@ -23,7 +24,7 @@ function isSupportedSession(parsed) {
   return !parsed.damaged && expected !== null && [expected, expected + EDIT_SCHEMA_OFFSET].includes(parsed.version ?? parsed.header?.schemaVersion ?? 1);
 }
 // Feature declarations apply to the entire physical log, including withdrawn turns.
-const SUPPORTED_FEATURES = new Set();
+const SUPPORTED_FEATURES = new Set([NEUTRAL_HISTORY]);
 function unknownFeatures(records = []) {
   const unknown = [];
   for (const { kind, payload } of records) {
@@ -38,8 +39,31 @@ function hasUnknownSchema(parsed) {
   return (parsed?.version ?? parsed?.header?.schemaVersion) > CHAT_SCHEMA_VERSION + EDIT_SCHEMA_OFFSET;
 }
 function isWritableSession(parsed) {
-  return isSupportedSession(parsed) && !(parsed.unknownFeatures ?? unknownFeatures(parsed.records)).length;
+  if (!isSupportedSession(parsed) || (parsed.unknownFeatures ?? unknownFeatures(parsed.records)).length) return false;
+  try { sessionViews(parsed.header, parsed.records ?? [], { validateOnly: true }); return true; }
+  catch { return false; }
 }
+// readLog and parseLog always describe the physical file. Consumers get a
+// separate projection with the same physical seq values, including withdrawals.
+function replayRecords(log) {
+  if (!isSupportedSession(log)) return [];
+  // Future logs have a display projection, but no trusted request surface.
+  if ((log.unknownFeatures ?? unknownFeatures(log.records)).length) return log.records;
+  return sessionViews(log.header, log.records ?? []).replay.filter(record => KNOWN_RECORD_KINDS.has(record.kind));
+}
+
+// Redaction must never silently downgrade a feature we do not understand.
+// If its snapshots would lose fields, refuse the transfer before writing.
+function portableLog(header, records) {
+  const safeHeader = { ...header, config: sessionConfig(header.config) };
+  const safeRecords = records.map(snapshotRecord);
+  if (unknownFeatures(records).length && (JSON.stringify(safeHeader) !== JSON.stringify(header)
+      || JSON.stringify(safeRecords) !== JSON.stringify(records))) {
+    throw new Error("Cannot preserve an unknown Quick Ask configuration");
+  }
+  return { header: safeHeader, records: safeRecords };
+}
+
 const INDEX_KIND = "quick-ask-index";
 const SESSIONS_DIRECTORY = "quick-ask/sessions";
 const INDEX_PATH = "quick-ask/index.json";
@@ -108,6 +132,14 @@ function createIdGenerator({ now, random }) {
   };
 }
 
+// A first upgrade is a concurrency boundary for permissions and withdrawn
+// content. Retain only a digest of the exact legacy prefix until that write,
+// never a second copy of an open conversation or a cache of decoded data.
+async function legacyVersion(text) {
+  const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return new Uint8Array(bytes).join(",");
+}
+
 class QuickAskSessionStore {
   constructor({ pluginData, scheduler, onError = () => {}, onCommitted = null } = {}) {
     this.pluginData = pluginData;
@@ -120,6 +152,7 @@ class QuickAskSessionStore {
     this.sessionsDirectory = join(this.directory, "sessions");
     this.indexPath = join(this.directory, "index.json");
     this.tails = new Map();
+    this.legacyGuards = new Map();
     this.index = null;
     this.indexTail = Promise.resolve();
     this._newId = createIdGenerator({
@@ -344,14 +377,15 @@ class QuickAskSessionStore {
       sessionId: id,
       createdAt: created,
       title: normalizeTitle(title),
-      config: config ?? sessionConfigSnapshot({}, { createdAt: created }),
+      config: sessionConfig(config ?? sessionConfigSnapshot({}, { createdAt: created })),
     };
     // Recover the derived index before the new log exists, preserving older
     // sessions without adding the new session twice during a rebuild.
     const index = await this.ensureIndex();
     await this.enqueue(id, async () => {
       if (await this.pluginData.dataAdapter.exists(this.adapterPathFor(id))) throw new Error("Quick Ask session already exists");
-      await this.pluginData.dataAdapter.write(this.adapterPathFor(id), `${JSON.stringify(header)}\n`);
+      await this.pluginData.dataAdapter.write(this.adapterPathFor(id),
+        `${JSON.stringify(header)}\n${JSON.stringify(declaration(0, created))}\n`);
     });
     index.sessions.push({
       id,
@@ -368,8 +402,18 @@ class QuickAskSessionStore {
     return { id, header };
   }
 
-  // Append one durable record with the next consecutive seq.
-  async append(id, kind, payload, { at } = {}) {
+  async guardUpgrade(id, log) {
+    if (log.records.some(declaresNeutral)) {
+      this.legacyGuards.delete(id);
+      return null;
+    }
+    const guard = { version: await legacyVersion(log.validText) };
+    this.legacyGuards.set(id, guard);
+    return guard;
+  }
+
+  // A continuation can also declare the format in this same queued commit.
+  async append(id, kind, payload, { at, expectedConfig, upgradeGuard, expectedText, project = false } = {}) {
     const timestamp = at ?? new Date(this.scheduler?.now?.() ?? Date.now()).toISOString();
     return this.enqueue(id, async () => {
       const parsed = await this.readLog(id);
@@ -382,37 +426,68 @@ class QuickAskSessionStore {
         throw new Error(`Quick Ask session ${id} has an unsupported format version`);
       }
       if (parsed.unknownFeatures.length) throw new Error("Quick Ask session is read-only");
-      if (parsed.tornTail) {
-        await this.pluginData.dataAdapter.write(this.adapterPathFor(id), parsed.validText);
+      const neutral = parsed.records.some(declaresNeutral);
+      const starting = kind === "turn/started";
+      const upgrade = starting && !neutral;
+      const guard = this.legacyGuards.get(id);
+      const changed = () => Object.assign(new Error("Session changed; reload before sending"), { code: "SESSION_RELOAD" });
+      if (expectedText !== undefined && parsed.validText !== expectedText) throw changed();
+      // A null guard means the loaded history was already declared. It
+      // cannot authorize upgrading a legacy file restored in its place.
+      if (starting && (parsed.running || (upgrade && upgradeGuard === null) || (upgradeGuard && (neutral ||
+          upgradeGuard.version !== await legacyVersion(parsed.validText))))) throw changed();
+      if (starting || kind === "session/configured") sourceConfig(parsed.header, payload?.config);
+      const next = snapshotRecord({ seq: parsed.nextSeq + Number(upgrade), at: timestamp, kind, payload: payload ?? {} });
+      const { record, replay } = encodeAppend(parsed.header, parsed.records, next, expectedConfig);
+      const suffix = (upgrade ? [declaration(parsed.nextSeq, timestamp), record] : [record])
+        .map(value => JSON.stringify(value) + "\n").join("");
+      const path = this.adapterPathFor(id), adapter = this.pluginData.dataAdapter;
+      // Exact equality reuses the validation above, including feature gates
+      // and running state. A torn suffix must also match before we discard it.
+      if (upgrade || parsed.tornTail || expectedText !== undefined ||
+          (adapter.process && (starting || kind.startsWith("compaction/")))) {
+        await adapter.process(path, current => {
+          if (current !== parsed.validText + (parsed.tail ?? "")) throw changed();
+          return parsed.validText + suffix;
+        });
+      } else {
+        await adapter.append(path, suffix);
       }
-      const record = { seq: parsed.nextSeq, at: timestamp, kind, payload: payload ?? {} };
-      await this.pluginData.dataAdapter.append(this.adapterPathFor(id), `${JSON.stringify(record)}\n`);
+      if (starting) this.legacyGuards.delete(id);
+      else if (guard && !neutral && (kind.startsWith("context/") || kind === "session/renamed" ||
+          kind.startsWith("compaction/") || expectedText !== undefined || kind === "turn/finished" ||
+          upgradeGuard === guard) &&
+          guard.version === await legacyVersion(parsed.validText)) {
+        guard.version = await legacyVersion(parsed.validText + suffix);
+      }
       // The JSONL remains immediate. Only its derived activity cache waits for
       // the turn boundary; standalone Context changes still flush immediately.
       const indexChanged = await this.touch(id, { at: timestamp, kind, payload,
         deferIndex: parsed.running && kind !== "turn/started" && kind !== "turn/finished" && kind !== "session/renamed" });
       await this.notifyCommitted(id, { indexChanged });
-      return record;
+      return project ? replay : record;
     });
   }
 
   // First edit upgrades the format together with its event. An old reader
   // rejects the new header instead of replaying withdrawn or misconfigured data.
-  async commitEdit(id, kind, payload, { nextSeq } = {}) {
+  async commitEdit(id, kind, payload, { nextSeq, expectedText } = {}) {
     return this.enqueue(id, async () => {
       const parsed = await this.readLog(id);
-      if (!isWritableSession(parsed) || parsed.running || (nextSeq !== undefined && parsed.nextSeq !== nextSeq))
+      if (!isWritableSession(parsed) || parsed.running || (expectedText !== undefined && parsed.validText !== expectedText) || (nextSeq !== undefined && parsed.nextSeq !== nextSeq))
         throw new Error("Session changed; reload before editing");
-      const record = { seq: parsed.nextSeq, at: new Date(this.scheduler?.now?.() ?? Date.now()).toISOString(), kind, payload };
+      if (kind === "session/configured") sourceConfig(parsed.header, payload.config);
+      const record = snapshotRecord({ seq: parsed.nextSeq, at: new Date(this.scheduler?.now?.() ?? Date.now()).toISOString(), kind, payload });
       const header = { ...parsed.header, schemaVersion: sessionSchemaVersion(parsed.header.config) + EDIT_SCHEMA_OFFSET };
       const path = this.adapterPathFor(id), adapter = this.pluginData.dataAdapter;
       // Obsidian rename refuses an existing destination. Its public atomic
       // read-modify-save primitive commits the upgraded header and event together.
       await adapter.process(path, current => {
-        const before = parseLog(current);
-        if (!isWritableSession(before) || before.running || before.validText !== parsed.validText)
+        if (current !== parsed.validText + (parsed.tail ?? ""))
           throw new Error("Session changed; reload before editing");
-        return [header, ...parsed.records, record].map(value => JSON.stringify(value)).join("\n") + "\n";
+        const prefix = parsed.header.schemaVersion === header.schemaVersion ? parsed.validText
+          : JSON.stringify(header) + parsed.validText.slice(parsed.validText.indexOf("\n"));
+        return prefix + JSON.stringify(record) + "\n";
       });
       try { await this.touch(id, { at: record.at, kind, payload }); } catch (error) { this.onError(error); }
       await this.notifyCommitted(id);
@@ -453,6 +528,7 @@ class QuickAskSessionStore {
     return this.enqueue(id, async () => {
       const current = await this.ensureIndex();
       await this.pluginData.dataAdapter.remove(this.adapterPathFor(id));
+      this.legacyGuards.delete(id);
       const index = { ...current, sessions: current.sessions.filter(session => session.id !== id) };
       if (index.activeSessionId === id) index.activeSessionId = orderSessions(index.sessions)[0]?.id ?? null;
       await this.writeIndex(index);
@@ -461,13 +537,14 @@ class QuickAskSessionStore {
   }
 
   async importSession({ id, header, records, title }) {
-    const importedHeader = { ...header, sessionId: id };
-    const lines = [importedHeader, ...records];
+    const safe = portableLog(header, records);
+    const lines = [{ ...safe.header, sessionId: id }, ...safe.records];
     let text = lines.map(line => JSON.stringify(line)).join("\n") + "\n";
     const parsed = parseLog(text);
     if (parsed.damaged || !isSupportedSession(parsed)) throw new Error("Invalid or unsupported Quick Ask session");
+    if (!parsed.unknownFeatures.length && !isWritableSession(parsed)) throw new Error("Invalid Quick Ask history");
     // A collision may need a fresh ID, but never append a rename to a read-only log.
-    if (isWritableSession(parsed) && title !== parsed.title) {
+    if (!parsed.unknownFeatures.length && title !== parsed.title) {
       text += JSON.stringify({ seq: parsed.nextSeq, at: new Date(this.scheduler?.now?.() ?? Date.now()).toISOString(), kind: "session/renamed", payload: { title } }) + "\n";
     }
     const index = await this.ensureIndex();
@@ -603,6 +680,7 @@ function parseLog(raw) {
     records,
     nextSeq,
     tornTail: tail.length > 0,
+    ...(tail && { tail }),
     validText: tail.length > 0 ? `${complete.join("\n")}\n` : text,
   };
 }
@@ -622,6 +700,8 @@ module.exports = {
   deriveTitle,
   normalizeTitle,
   parseLog,
+  replayRecords,
+  portableLog,
   compareSessions,
   orderSessions,
 };

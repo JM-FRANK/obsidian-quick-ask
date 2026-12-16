@@ -1,0 +1,737 @@
+// The disk format is independent of the request libraries. The replay view
+// reconstructs the source protocol before any connection or Context projection.
+const { isUserMessage, isMessage, messageText, isToolOutput, responsesCallId, callsFromItem, toolOutputId } = require('./protocol');
+const { effectiveRecords } = require('./session-editing');
+const { acceptedExplorations } = require('./selection-transfer');
+const { renderContextEnvelope } = require('./prompt-renderer');
+const { compactionCoordinates, isStructurallyBalanced } = require('./compaction');
+
+/**
+ * @typedef {'responses'|'chat-completions'} Protocol
+ * @typedef {'none'|'low'|'medium'|'high'|'xhigh'|'max'} Effort
+ * @typedef {Record<string,unknown>} JsonObject
+ * @typedef {{protocol?:Protocol,baseUrl?:string,model?:string,secretId?:string,
+ *   providerProfileId?:string,providerProfileName?:string|null,providerSearchMode?:'mixed'|'independent',
+ *   systemProfileId?:string|null,systemProfileName?:string|null,systemPrompt?:string,
+ *   contextWindowTokens?:number|null,language?:string,createdAt?:string|null,
+ *   configurationVersion?:number,reasoningEffort?:Effort}} Config
+ * @typedef {{kind:'header',schemaVersion?:1|2|3|4,sessionId:string,createdAt?:string,title?:string,config:Config}} Header
+ * @typedef {{protocol:Protocol,baseUrl:string|null,model:string|null,secretId:string|null}} Origin
+ * A physical seq counts every JSONL event after the header from zero. A
+ * turnId owns a question, possibly several generations and tool batches.
+ * An assistant event is ONE generation. A message groups its own ordered
+ * parts (including Chat reasoning, refusal and calls). Expansion emits one
+ * compatibility item/output per top-level block, in order, sharing seq.
+ * Only the compatibility array uses native item positions. Input indices
+ * address the original batch before filtering, and Step.order is local
+ * to the process. Neither is a log position.
+ *
+ * @typedef {{v:1,origin:Origin,fields:JsonObject}} Replay
+ * @typedef {{kind:'call',callId:string,name:string,args:string|JsonObject,replay?:Replay}} Call
+ * @typedef {{kind:'text'|'refusal'|'thinking',text:string,topLevel?:true}|{kind:'image',url:string,detail?:string}|
+ *   {kind:'unknownPart'}|Call} Part
+ * @typedef {{kind:'message',role:'user'|'assistant'|'system'|'developer',
+ *   purpose?:'question'|'context'|'searchState'|'exploration',
+ *   parts:(Part & {replay?:Replay})[],empty?:true}} Message
+ * @typedef {{kind:'reasoning',summary:string[]}|{kind:'effort',effort?:Effort}|
+ *   {kind:'hostedSearch',status?:string}|{kind:'opaque'|'compaction'}} Extension
+ * @typedef {{kind:'result',callId:string,parts:Part[]}} Result
+ * @typedef {(Message|Extension|Call|Result)&{replay?:Replay}} Block
+ * @typedef {{kind:'input'|'assistant',origin:Origin,blocks:Block[]}|
+ *   {kind:'result',origin:Origin,result:Result}} HistoryEvent
+ * @typedef {{path:string,text:string,from:number|null,to:number|null,id?:string,
+ *   startLine?:number|null,startColumn?:number|null,startUnit?:number|null,lineOrigin?:'current'|'capture'}} Selection
+ * @typedef {{kind:'file',path:string,text:string}|{kind:'diff',path:string,diff:string,rawText:string,projection:string}|
+ *   {kind:'reference'|'deleted',path:string}|{kind:'renamed',oldPath:string,newPath:string}|
+ *   ({kind:'selection'}&Selection)} Mutation
+ * @typedef {{quote:string|null,question:string|null,answer:string,parent?:number,skeleton?:boolean}} BranchTurn
+ * @typedef {{path:string,turns:BranchTurn[],text:string}} Transfer
+ * @typedef {{index:number,path:string,turns:BranchTurn[]}} TransferRef
+ * @typedef {{version:1,composer:string,pending:{files:{path:string}[],selections:Selection[],
+ *   images?:string[],explorations?:Transfer[]},images:string[]}} Draft
+ * @typedef {{systemPrompt:string,rendererVersion:number}} SystemPrompt
+ * @typedef {{rendered:string,additions:Mutation[],rendererVersion:number}} ContextEnvelope
+ * @typedef {{items?:JsonObject[],item?:JsonObject,tool?:boolean,images?:string[],imagePaths?:string[],
+ *   searchState?:{index:number,enabled:boolean},explorations?:TransferRef[]}} LegacyItems
+ * @typedef {LegacyItems & {event:HistoryEvent,recovered?:true,turnId?:string}} ItemPayload
+ * @typedef {{url:string,title:string,snippet?:string}} Source
+ * @typedef {{provider:string,status:string,code?:string|null,query?:string}} SearchStatus
+ * @typedef {{turnId:string,query:string,sources:Source[]}&SearchStatus} SearchResult
+ * @typedef {{code:string,message:string,status?:number|null,hint?:string}} Failure
+ * @typedef {{source:string,usage:JsonObject,attemptId?:string,scope?:'search'}} Sample
+ * @typedef {{version:1,inputTokens:number,localTokens:number,imageKeys:string[],transientImages:number}} Anchor
+ * @typedef {{turnId:string,config?:Config,editDraft?:Draft,processVersion?:1,question:string,
+ *   images?:string[],additions?:Mutation[],webSearch?:boolean,searchExecution?:'mixed'|'independent',
+ *   nextSearchEnabled?:boolean,reasoningEffort?:Effort,reasoningAnchor?:Effort,rendererVersion?:number}} Started
+ * @typedef {{turnId:string,config?:Config,state:string,text:string,reasoning?:string,error?:Failure|null,
+ *   usageSamples?:Sample[],occupancyAnchor?:Anchor|JsonObject|null,sources?:Source[],searchSuggestions?:string[],
+ *   searchStatuses?:SearchStatus[],displayText?:string}} Finished
+ * @typedef {{id:string,order:number}&({kind:'text'|'reasoning',text:string}|{kind:'tool',groupId:string,callId:string})} Step
+ * @typedef {{path?:string,error?:string,image?:true,characters?:number,sources?:Source[],reason?:'limit'|'context'}} ToolSummary
+ * @typedef {{turnId:string,batchId:string|number,callId:string,name:string,status:string,arguments?:string|JsonObject,
+ *   provider?:string,server?:boolean,summary?:ToolSummary}} ToolActivity
+ * @typedef {{from:number,to:number}} LegacyRange
+ * Boundary = one-based effective history event and number of semantic
+ * blocks included in that event. (0,0) precedes all history. A cut may
+ * split an input batch or generation, never a call from its result.
+ * It ignores lifecycle events, so export resequencing cannot move it.
+ * @typedef {{event:number,through:number}} Boundary
+ * @typedef {{turnId?:string,range:LegacyRange,boundary?:Boundary,producer?:Origin,mode:'official'|'fallback',trigger:string,shadowedIds:string[],
+ *   estimatedBefore:number,provider:string|null,model:string|null}} Bracket
+ * @typedef {Bracket & {kind:'checkpoint',estimatedAfter:number,usage:Sample[]|JsonObject|null,
+ *   references?:string[],checkpoint?:{framed?:string,providerOutput?:JsonObject[]},framed?:string,
+ *   providerOutput?:JsonObject[]|null,official?:Replay}} Checkpoint
+ * @typedef {{turnId?:string,ok:boolean,range:LegacyRange|null,boundary?:Boundary,estimatedBefore?:number,estimatedAfter?:number,
+ *   mode?:string,error?:Failure|null,interrupted?:true,usage?:Sample[]|JsonObject}} BracketEnd
+ *
+ * @typedef {{
+ *   'context/file-added':{path:string,text:string},
+ *   'context/file-updated':{path:string,observedRawText:string},
+ *   'context/file-diff':{path:string,diff:string},
+ *   'context/file-renamed':{oldPath:string,newPath:string},
+ *   'context/file-deleted':{path:string,wasSent:boolean,reason?:string},
+ *   'context/file-removed':{path:string,wasSent:boolean},
+ *   'context/selection-added':Selection,
+ *   'context/selection-removed':JsonObject,
+ *   'context/file-reference':{path:string},
+ *   'context/tool-baseline':{path:string,text:string},
+ *   'item/input':ItemPayload|LegacyItems,
+ *   'item/output':ItemPayload|LegacyItems,
+ *   'history/input':ItemPayload,
+ *   'history/output':ItemPayload,
+ *   'turn/started':Started,
+ *   'turn/response-created':{turnId:string,responseId:string|null,stored?:boolean},
+ *   'turn/accepted':{turnId:string},
+ *   'turn/process':{turnId:string,version:1,steps:Step[]},
+ *   'turn/tool-started':ToolActivity,
+ *   'turn/tool-finished':ToolActivity,
+ *   'turn/finished':Finished,
+ *   'turn/usage':Sample,
+ *   'compaction/start':Bracket & {startedAt:string},
+ *   'compaction/checkpoint':Checkpoint,
+ *   'compaction/end':BracketEnd,
+ *   'session/renamed':{title:string},
+ *   'session/search-state':{enabled:boolean},
+ *   'session/features':{features:string[],minVersion?:string},
+ *   'session/configured':{config:Config,portable:boolean},
+ *   'session/withdrawn':{turnId:string,draft:Draft},
+ *   'search/result':SearchResult,
+ * }} Payloads
+ * @typedef {{[K in keyof Payloads]:{seq:number,at?:string,kind:K,payload:Payloads[K]}}[keyof Payloads]} KnownRecord
+ * @typedef {{seq:number,at?:string,kind:string,payload?:unknown}} UnknownRecord
+ * @typedef {{kind:'switch',turnId?:string,change:'model'|'role',model?:string,effort?:Effort|null,
+ *   connection?:string|null,profileId?:string|null,profileName?:string|null}} DisplaySwitch
+ * @typedef {{kind:'quick-ask-index',activeSessionId:string|null,sessions:{id:string,title:string,
+ *   created:string|null,lastActivity:string|null,order:number,running?:boolean,unread?:boolean}[]}} Index
+ * @typedef {{kind:'quick-ask-export',exportedAt:string,settings:JsonObject,index:Index,
+ *   sessions:{id:string,header:Header,records:(KnownRecord|UnknownRecord)[]}[]}} ExportData
+ */
+
+const NEUTRAL_HISTORY = 'neutral-history-v1';
+function declaration(seq, at) {
+  return { seq, ...(at && { at }), kind: 'session/features',
+    payload: { features: [NEUTRAL_HISTORY], minVersion: '1.2.0' } };
+}
+function declaresNeutral(record) {
+  return record.kind === 'session/features' && Array.isArray(record.payload?.features)
+    && record.payload.features.includes(NEUTRAL_HISTORY);
+}
+function check(condition) {
+  if (!condition) throw Object.assign(new Error('Invalid Quick Ask history'), { code: 'HISTORY_INCOMPATIBLE' });
+}
+function origin(config) {
+  return { protocol: config?.protocol ?? 'responses', baseUrl: config?.baseUrl ?? null,
+    model: config?.model ?? null, secretId: config?.secretId ?? null };
+}
+
+// Config is a session snapshot. Never copy a provider's credentials or an
+// entire settings object into a turn, an export or a preserved copy.
+const CONFIG_FIELDS = new Set(['protocol', 'baseUrl', 'model', 'secretId', 'systemPrompt',
+  'systemProfileId', 'systemProfileName', 'providerProfileId', 'providerProfileName',
+  'providerSearchMode', 'contextWindowTokens', 'language', 'createdAt', 'configurationVersion', 'reasoningEffort']);
+function sessionConfig(config) {
+  if (!config) return config;
+  return Object.fromEntries(Object.entries(config).filter(([key, value]) =>
+    CONFIG_FIELDS.has(key) && (value == null || ['string','number','boolean'].includes(typeof value))));
+}
+function snapshotRecord(record) {
+  if (!['turn/started','turn/finished','session/configured'].includes(record.kind) || !record.payload?.config) return record;
+  return { ...record, payload: { ...record.payload, config: sessionConfig(record.payload.config) } };
+}
+
+function object(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function sameSource(actual, expected) {
+  return object(actual) && ['protocol','baseUrl','model','secretId'].every(key =>
+    (actual[key] === null || typeof actual[key] === 'string') && actual[key] === expected[key]);
+}
+
+function bound(block, source, fields) {
+  if (Object.values(fields).some(value => value !== undefined)) block.replay = { v: 1, origin: source, fields };
+  return block;
+}
+
+function extras(block, source) {
+  if (!Object.hasOwn(block, 'replay')) return {};
+  const replay = block.replay;
+  check(replay?.v === 1 && sameSource(replay.origin, source) && object(replay.fields));
+  return replay.fields;
+}
+
+// Private fields may extend a native object, never replace semantic content.
+function extend(native, fields) {
+  for (const key of Object.keys(fields)) check(!Object.hasOwn(native, key));
+  return { ...native, ...fields };
+}
+
+function encodeParts(content, source) {
+  if (content == null) return [];
+  if (typeof content === 'string') return [{ kind: 'text', text: content }];
+  check(Array.isArray(content));
+  return content.map(part => {
+    const { type, ...fields } = part;
+    if (['input_text','output_text','text',undefined].includes(type) && typeof part.text === 'string') {
+      const { text, ...extra } = fields;
+      if (extra.annotations?.length === 0) delete extra.annotations;
+      return bound({ kind: 'text', text }, source, extra);
+    }
+    if (type === 'refusal') {
+      const { refusal, ...extra } = fields;
+      return bound({ kind: 'refusal', text: refusal }, source, extra);
+    }
+    if (type === 'input_image' || type === 'image_url') {
+      const { image_url, detail, ...extra } = fields;
+      const image = type === 'image_url' ? image_url : { url: image_url, detail };
+      return bound({ kind: 'image', url: image.url,
+        ...(image.detail && image.detail !== 'auto' && { detail: image.detail }) }, source, extra);
+    }
+    return bound({ kind: 'unknownPart' }, source, { native: part });
+  });
+}
+
+function knownPart(part) {
+  check(object(part) && typeof part.kind === 'string');
+  return ['text','image','refusal','unknownPart','thinking','call'].includes(part.kind);
+}
+
+function decodeParts(parts, source, assistant = false, scalar = false) {
+  const chat = source.protocol === 'chat-completions';
+  if (scalar && parts.length === 1 && parts[0].kind === 'text' && !Object.hasOwn(parts[0], 'replay')) {
+    check(typeof parts[0].text === 'string');
+    return parts[0].text;
+  }
+  return parts.map(part => {
+    const fields = extras(part, source);
+    if (part.kind === 'unknownPart') {
+      check(object(fields.native));
+      return fields.native;
+    }
+    if (part.kind === 'image') {
+      check(typeof part.url === 'string');
+      const detail = part.detail ? { detail: part.detail } : {};
+      return extend(chat ? { type: 'image_url', image_url: { url: part.url, ...detail } }
+        : { type: 'input_image', image_url: part.url, ...detail }, fields);
+    }
+    check(typeof part.text === 'string');
+    if (part.kind === 'refusal') return extend({ type: 'refusal', refusal: part.text }, fields);
+    check(part.kind === 'text');
+    return extend({ type: chat ? 'text' : assistant ? 'output_text' : 'input_text', text: part.text }, fields);
+  });
+}
+
+function encodeMessage(item, source) {
+  const { type, role, content, tool_calls, refusal, reasoning_content, reasoning, ...fields } = item;
+  const parts = [];
+  for (const [alias, value] of Object.entries({ reasoning_content, reasoning })) {
+    if (typeof value === 'string') parts.push(bound({ kind: 'thinking', text: value }, source, { alias }));
+    else if (value != null) fields[alias] = value;
+  }
+  parts.push(...encodeParts(content, source));
+  if (typeof refusal === 'string') parts.push({ kind: 'refusal', text: refusal, topLevel: true });
+  for (const call of tool_calls ?? []) {
+    const { id, type, function: fn, ...extra } = call;
+    if (type && type !== 'function') extra.callType = type;
+    const { name, arguments: args, ...details } = fn ?? {};
+    if (Object.keys(details).length) extra.function = details;
+    parts.push(bound({ kind: 'call', callId: id, name, args }, source, extra));
+  }
+  if (fields.annotations?.length === 0) delete fields.annotations;
+  if (fields.status === 'completed') delete fields.status;
+  return bound({ kind: 'message', role, parts, ...(content == null && { empty: true }) }, source, fields);
+}
+
+function decodeMessage(block, source, fields) {
+  const chat = source.protocol === 'chat-completions';
+  const { role } = block;
+  check(Array.isArray(block.parts) && typeof role === 'string');
+  const parts = [], calls = [], attributes = {};
+  for (const part of block.parts) {
+    if (!knownPart(part)) continue;
+    if (part.kind === 'thinking') {
+      const { alias } = extras(part, source);
+      check(['reasoning_content','reasoning'].includes(alias) && typeof part.text === 'string');
+      attributes[alias] = part.text;
+    } else if (part.kind === 'call') {
+      const { function: details, callType, ...extra } = extras(part, source);
+      calls.push(extend({ id: part.callId, type: callType ?? 'function',
+        function: extend({ name: part.name, arguments: part.args }, details ?? {}) }, extra));
+    } else if (part.kind === 'refusal' && part.topLevel) {
+      check(typeof part.text === 'string' && !Object.hasOwn(part, 'replay'));
+      attributes.refusal = part.text;
+    } else parts.push(part);
+  }
+  check(!block.empty || !parts.length);
+  const content = block.empty ? null : decodeParts(parts, source, role === 'assistant', chat);
+  check(!['type','tool_calls','refusal'].some(key => Object.hasOwn(fields, key)));
+  return extend({ ...(!chat && { type: 'message' }), role, content, ...attributes,
+    ...(calls.length && { tool_calls: calls }) }, fields);
+}
+
+/** @returns {Block} */
+function encodeItem(item, config) {
+  check(object(item));
+  const source = origin(config);
+  const chat = source.protocol === 'chat-completions';
+  if (isMessage(item) || (!item.type && item.role === 'developer')) return encodeMessage(item, source);
+  if (isToolOutput(item)) {
+    const { type, role, call_id, tool_call_id, content, output, ...fields } = item;
+    return bound({ kind: 'result', callId: tool_call_id ?? call_id ?? item.id,
+      parts: encodeParts(chat ? content : output, source) }, source, fields);
+  }
+  if (!chat) {
+    const { type, ...fields } = item;
+    switch (type) {
+      case 'function_call': {
+        const { call_id, name, arguments: args, ...extra } = fields;
+        return bound({ kind: 'call', callId: responsesCallId(item), name, args }, source, extra);
+      }
+      case 'reasoning': {
+        const { summary, ...extra } = fields;
+        const texts = (summary ?? []).map(part => part.text);
+        if (summary?.some(part => part.type !== 'summary_text' || Object.keys(part).length !== 2))
+          extra.summary = summary.map(({ text, ...rest }) => rest);
+        return bound({ kind: 'reasoning', summary: texts }, source, extra);
+      }
+      case 'web_search_call': {
+        const { status, ...extra } = fields;
+        return bound({ kind: 'hostedSearch', status }, source, extra);
+      }
+      case 'configuration_update': {
+        const { reasoning, ...extra } = fields;
+        const { effort, ...rest } = reasoning ?? {};
+        if (Object.keys(rest).length) extra.reasoning = rest;
+        return bound({ kind: 'effort', effort }, source, extra);
+      }
+      case 'compaction': return bound({ kind: 'compaction' }, source, fields);
+    }
+  }
+  return bound({ kind: 'opaque' }, source, { native: item });
+}
+
+function decodeItem(block, config) {
+  check(object(block) && typeof block.kind === 'string');
+  if (!['message','result','call','reasoning','hostedSearch','effort','compaction','opaque'].includes(block.kind)) return null;
+  const source = origin(config);
+  const fields = extras(block, source);
+  switch (block.kind) {
+    case 'message': return decodeMessage(block, source, fields);
+    case 'result': {
+      check(Array.isArray(block.parts));
+      const value = decodeParts(block.parts.filter(knownPart), source, false, true);
+      return extend(source.protocol === 'chat-completions'
+        ? { role: 'tool', tool_call_id: block.callId, content: value }
+        : { type: 'function_call_output', call_id: block.callId, output: value }, fields);
+    }
+    case 'call': return extend({ type: 'function_call', call_id: block.callId,
+      name: block.name, arguments: block.args }, fields);
+    case 'reasoning': {
+      const { summary, ...extra } = fields;
+      check(Array.isArray(block.summary) && (!summary || summary.length === block.summary.length));
+      return extend({ type: 'reasoning', summary: block.summary.map((text, i) =>
+        extend({ text }, summary?.[i] ?? { type: 'summary_text' })) }, extra);
+    }
+    case 'hostedSearch': return extend({ type: 'web_search_call', status: block.status }, fields);
+    case 'effort': {
+      const { reasoning, ...extra } = fields;
+      return extend({ type: 'configuration_update', reasoning: extend({ effort: block.effort }, reasoning ?? {}) }, extra);
+    }
+    case 'compaction': return extend({ type: 'compaction' }, fields);
+    case 'opaque':
+      check(object(fields.native) && !isMessage(fields.native) && !isToolOutput(fields.native));
+      return fields.native;
+    default: check(false);
+  }
+}
+
+function canonicalItem(item, config) {
+  return decodeItem(encodeItem(item, config), config);
+}
+
+function itemsOf(payload) {
+  return payload.items ?? (payload.item ? [payload.item] : []);
+}
+
+// Old readers skip both history kinds. In particular, 1.1.0 assumes
+// every item/output has an item and would crash without a placeholder.
+function storedEvent(record) {
+  const { item, items, ...payload } = record.payload;
+  return { ...record, kind: record.kind === 'item/input' ? 'history/input' : 'history/output', payload };
+}
+
+function encodeEvent(record, source, turn) {
+  const { item, items, ...metadata } = record.payload ?? {};
+  const batch = itemsOf(record.payload ?? {});
+  const blocks = batch.map(native => encodeItem(native, source));
+  const input = record.kind === 'item/input';
+  const result = !input && blocks.length === 1 && blocks[0].kind === 'result';
+  const event = result ? { kind: 'result', origin: source, result: blocks[0] }
+    : { kind: input ? 'input' : 'assistant', origin: source, blocks };
+  const payload = { ...metadata, event };
+  if (input) {
+    const last = batch.findLastIndex(isUserMessage);
+    const transfers = new Set(acceptedExplorations(record.payload).map(t => t.index));
+    for (const [index, native] of batch.entries()) {
+      const block = blocks[index];
+      if (isUserMessage(native)) {
+        if (metadata.searchState?.index === index) block.purpose = 'searchState';
+        else if (transfers.has(index)) block.purpose = 'exploration';
+        else if (turn?.additions?.length && (index !== last || !items) &&
+            messageText(native) === renderContextEnvelope(turn.additions, { rendererVersion: turn.rendererVersion ?? 1 }))
+          block.purpose = 'context';
+        else if (index === last) block.purpose = 'question';
+      }
+    }
+  }
+  return { ...record, payload };
+}
+
+function decodeEvent(record, source) {
+  const { event, item, items, ...metadata } = record.payload;
+  check(sameSource(event?.origin, source));
+  if (record.kind === 'item/input') {
+    check(event.kind === 'input' && Array.isArray(event.blocks));
+    const batch = event.blocks.map(block => decodeItem(block, source));
+    if (batch.includes(null)) {
+      // Batch references address the original slots, before unknown blocks
+      // are omitted from the compatibility projection.
+      const remap = entry => Number.isInteger(entry?.index) && batch[entry.index]
+        ? [{ ...entry, index: batch.slice(0, entry.index).filter(Boolean).length }] : [];
+      if (metadata.searchState) metadata.searchState = remap(metadata.searchState)[0];
+      if (Array.isArray(metadata.explorations)) metadata.explorations = metadata.explorations.flatMap(remap);
+      if (!batch.some(Boolean)) return [];
+    }
+    return [{ ...record, source, payload: { ...metadata, items: batch.filter(Boolean) } }];
+  }
+  const result = event.kind === 'result';
+  check(result ? event.result?.kind === 'result' : event.kind === 'assistant' && Array.isArray(event.blocks));
+  return (result ? [event.result] : event.blocks).flatMap(block => {
+    check(result || block?.kind !== 'result');
+    const item = decodeItem(block, source);
+    return item ? [{ ...record, source, payload: { ...metadata, item } }] : [];
+  });
+}
+
+function sourceConfig(header, config) {
+  const protocol = header?.config?.protocol ?? 'responses';
+  check(config?.protocol == null || config.protocol === protocol);
+  return config?.protocol ? config : { ...config, protocol };
+}
+
+// The legacy writer emitted consecutive output lines per generation. Only
+// coalesce adjacent fragments with identical ownership and no other metadata.
+// Preserve their original physical identities when reading the source log.
+function fragment(record) {
+  const p = record?.payload;
+  return record?.kind === 'item/output' && p?.item && !isToolOutput(p.item)
+    && Object.keys(p).every(key => ['item', 'tool', 'turnId'].includes(key));
+}
+
+function encodeCheckpoint(payload, source) {
+  const { providerOutput, checkpoint, ...rest } = payload;
+  const output = providerOutput ?? checkpoint?.providerOutput;
+  if (!Array.isArray(output)) return payload;
+  const { providerOutput: nested, ...body } = checkpoint ?? {};
+  return { ...rest, checkpoint: body, official: { v: 1, origin: source, fields: { output } } };
+}
+
+function decodeCheckpoint(payload, source) {
+  if (!Object.hasOwn(payload, 'official')) return payload;
+  const { official, ...rest } = payload;
+  const { output } = extras({ replay: official }, source);
+  check(Array.isArray(output) && !Object.hasOwn(rest, 'providerOutput') && !rest.checkpoint?.providerOutput);
+  return { ...rest, providerOutput: output, checkpoint: { ...rest.checkpoint, providerOutput: output } };
+}
+
+// Recovery writes at the physical tail, even if more turns have since
+// arrived. Reattach only these explicit results to their original batch.
+// Validation below still decodes each event once, against that producer.
+function orderRepairs(records) {
+  const sibling = ({ kind, payload }) => {
+    if (kind !== 'item/output') return false;
+    if (payload.event) return payload.event.kind === 'result';
+    return isToolOutput(payload.item) || callsFromItem(payload.item).length > 0;
+  };
+  const repair = r => r.kind === 'item/output' && r.payload?.recovered === true &&
+    (!r.payload.event || ['input','assistant','result'].includes(r.payload.event.kind));
+  if (!records.some(repair)) return records;
+  const targets = new Map(), after = new Map(), ordered = [];
+  let turnId, declared = false;
+  const key = (turn, id) => JSON.stringify([turn, id]);
+  for (const record of records) {
+    const { kind, payload: p = {} } = record;
+    if (declaresNeutral(record)) declared = true;
+    if (kind === 'turn/started') turnId = p.turnId;
+    if (repair(record)) {
+      const callId = p.event ? p.event.result?.callId : toolOutputId(p.item);
+      const batch = targets.get(key(p.turnId, callId));
+      check(batch !== undefined && (!p.event || (declared && p.event.kind === 'result')));
+      // Keep all sibling calls ahead of results. The old writer sometimes
+      // put a batch of Responses calls on consecutive lines.
+      let end = batch;
+      while (end + 1 < ordered.length && sibling(ordered[end + 1])) end++;
+      if (!after.has(end)) after.set(end, []);
+      after.get(end).push(record);
+      continue;
+    }
+    ordered.push(record);
+    if (kind !== 'item/output') continue;
+    const calls = !p.event ? itemsOf(p).flatMap(callsFromItem) : p.event.kind !== 'assistant' ? []
+      : p.event.blocks.flatMap(block => block.kind === 'call' ? [block]
+        : block.kind === 'message' ? block.parts.filter(part => part.kind === 'call') : []);
+    for (const call of calls) targets.set(key(p.turnId ?? turnId, call.callId), ordered.length - 1);
+  }
+  return ordered.flatMap((record,index) => [record,...(after.get(index) ?? [])]);
+}
+
+// Evaluate the old inclusive range using the omissions at this switch.
+// Keep the translation to a native slice offset entirely in memory.
+function position(range, items, prefix, positions) {
+  if (range?.from !== 0 || !Number.isSafeInteger(range.to) || range.to < -1) return null;
+  const end = compactionCoordinates(items, prefix).toFull(range.to) + 1;
+  return positions[end] ? { boundary: positions[end], end } : null;
+}
+
+// 1.1.0 counted each preview input slot and one slot per preview output.
+// A cut cannot cross an event that reader never saw. Only the contiguous
+// visible prefix has a safe mapping to a full-history prefix.
+function displayPosition(range, display, full, prefix, positions) {
+  if (range?.from !== 0 || !Number.isSafeInteger(range.to) || range.to < -1) return null;
+  const end = display.ends[compactionCoordinates(display.items, display.prefix).toFull(range.to) + 1];
+  if (end === undefined) return null;
+  const to = compactionCoordinates(full, prefix).toStored(end - 1);
+  const cut = position({ from: 0, to }, full, prefix, positions);
+  return cut?.end === end ? { ...cut, to } : null;
+}
+
+function sameBoundary(actual, expected) {
+  return actual?.event === expected.event && actual.through === expected.through;
+}
+
+// Tool ids belong to a turn. A later checkpoint can cover several turns
+// whose providers independently chose the same id.
+function balancedThrough(items, starts, end) {
+  return starts.every((start, i) => start >= end ||
+    isStructurallyBalanced(items.slice(start, Math.min(starts[i + 1] ?? end, end))));
+}
+
+// One walk per parsed snapshot. Validation consumes the same expansion as
+// replay. When appending, the proposed event participates in this walk and
+// only its encoding escapes. No mutable projection survives between writes.
+function sessionViews(header, records, { writing = null, validateOnly = false, expectedConfig } = {}) {
+  // Restore both compatibility kinds before filtering or ordering repairs.
+  // History records have no 1.1.0 slots, even if an extension adds item/items.
+  records = records.map(record => {
+    if (record.kind !== 'history/input' && record.kind !== 'history/output') return record;
+    check(record.payload?.event);
+    const { item, items, ...payload } = record.payload;
+    const kind = record.kind === 'history/input' ? 'item/input' : 'item/output';
+    const projected = { ...record, kind, payload };
+    if (record === writing) writing = projected;
+    return projected;
+  });
+  const live = new Set(effectiveRecords(records));
+  const physical = records;
+  records = orderRepairs(records);
+  const neutral = [], replay = [], full = [], positions = [{ event: 0, through: 0 }];
+  const turnStarts = [0], mapped = new Set();
+  const display = { items: [], ends: [0], prefix: 0, certain: true };
+  let config = sourceConfig(header, header?.config), turn, declared = false, portablePrefix = 0;
+  let ordinal = 0, open = null, preservePhysical = false, lastTurnId;
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    const { kind, payload = {} } = record;
+    const active = live.has(record);
+    const pending = record === writing;
+    declared ||= declaresNeutral(record);
+    if (kind === 'session/configured') {
+      if (payload.portable === true && config.protocol === 'responses') {
+        portablePrefix = full.length;
+        display.prefix = display.items.length;
+      }
+      config = sourceConfig(header, payload.config);
+      turn = null;
+      if (open && !sameSource(origin(config), open.source)) open.changed = true;
+    }
+    if (kind === 'turn/started') {
+      if (active) {
+        turnStarts.push(full.length);
+        lastTurnId = payload.turnId;
+      }
+      turn = payload;
+      if (turn.config) sourceConfig(header, turn.config);
+    }
+    let stored = record, decoded = [record];
+    if (kind === 'item/input' || kind === 'item/output') {
+      const source = origin(turn?.config ? sourceConfig(header, turn.config) : config);
+      if (pending && expectedConfig) check(sameSource(origin(expectedConfig), source));
+      // The unreleased draft paired an explicit layout with its unit array.
+      if (declared && !payload.event && Array.isArray(payload.units)) {
+        const draft = payload.layout === 'items' || (payload.layout === 'item' && payload.units.length === 1)
+          || (payload.layout === 'empty' && !payload.units.length);
+        check(!draft || !payload.units.every(unit => typeof unit?.kind === 'string'));
+      }
+      const start = i;
+      if (Object.hasOwn(payload, 'event')) {
+        check(typeof payload.event?.kind === 'string');
+        if (!['input','assistant','result'].includes(payload.event.kind)) {
+          // Stop extending the 1.1.0 mapping at the first uncertain slot.
+          if (active) display.certain = false;
+          if (!validateOnly || pending) neutral.push(storedEvent(record));
+          continue;
+        }
+        check(declared || payload.recovered === true);
+      } else {
+        if (fragment(record) && !pending) {
+          while (records[i + 1] !== writing && fragment(records[i + 1]) &&
+              records[i + 1].payload.tool === payload.tool && records[i + 1].payload.turnId === payload.turnId &&
+              live.has(records[i + 1]) === active) i++;
+        }
+        const batch = i === start ? record : { ...record, payload: { ...payload,
+          items: records.slice(start, i + 1).map(r => r.payload.item) } };
+        stored = encodeEvent(batch, source, turn);
+      }
+      decoded = decodeEvent(stored, source);
+      if (active && payload.event) {
+        const visible = kind === 'item/input'
+          ? Array.isArray(payload.items) && payload.items.length === payload.event.blocks.length &&
+            decoded[0]?.payload.items.length === payload.items.length
+          : payload.item && decoded.length;
+        if (!visible) display.certain = false;
+      }
+      if (i > start) decoded = decoded.map((r, index) => ({ ...records[start + index], source, payload: r.payload }));
+      if (active && decoded.length) {
+        ordinal++;
+        const batch = kind === 'item/input' ? decoded[0].payload.items : decoded.map(r => r.payload.item);
+        const question = batch.findLastIndex(isUserMessage);
+        for (const [index, item] of batch.entries()) {
+          if (kind === 'item/input' && index === question && payload.images?.length && !messageText(item)) continue;
+          full.push(item);
+          positions.push({ event: ordinal, through: index + 1 });
+          if (display.certain && (!payload.event || kind === 'item/input' || index === batch.length - 1)) {
+            display.items.push(payload.event ? {} : item);
+            display.ends.push(full.length);
+          }
+        }
+      }
+    } else if (['compaction/start','compaction/checkpoint','compaction/end'].includes(kind)) {
+      const start = kind === 'compaction/start', end = kind === 'compaction/end';
+      const source = start || !open ? origin(config) : open.source;
+      if (pending && expectedConfig) check(sameSource(origin(expectedConfig), source));
+      if (start) {
+        // A second writer must not stage a checkpoint that the first
+        // writer can activate before the second writer's end is rejected.
+        if (pending && expectedConfig) check(!open?.active);
+        if (pending && payload.turnId != null) check(payload.turnId === lastTurnId);
+        const rollback = declared && !pending && !Object.hasOwn(payload, 'producer') && !Object.hasOwn(payload, 'boundary');
+        open = { source, changed: false, active, cuts: [], rollback, seq: record.seq };
+      }
+      if (pending && !start && (!end || payload.ok)) {
+        check(!open?.changed);
+        if (expectedConfig) check(open && (!end || open.checkpoint !== undefined));
+      }
+      if (Object.hasOwn(payload, 'producer')) check(declared && sameSource(payload.producer, source));
+      if (Object.hasOwn(payload, 'official')) check(declared && kind === 'compaction/checkpoint');
+      if (Object.hasOwn(payload, 'boundary')) check(declared && payload.range);
+      let value = start ? { ...payload, producer: source } : payload;
+      if (kind === 'compaction/checkpoint') {
+        if (!Object.hasOwn(payload, 'official')) value = encodeCheckpoint(payload, source);
+        if (open) open.checkpoint = { active, range: payload.range, seq: record.seq };
+      }
+      const rollback = open?.rollback && !pending;
+      if (rollback) check(!Object.hasOwn(payload, 'boundary') && !Object.hasOwn(payload, 'official'));
+      let cut, inactive = false;
+      if (payload.range && (active || pending)) {
+        cut = rollback ? displayPosition(payload.range, display, full, portablePrefix, positions)
+          : position(payload.range, full, portablePrefix, positions);
+        if (cut && !Object.hasOwn(payload, 'boundary')) value = { ...value, boundary: cut.boundary };
+        if (open) open.cuts.push({ cut, claimed: value.boundary });
+      }
+      if (end) {
+        // A failed/unclosed proposal has no effect, including old proposals
+        // outside what survived a crash. Validate only before activation.
+        if (payload.ok === true && open?.active && open.checkpoint?.active && active) {
+          const first = open.cuts[0]?.cut;
+          const valid = !open.changed && open.checkpoint.range && first &&
+            open.cuts.every(({ cut, claimed }) => cut && sameBoundary(claimed, cut.boundary) && cut.end === first.end) &&
+            balancedThrough(full, turnStarts, first.end);
+          if (!valid && rollback) {
+            inactive = true;
+            // Coalescing earlier legacy fragments could move an unsafe
+            // display cut onto a valid boundary in the exported copy.
+            preservePhysical = true;
+          } else {
+            check(valid);
+            // Every nonempty rollback range starts at zero. Once a 1.2
+            // checkpoint replaces that prefix, raw slots cannot prove that
+            // 1.1.0 saw the replacement (notably the output in official).
+            if (declared && !rollback && first.end > 0) {
+              display.ends.length = 1;
+              display.certain = false;
+            }
+            if (rollback && !validateOnly) {
+              mapped.add(open.seq);
+              mapped.add(open.checkpoint.seq);
+              mapped.add(record.seq);
+            }
+          }
+        }
+        open = null;
+      }
+      stored = { ...record, payload: value };
+      if (rollback && cut && !inactive && cut.to !== payload.range.to) {
+        // A neutral export uses full-history coordinates for the same cut.
+        stored.payload = { ...value, range: { ...payload.range, to: cut.to },
+          ...(payload.shadowedIds && { shadowedIds: Array.from({ length: cut.to + 1 }, (_, i) => 'item-' + i) }) };
+      }
+      decoded = [{ ...record, source, active, historyEnd: cut?.end, inactive,
+        payload: kind === 'compaction/checkpoint' ? decodeCheckpoint(value, source) : value }];
+    }
+    if (!validateOnly || pending) {
+      neutral.push(kind === 'item/input' || kind === 'item/output' ? storedEvent(stored) : stored);
+      replay.push(...decoded);
+    }
+  }
+  if (records !== physical) neutral.sort((a,b) => a.seq - b.seq);
+  if (preservePhysical && !validateOnly) {
+    // Keep native fragments and unsafe brackets at their physical positions.
+    // Safe 1.1.0 brackets still need their converted cuts when the preview
+    // slots they used disappear, even if another bracket was unsafe.
+    const converted = new Map(neutral.filter(r => mapped.has(r.seq)).map(r => [r.seq, r]));
+    const preserved = physical.map(record => {
+      if (['item/input','item/output'].includes(record.kind) && record.payload?.event) return storedEvent(record);
+      return converted.get(record.seq) ?? record;
+    });
+    return { neutral: preserved, replay, preservePhysical };
+  }
+  return { neutral, replay, preservePhysical };
+}
+
+function encodeAppend(header, records, record, expectedConfig) {
+  const { neutral, replay } = sessionViews(header, [...records, record], { writing: record, validateOnly: true, expectedConfig });
+  return { record: records.some(declaresNeutral) ? neutral[0] : record, replay };
+}
+
+module.exports = { NEUTRAL_HISTORY, declaration, declaresNeutral, sessionConfig, snapshotRecord,
+  encodeItem, decodeItem, canonicalItem, sessionViews, encodeAppend, sourceConfig };

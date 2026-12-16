@@ -615,10 +615,10 @@ test('a committed local checkpoint retains its summary and all later turns acros
 
 test('local tool continuation includes provider reasoning and each tool item exactly once', async () => {
   const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'get-full-file', arguments: '{"path":"missing.md"}' };
-  const reasoning = { type: 'reasoning', id: 'r_1', summary: [{ type: 'summary_text', text: 'Readable tool reasoning' }] };
+  const reasoning = { type: 'reasoning', id: 'r_1', encrypted_content: 'terminal-ciphertext', summary: [{ type: 'summary_text', text: 'Readable tool reasoning' }] };
   const first = [
     { type: 'response.created', data: { response: { id: 'resp_call' } } },
-    { type: 'response.output_item.done', data: { output_index: 0, item: reasoning } },
+    { type: 'response.output_item.done', data: { output_index: 0, item: { type: 'reasoning', id: 'r_1', summary: [] } } },
     { type: 'response.output_item.done', data: { output_index: 1, item: call } },
     { type: 'response.completed', data: { response: { id: 'resp_call', output: [reasoning, call] } } },
   ];
@@ -628,8 +628,70 @@ test('local tool continuation includes provider reasoning and each tool item exa
   assert.equal(network.requests.length, 2);
   const body = JSON.parse(network.requests[1].options.body);
   for (const type of ['reasoning', 'function_call', 'function_call_output']) assert.equal(body.input.filter(item => item.type === type).length, 1, type);
+  assert.deepEqual(body.input.find(item => item.type === 'reasoning'), reasoning);
   assert.equal(body.previous_response_id, undefined);
 });
+
+function streamedFileCall(argumentsDone) {
+  const item = { type: 'function_call', id: 'fc', call_id: 'c', name: 'get-full-file', arguments: '' };
+  const ref = { output_index: 0, item_id: item.id };
+  const events = [
+    { type: 'response.created', data: { response: { id: 'resp_call' } } },
+    { type: 'response.output_item.added', data: { output_index: 0, item } },
+    { type: 'response.function_call_arguments.delta', data: { ...ref, delta: '{"path":' } },
+    { type: 'response.function_call_arguments.delta', data: { ...ref, delta: '"x.md"}' } },
+  ];
+  if (argumentsDone) events.push({ type: 'response.function_call_arguments.done', data: { ...ref, arguments: '{"path":"x.md"}' } });
+  return events;
+}
+
+for (const output of [[], undefined]) {
+  for (const argumentsDone of [true, false]) {
+    const variant = `${output ? 'empty' : 'omitted'} output ${argumentsDone ? 'with' : 'without'} arguments.done`;
+    test(`response.completed executes and replays one call given ${variant}`, async () => {
+      const first = streamedFileCall(argumentsDone);
+      first.push({ type: 'response.completed', data: { response: { id: 'resp_call', output } } });
+      let reads = 0;
+      const answer = () => sseResponse(streamedTurn());
+      const f = makeConversation({
+        files: { get 'x.md'() { reads++; return 'File contents'; } },
+        script: [() => sseResponse(first), answer, answer],
+      });
+      f.tracker.allowlist = () => ['x.md'];
+      const id = await newSession(f.sessionStore, f.conversation, f.settings);
+      assert.equal((await f.conversation.send(id, 'Read it')).status, 'complete');
+      assert.equal(reads, 1);
+      assert.equal(f.network.requests.length, 2);
+      const tools = request => JSON.parse(request.options.body).input.filter(item => item.type.startsWith('function_call'));
+      const pair = tools(f.network.requests[1]);
+      assert.deepEqual(pair.map(item => [item.type, item.call_id]), [['function_call', 'c'], ['function_call_output', 'c']]);
+      assert.equal(pair[0].arguments, '{"path":"x.md"}');
+      assert.match(pair[1].output, /File contents/);
+      f.conversation.forget(id);
+      await f.conversation.load(id);
+      assert.equal((await f.conversation.send(id, 'Next')).status, 'complete');
+      assert.deepEqual(tools(f.network.requests[2]), pair);
+      assert.equal(reads, 1);
+    });
+  }
+}
+
+for (const end of ['response.incomplete', 'response.failed', 'error', 'EOF']) {
+  test(`${end} preserves arguments.done but discards unconfirmed deltas`, async () => {
+    const events = streamedFileCall(true);
+    const item = { type: 'function_call', id: 'fc2', call_id: 'partial', name: 'get-full-file' };
+    events.push({ type: 'response.output_item.added', data: { output_index: 1, item } },
+      { type: 'response.function_call_arguments.delta', data: { output_index: 1, item_id: item.id, delta: '{"path":' } });
+    if (end !== 'EOF') events.push({ type: end, data: { response: { output: [] } } });
+    const f = makeConversation({ script: [() => sseResponse(events)] });
+    const id = await newSession(f.sessionStore, f.conversation, f.settings);
+    assert.equal((await f.conversation.send(id, 'Read it')).status, end === 'response.incomplete' ? 'incomplete' : 'failed');
+    assert.equal(f.network.requests.length, 1);
+    const tools = f.conversation.stateFor(id).items.filter(item => item.type.startsWith('function_call'));
+    assert.deepEqual(tools.map(item => item.call_id), ['c', 'c']);
+    assert.match(tools[1].output, /TOOL_OUTCOME_UNKNOWN/);
+  });
+}
 
 test('a session keeps its own endpoint, model, prompt, and capacity', async () => {
   const { conversation, sessionStore, network, settings } = makeConversation();
@@ -1629,7 +1691,7 @@ test('CPA Gemini hosted search sends the proven Responses shape and replays opaq
  const sent=f.network.requests[0];const body=JSON.parse(sent.options.body);
  assert.equal(sent.url,'http://127.0.0.1:8317/v1/responses');assert.deepEqual(body.tools.map(tool=>tool.name??tool.type),['get-full-file','get-image','web_search']);assert.equal(body.tool_choice,'auto');
  assert.ok(JSON.stringify(body.input).includes('USER_CONTEXT_SENTINEL'));
- const canonical=f.sessionStore.records.get(id).filter(r=>r.kind==='item/output').map(r=>r.payload.item);
+ const canonical=f.sessionStore.records.get(id).filter(r=>r.kind==='item/output').flatMap(r=>r.payload.items ?? [r.payload.item]);
  assert.deepEqual(canonical,successful.output);
  f.conversation.forget(id);await f.conversation.load(id);
  await f.conversation.send(id,'Repeat that fact without searching',{webSearch:false,additions:[]});
@@ -2088,4 +2150,19 @@ test('native provider search is withheld when off while the history records each
   assert.equal(on.tools.some(tool => tool.type === 'web_search'), true);
   assert.equal(off.tools.some(tool => tool.type === 'web_search' || tool.name === 'web_search'), false);
   assert.deepEqual(off.input.filter(item => item.role === 'user').map(messageText), ['<web_search enabled="true" />', 'on', '<web_search enabled="false" />', 'off']);
+});
+
+test('raw stream and terminal usage survive settlement while billing uses the terminal sample', async () => {
+  const stream = { input_tokens: 8, cached_tokens: 2, extension: { source: 'stream' } };
+  const terminal = { input_tokens: 12, output_tokens: 3, total_tokens: 15, cached_tokens: 5, extension: { source: 'final' } };
+  const f = makeConversation({ script: () => sseResponse([
+    { type: 'response.created', data: { response: { id: 'raw', usage: stream } } },
+    { type: 'response.output_text.delta', data: { delta: 'ok' } },
+    { type: 'response.completed', data: { response: { id: 'raw', usage: terminal } } },
+  ]) });
+  const id = await newSession(f.sessionStore, f.conversation, f.settings);
+  assert.equal((await f.conversation.send(id, 'Question')).status, 'complete');
+  const samples = f.sessionStore.records.get(id).find(r => r.kind === 'turn/finished').payload.usageSamples;
+  assert.deepEqual(samples.map(({ source, usage }) => [source, usage]), [['stream', stream], ['terminal', terminal]]);
+  assert.deepEqual(f.conversation.snapshot(id).turnUsage, { attempts: 1, input: 12, output: 3, cachedInput: 5, total: 15 });
 });

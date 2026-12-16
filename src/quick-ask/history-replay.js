@@ -2,10 +2,10 @@ const { latestTurn, restoredDraft, sessionUsage: replaySessionUsage, connectionK
 const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-process");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
-const { protocolFor, messageText, isToolOutput, isUserMessage } = require("./protocol");
+const { protocolFor, messageText, isToolOutput, isUserMessage, callsFromItem, toolOutputId } = require("./protocol");
 const { createImageToolResults } = require("./image-tool-results");
 const { occupancyAnchor } = require("./occupancy");
-const { toolHistory } = require("./tool-history");
+const { toolHistory, UNKNOWN_OUTCOME } = require("./tool-history");
 const { createContextProjection } = require("./context-projection");
 const { compactionCoordinates } = require("./compaction");
 const { createTurnUsage, createSessionUsage } = require("./tokens");
@@ -15,6 +15,27 @@ const { createTurnUsage, createSessionUsage } = require("./tokens");
 // replayed session holds the same items, images, usage and compacted surface
 // that the turns produced when they ran.
 
+// Only model history can establish a missing result. Display activities and
+// hosted searches never enter this map. Providers may reuse ids across turns.
+function missingToolResults(records, config) {
+  const pending = new Map();
+  let owner;
+  for (const { kind, payload = {} } of records) {
+    if (kind === 'turn/started') owner = payload.turnId;
+    if (kind !== 'item/output') continue;
+    const turnId = payload.turnId ?? owner;
+    const key = id => JSON.stringify([turnId, id]);
+    for (const call of callsFromItem(payload.item)) {
+      if (call.callId) pending.set(key(call.callId), { turnId, call });
+    }
+    if (isToolOutput(payload.item)) pending.delete(key(toolOutputId(payload.item)));
+  }
+  return Array.from(pending.values(), ({ turnId, call }) => ({
+    turnId, tool: true, recovered: true,
+    item: protocolFor(config).toolContinuationItems({ calls: [call], outputs: [UNKNOWN_OUTCOME] }).at(-1),
+  }));
+}
+
 function rememberImages(state, paths = []) {
   if (!Array.isArray(paths)) return;
   for (const path of paths) {
@@ -22,11 +43,11 @@ function rememberImages(state, paths = []) {
   }
 }
 
-function appendCanonicalItem(state, item, contextInput = false) {
+function appendCanonicalItem(state, item, contextInput = false, source = state.turn?.config ?? state.config) {
   state.contextProjection.add(item, contextInput);
   state.items.push(item);
   // Requests convert items only for a different connection than produced them.
-  state.itemOrigins?.set(item, connectionKey(state.turn?.config ?? state.config));
+  state.itemOrigins?.set(item, { connection: connectionKey(source), turnId: state.turn?.turnId });
   if (state.compactedSurface) state.compactedItems.push(item);
 }
 
@@ -36,13 +57,13 @@ function effortAnchorFor(turn) {
   return turn?.reasoningAnchor ? { effort: turn.reasoningAnchor, model: turn.config?.model ?? null, baseUrl: turn.config?.baseUrl ?? null } : null;
 }
 
-function applyCompactedSurface(state, checkpoint) {
+function applyCompactedSurface(state, checkpoint, source = state.config, historyEnd) {
   state.compactedSurface = checkpoint;
   // An opaque provider checkpoint is usable only by the connection that made it.
-  state.compactedConnection = connectionKey(state.config);
+  state.compactedConnection = connectionKey(source);
   // Live commits and replay resolve the same durable cut against the full log.
-  const coordinates = compactionCoordinates(state.items, state.portablePrefixLength);
-  state.compactedItems = state.items.slice(coordinates.toFull(checkpoint.range?.to ?? -1) + 1);
+  const end = historyEnd ?? compactionCoordinates(state.items, state.portablePrefixLength).toFull(checkpoint.range?.to ?? -1) + 1;
+  state.compactedItems = state.items.slice(end);
   // A successful compaction is an explicit prefix discontinuity and resets
   // the exact occupancy anchor.
   state.occupancyAnchor = null;
@@ -52,9 +73,9 @@ function recordUsage(state, samples) {
   if (!Array.isArray(samples)) return;
   const attemptId = `attempt-${state.usage.attempts() + 1}`;
   for (const sample of samples) {
-    sample.attemptId ??= attemptId;
-    state.usage.record(sample, { attemptId: sample.attemptId });
-    (state.usageSamples ??= []).push({ source: sample.source, usage: sample.usage, attemptId: sample.attemptId, ...(sample.scope ? { scope: sample.scope } : {}) });
+    const sampleId = sample.attemptId ?? attemptId;
+    state.usage.record(sample, { attemptId: sampleId });
+    (state.usageSamples ??= []).push({ source: sample.source, usage: sample.usage, attemptId: sampleId, ...(sample.scope ? { scope: sample.scope } : {}) });
     if (sample.scope !== 'search' && state.turn?.requestMeasurement) {
       const anchor = occupancyAnchor(sample.usage, state.turn.requestMeasurement);
       if (anchor) state.occupancyAnchor = anchor;
@@ -78,7 +99,6 @@ function applyRecord(state, record) {
         state.nonStreaming = false;
         state.inputTokensUnsupported = false;
         state.officialUnsupported = false;
-        state.overflowRecoveryDone = false;
       }
       state.requestSearch = null;
       state.requestEffort = null;
@@ -100,17 +120,22 @@ function applyRecord(state, record) {
         // Images belong to the final question, never the Context envelope.
         const isQuestion = position === questionIndex;
         if (record.kind === 'item/input' && payload.searchState?.index === position) state.searchStates?.set(item, payload.searchState.enabled === true);
-        if (!(record.kind === 'item/input' && isQuestion && payload.images?.length && !messageText(item))) appendCanonicalItem(state, item, !isQuestion);
+        if (!(record.kind === 'item/input' && isQuestion && payload.images?.length && !messageText(item))) appendCanonicalItem(state, item, !isQuestion, record.source);
       }
       break;
     }
+    case "compaction/start":
+      state.compactionOpen = true;
+      state.pendingCheckpoint = null;
+      break;
     case "compaction/checkpoint":
-      // Staged here; activation happens only when the bracket closes well.
-      state.pendingCheckpoint = payload;
+      if (state.compactionOpen) state.pendingCheckpoint = record;
       break;
     case "compaction/end":
-      if (payload?.ok === true && state.pendingCheckpoint) {
-        applyCompactedSurface(state, state.pendingCheckpoint);
+      state.compactionOpen = false;
+      // An unmappable rollback checkpoint leaves the previous surface intact.
+      if (!record.inactive && payload?.ok === true && state.pendingCheckpoint) {
+        applyCompactedSurface(state, state.pendingCheckpoint.payload, state.pendingCheckpoint.source, state.pendingCheckpoint.historyEnd);
       }
       state.pendingCheckpoint = null;
       break;
@@ -197,6 +222,7 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.searchStates = new WeakMap();
   state.effortAnchor = null;
   state.pendingCheckpoint = null;
+  state.compactionOpen = false;
   state.occupancyAnchor = null;
   state.lastPrice = null;
   state.lastOccupancy = null;
@@ -220,4 +246,4 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   return state;
 }
 
-module.exports = { replayHistory, applyRecord, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor };
+module.exports = { missingToolResults, replayHistory, applyRecord, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor };

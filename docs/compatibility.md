@@ -8,7 +8,9 @@ The standalone command ID is `open` (qualified by Obsidian as `quick-ask:open`),
 
 Settings use `Plugin.loadData()`/`saveData()`. Per-session append-only logs use the Adapter API within the owning plugin directory; they are not collapsed into one potentially large settings file. The actual configuration directory comes from `Vault.configDir`. Existing note contents are read through the Vault API.
 
-Model requests use the explicitly selected Responses or Chat Completions protocol at the configured API endpoint. The protocol is fixed when a session is created; the plugin does not auto-switch protocols after an error. Streaming uses the owning window's fetch/AbortController so streamed chunks and cancellation remain available; non-streaming fallback uses Obsidian's requestUrl. That API does not expose transport cancellation, so aborting stops awaiting its result. This is an intentional streaming-specific choice, not a claim that every endpoint or proxy supports streaming/CORS. When web search is enabled, requests may also contact the user-selected search service; provider search includes DeepSeek’s independent Search API for all DeepSeek models in either protocol, Gemini search through Responses and Chat Completions relays such as CPA/AGY, and native Gemini API-key search for Gemini Chat sessions (existing Vertex configurations keep their Chat route). Compatible relay Base URLs are supported. Google native search uses a nonstreaming per-turn wire bridge; stored Chat history retains the full native content and grounding metadata for later native replay, while plain Chat requests project only the usual conversation fields. In the default mixed mode, search is declared alongside the local file and image tools; independent mode sends a separate search request without local tools or conversation history. See [setup](native-search.md).
+Model requests use the explicitly selected Responses or Chat Completions protocol at the configured API endpoint. The protocol is fixed when a session is created; the plugin does not auto-switch protocols after an error. Responses and Chat Completions generation require SSE. The owning window's fetch/AbortController supports incremental output and cancellation. Obsidian's requestUrl fallback buffers the entire SSE response. That API does not expose transport cancellation, so aborting stops awaiting its result. This is an intentional streaming-specific choice, not a claim that every endpoint or proxy supports streaming/CORS. When web search is enabled, requests may also contact the user-selected search service; provider search includes DeepSeek’s independent Search API for all DeepSeek models in either protocol, Gemini search through Responses and Chat Completions relays such as CPA/AGY, and native Gemini API-key search for Gemini Chat sessions (existing Vertex configurations keep their Chat route). Compatible relay Base URLs are supported. Google native search uses a nonstreaming per-turn wire bridge; stored Chat history retains the full native content and grounding metadata for later native replay, while plain Chat requests project only the usual conversation fields. In the default mixed mode, search is declared alongside the local file and image tools; independent mode sends a separate search request without local tools or conversation history. See [setup](native-search.md).
+
+Leaving the context window blank disables automatic compaction. If the provider rejects a request because the context is too long, Quick Ask keeps the question and Context for manual retry. Compact the context manually before retrying.
 
 ## Data compatibility
 
@@ -20,11 +22,21 @@ From 1.1.1 on, older versions handle newer data as follows:
 
 - Unknown record kinds and fields are kept in the log but do not affect replay.
 - Unknown item types are hidden from the conversation view. Replay sends them unchanged to the connection that produced them and omits them for other connections.
-- A conversation that declares features this version does not know (a `session/features` record) opens read-only: history is shown, every write is refused, deleting and exporting still work.
+- A conversation that declares features this version does not know (a `session/features` record) opens read-only: history may be incomplete, every write is refused, deleting and exporting still work.
 - An unknown schema version makes the conversation unavailable, with a message asking the user to update.
 - Saving settings keeps keys and values this version does not understand, as long as the user does not change them.
 
 Writers must declare an incompatible feature in `session/features` before writing any record that depends on it, and must never change the meaning of an existing field.
+
+### Going back from 1.2.0 to 1.1.x
+
+1.2.0 stores conversations as a provider-neutral event log. New conversations use it from the start. An older conversation is read in memory and not rewritten when opened, though recovery may append records after an interruption. It upgrades the first time a new question in it passes the initial checks and is recorded. In the same write, before that question, 1.2.0 declares the feature `neutral-history-v1` with `minVersion` `1.2.0` in a `session/features` record. Renaming, switching the model or role, withdrawing and manual compaction alone keep writing the old format and do not upgrade it.
+
+- 1.1.1 and 1.1.2 open upgraded conversations read-only and name 1.2.0 as the version to update to. They cannot display new-format questions and may show answers without their questions. Every write is refused. Deleting and exporting still work.
+- Conversations never continued in 1.2.0 keep their 1.1 format and stay fully usable in 1.1.x.
+- Exports from 1.2.0 normally use the new format with the declaration, so 1.1.1 and 1.1.2 open those copies read-only. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Exporting does not change local conversations.
+- 1.1.0 predates feature declarations, so it cannot protect upgraded conversations and may append records to them. 1.2.0 reads those records without damaging the conversation. A compaction that 1.1.0 makes after the upgrade is used only when its range maps safely onto the new history; otherwise 1.2.0 keeps the record but ignores it and continues from the full history.
+- The first request after a conversation upgrades may miss the provider's prompt cache once. Later requests on the same connection keep a stable prefix.
 
 ### Going back from 1.1.2 to 1.1.1
 

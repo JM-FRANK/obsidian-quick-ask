@@ -1,4 +1,6 @@
 const { redactQuickAskSettings } = require("./settings");
+const { unknownFeatures, portableLog, isSupportedSession } = require("./sessions");
+const { declaration, declaresNeutral, sessionViews } = require("./session-format");
 
 // The opt-in Preserved Copy and the explicit data actions. The preserved copy
 // mirrors recoverable session data into a Vault folder as plaintext, so the
@@ -85,13 +87,8 @@ function createPreservedCopy({ pluginData, vault, getSettings, now = () => new D
 // its immutable configuration snapshot, but only the redacted settings cross the
 // boundary, so a secret value can never be written there.
 function serializeLog(header, records) {
-  const sanitizedHeader = {
-    ...header,
-    config: header?.config ? redactQuickAskSettings(header.config) : header?.config,
-  };
-  const lines = [JSON.stringify(sanitizedHeader)];
-  for (const record of records ?? []) lines.push(JSON.stringify(record));
-  return `${lines.join("\n")}\n`;
+  const safe = portableLog(header, records ?? []);
+  return [safe.header, ...safe.records].map(value => JSON.stringify(value)).join("\n") + "\n";
 }
 
 function sanitizeIndex(index) {
@@ -133,6 +130,19 @@ function planImport({ localIds = [], backupSessions = [], suffix = "（导入）
   return planned;
 }
 
+// Only the exported copy is resequenced. Unknown features can introduce
+// physical references, so transport such a log without moving any records.
+function exportSession({ id, header, records = [] }) {
+  if (header.schemaVersion !== undefined && !isSupportedSession({ header })) throw new Error("Cannot export an unknown Quick Ask schema");
+  const copy = { id, ...portableLog(header, records) };
+  if (unknownFeatures(records).length) return copy;
+  const { neutral, preservePhysical } = sessionViews(copy.header, copy.records);
+  if (preservePhysical) return { ...copy, records: neutral };
+  const first = neutral.find(declaresNeutral) ?? declaration(0, header.createdAt);
+  const ordered = [first, ...neutral.filter(r => r !== first)];
+  return { ...copy, records: ordered.map((r, seq) => ({ ...r, seq })) };
+}
+
 // Export is a whole-Quick-Ask snapshot for portability; it carries secret
 // references only.
 function buildExport({ settings, index, sessions = [] } = {}) {
@@ -141,14 +151,7 @@ function buildExport({ settings, index, sessions = [] } = {}) {
     exportedAt: new Date().toISOString(),
     settings: redactQuickAskSettings(settings),
     index: sanitizeIndex(index),
-    sessions: sessions.map((session) => ({
-      id: session.id,
-      header: {
-        ...session.header,
-        config: session.header?.config ? redactQuickAskSettings(session.header.config) : session.header?.config,
-      },
-      records: session.records ?? [],
-    })),
+    sessions: sessions.map(exportSession),
   };
 }
 

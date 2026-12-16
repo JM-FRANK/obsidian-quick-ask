@@ -7,12 +7,7 @@
 
 const { estimateTokenCount } = require("tokenx");
 const { inputUsage, withoutImageBytes } = require('./occupancy');
-const { cachedInputTokens } = require("./provider-adapter");
-
-const {
-  responsesUsageInputTokens, responsesUsageOutputTokens, responsesUsageTotalTokens,
-  responsesUsageReasoningTokens,
-} = require("./transport");
+const { cachedInputTokens, outputUsage, totalUsage, reasoningUsage } = require("./provider-compat");
 
 const STRUCTURAL_OVERHEAD_TOKENS = 4;
 const ROLE_OVERHEAD_TOKENS = 4;
@@ -151,14 +146,13 @@ function createTurnUsage() {
       const totals = {
         attempts: included.length,
         input: sum(inputUsage),
-        output: sum(u => u.completion_tokens ?? responsesUsageOutputTokens(u)),
-        total: sum(responsesUsageTotalTokens),
+        output: sum(outputUsage),
+        total: sum(totalUsage),
       };
       // A nested detail counts as reported only when every attempt carries it,
       // and cached input is a detail of input rather than an extra input.
-      const reasoning = u => u.completion_tokens_details?.reasoning_tokens ?? responsesUsageReasoningTokens(u);
       if (reports(cachedInputTokens)) totals.cachedInput = sum(cachedInputTokens);
-      if (reports(reasoning)) totals.reasoning = sum(reasoning);
+      if (reports(reasoningUsage)) totals.reasoning = sum(reasoningUsage);
       return totals;
     },
     attempts: () => attempts.size,

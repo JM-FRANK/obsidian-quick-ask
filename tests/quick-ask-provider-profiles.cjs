@@ -277,7 +277,7 @@ test('editing the context window on the settings page saves it on the selected m
   assert.equal(capacity(), 128500);
   input.change('');
   await flush();
-  assert.equal(capacity(), null, 'clearing keeps only provider overflow recovery');
+  assert.equal(capacity(), null, 'clearing disables automatic compaction');
   input.change('16.384');
   await flush();
   assert.notEqual(error, '');

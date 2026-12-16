@@ -86,10 +86,11 @@ function messageText(item) { return (typeof item?.content === "string" ? item.co
 function messageReasoning(item) { return isMessage(item) ? chat.readableReasoning(item) : ""; }
 function isUserMessage(item) { return isMessage(item) && item.role === "user"; }
 function isToolOutput(item) { return responses.isResponsesFunctionCallOutput(item) || (!item?.type && item?.role === "tool"); }
+function responsesCallId(item) { return item.call_id ?? item.callId ?? item.id; }
 function callsFromItem(item) {
-  return responses.isResponsesFunctionCall(item) ? [{ callId: item.call_id ?? item.id }]
+  return responses.isResponsesFunctionCall(item) ? [{ callId: responsesCallId(item) }]
     : !item?.type && item?.role === "assistant" ? chat.functionCallsFrom([item]) : [];
 }
 function toolOutputId(item) { return item.tool_call_id ?? item.call_id ?? item.id; }
 function truncateOutput(item, truncate) { return item.role === "tool" ? { ...item, content: truncate(item.content) } : { ...item, output: truncate(item.output) }; }
-module.exports = { protocolFor, isMessage, messageText, messageReasoning, isUserMessage, isToolOutput, callsFromItem, toolOutputId, truncateOutput };
+module.exports = { protocolFor, isMessage, messageText, messageReasoning, isUserMessage, isToolOutput, responsesCallId, callsFromItem, toolOutputId, truncateOutput };

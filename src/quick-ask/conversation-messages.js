@@ -193,4 +193,12 @@ function processConversation(records) {
   return result;
 }
 
-module.exports = { conversationFromRecords, questionFromInput, messageKey };
+// Whether the log holds the accepted question of `turnId`: an input record
+// after that turn's start.
+function questionAccepted(records = [], turnId) {
+  if (!turnId) return false;
+  const start = (records ?? []).findIndex(record => record.kind === "turn/started" && record.payload?.turnId === turnId);
+  return start >= 0 && records.slice(start + 1).some(record => record.kind === "item/input");
+}
+
+module.exports = { conversationFromRecords, questionAccepted, questionFromInput, messageKey };

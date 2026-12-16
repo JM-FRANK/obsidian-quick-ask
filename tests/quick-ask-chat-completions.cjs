@@ -95,12 +95,12 @@ test('streaming Chat citations and opaque extra_content survive completion and p
   }
 });
 
-test('nonstreaming Chat preserves native annotated message and reports search progress', async () => {
+const buffered = delta => ({ status: 200, text: frame(chunk(delta, 'stop')) + frame('[DONE]') });
+
+test('buffered Chat preserves native annotated message and reports search progress', async () => {
   const message = { role: 'assistant', content: 'Answer', annotations: [citationFixture], extra_content: { google: { opaque: 'preserve' } } };
   const events = [];
-  const { result } = await attemptFrames([], { nonStreaming: true, onEvent: event => events.push(event), network: { request: async () => ({ status: 200, json: {
-    id: 'cc', choices: [{ index: 0, message, finish_reason: 'stop' }],
-  } }) } });
+  const { result } = await attemptFrames([], { nonStreaming: true, onEvent: event => events.push(event), network: { request: async () => buffered(message) } });
   assert.equal(result.status, 'completed');
   assert.deepEqual(result.output, [message]);
   assert.equal(events.filter(event => event.type === 'search-progress').length, 1);
@@ -128,15 +128,16 @@ test('truncated, malformed and wrong-protocol streams fail without automatic res
   assert.equal(result.status, 'incomplete'); assert.equal(result.text, 'partial');
 });
 
-test('Chat Completions non-streaming fallback preserves native payload and never probes Responses', async () => {
+test('Chat Completions buffered SSE fallback preserves native payload and never probes Responses', async () => {
   const requested = [];
   const message = { role: 'assistant', content: 'fallback' };
   const { result } = await attemptFrames([], { nonStreaming: true, network: { request: async options => {
-    requested.push(options); return { status: 200, json: { id: 'cc', choices: [{ index: 0, message, finish_reason: 'stop' }] } };
+    requested.push(options); return buffered(message);
   } } });
   assert.equal(result.status, 'completed'); assert.deepEqual(result.output, [message]);
   assert.equal(requested[0].url, 'https://example.test/v1/chat/completions');
-  assert.equal(JSON.parse(requested[0].body).stream_options, undefined);
+  assert.equal(JSON.parse(requested[0].body).stream, true);
+  assert.deepEqual(JSON.parse(requested[0].body).stream_options, { include_usage: true });
 });
 
 test('exports preserve the protocol and native history without raw credentials', () => {
@@ -145,7 +146,10 @@ test('exports preserve the protocol and native history without raw credentials',
   const exported = buildExport({ settings: { protocol: 'responses' }, sessions: [{ id: 'cc', header: { config: { protocol: 'chat-completions', secretId: 'key-id', apiKey: 'private-fixture' } }, records }] });
   const restored = parseExport(JSON.stringify(exported)).export.sessions[0];
   assert.equal(restored.header.config.protocol, 'chat-completions');
-  assert.deepEqual(restored.records, records);
+  assert.equal(restored.records[0].kind, 'session/features');
+  assert.equal(restored.records[1].payload.event.blocks[0].role, 'assistant');
+  const { replayRecords } = require('../src/quick-ask/sessions');
+  assert.deepEqual(replayRecords({ ...restored, version: 2 })[1].payload, records[0].payload);
   assert.equal(JSON.stringify(exported).includes('private-fixture'), false);
 });
 
@@ -164,9 +168,7 @@ test('Chat Completions pre-event fetch failure uses the same endpoint in request
     policy: require('../src/quick-ask/transport').createRetryPolicy({ initialDelayMs: 0 }),
     network: {
       fetch: async url => { urls.push(url); throw new Error('offline fetch fixture'); },
-      request: async ({ url }) => { urls.push(url); return { status: 200, json: {
-        id: 'fallback', choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
-      } }; },
+      request: async ({ url }) => { urls.push(url); return buffered({ role: 'assistant', content: 'ok' }); },
     },
   });
   assert.equal(result.status, 'completed'); assert.equal(result.nonStreaming, true);
@@ -193,9 +195,7 @@ test('CC reasoning alias and partial reasoning are kept separately from answer t
   assert.equal(result.reasoning, 'Visible thought');
   assert.equal(result.text, '');
   assert.equal(result.output[0].reasoning, 'Visible thought');
-  const fallback = await attemptFrames([], { nonStreaming: true, network: { request: async () => ({ status: 200, json: {
-    id: 'c', choices: [{ index: 0, message: { role: 'assistant', content: 'Answer', reasoning_content: 'Reason' }, finish_reason: 'stop' }],
-  } }) } });
+  const fallback = await attemptFrames([], { nonStreaming: true, network: { request: async () => buffered({ role: 'assistant', content: 'Answer', reasoning_content: 'Reason' }) } });
   assert.equal(fallback.result.reasoning, 'Reason');
 });
 

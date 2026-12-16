@@ -142,7 +142,7 @@ test('an export round-trips and carries secret references only', () => {
   const parsed = parseExport(text);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.export.sessions.length, 1);
-  assert.equal(parsed.export.sessions[0].records.length, 1);
+  assert.equal(parsed.export.sessions[0].records.length, 2);
 });
 
 test('a malformed import is refused instead of partially applied', () => {
@@ -190,7 +190,7 @@ test('image history export and preserved copies retain paths without bundling im
   const exported = buildExport({ sessions: [{ id: 'images', header, records }] });
   const parsed = parseExport(JSON.stringify(exported));
   assert.equal(parsed.ok, true);
-  assert.deepEqual(parsed.export.sessions[0].records[0].payload.images, records[0].payload.images);
+  assert.deepEqual(parsed.export.sessions[0].records[1].payload.images, records[0].payload.images);
   assert.equal(Object.hasOwn(exported, 'attachments'), false);
 });
 

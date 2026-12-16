@@ -106,13 +106,22 @@ function isPortableItem(item, protocol) {
     : !item.type && ['user', 'assistant', 'tool'].includes(item.role);
 }
 // `keep` marks items sent unchanged because they belong to the target connection.
-function portableItems(items, protocol, copy = () => {}, keep = () => false) {
+function portableItems(items, protocol, copy = () => {}, keep = () => false, turnAt = () => undefined) {
   const projected = [];
+  const pending = new Set(), seen = new Set();
+  let turn;
   for (const [index, item] of items.entries()) {
+    // Only a recorded turn boundary permits reusing a completed call id.
+    const owner = turnAt(index);
+    if (owner !== turn) {
+      if (pending.size) throw new Error('HISTORY_INCOMPATIBLE');
+      seen.clear();
+      turn = owner;
+    }
     let next;
-    if (keep(item, index)) { projected.push(item); continue; }
-    if (!isPortableItem(item, protocol)) continue;
-    if (protocol === 'responses') {
+    if (keep(item, index)) next = item;
+    else if (!isPortableItem(item, protocol)) continue;
+    else if (protocol === 'responses') {
       if (item.type === 'message') {
         if (!['user', 'assistant'].includes(item.role) || !Array.isArray(item.content)) throw new Error('HISTORY_INCOMPATIBLE');
         const content = item.content.map(block => {
@@ -137,20 +146,17 @@ function portableItems(items, protocol, copy = () => {}, keep = () => false) {
       if (item.role === 'tool') next.tool_call_id = item.tool_call_id;
       if (item.tool_calls) next.tool_calls = item.tool_calls.map(call => ({ id: call.id, type: 'function', function: { name: call.function.name, arguments: call.function.arguments } }));
     }
-    copy(item, next, index); projected.push(next);
-  }
-  // Refuse unmatched / duplicate tool calls instead of silently dropping them.
-  const pending = new Set(), seen = new Set();
-  for (const item of projected) {
+    if (next !== item) copy(item, next, index);
+    projected.push(next);
     // An opaque item kept for its own connection cannot interrupt a pair.
-    if (!isPortableItem(item, protocol)) continue;
-    const calls = callsFromItem(item);
-    if (!isToolOutput(item) && pending.size && !calls.length) throw new Error('HISTORY_INCOMPATIBLE');
+    if (!isPortableItem(next, protocol)) continue;
+    const calls = callsFromItem(next);
+    if (!isToolOutput(next) && pending.size && !calls.length) throw new Error('HISTORY_INCOMPATIBLE');
     for (const call of calls) {
       if (!call.callId || seen.has(call.callId)) throw new Error('HISTORY_INCOMPATIBLE');
       pending.add(call.callId); seen.add(call.callId);
     }
-    if (isToolOutput(item) && !pending.delete(toolOutputId(item))) throw new Error('HISTORY_INCOMPATIBLE');
+    if (isToolOutput(next) && !pending.delete(toolOutputId(next))) throw new Error('HISTORY_INCOMPATIBLE');
   }
   if (pending.size) throw new Error('HISTORY_INCOMPATIBLE');
   return projected;

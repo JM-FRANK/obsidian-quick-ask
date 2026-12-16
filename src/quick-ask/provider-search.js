@@ -27,7 +27,7 @@ async function runProviderSearch(query, { environment, config, route, apiKey, si
   const result = await streamAttempt({
     protocol: server.native ? geminiSearchWire : protocol,
     network: environment.network, scheduler: environment.scheduler,
-    baseUrl: config.baseUrl, body, apiKey, signal, policy, idleTimeoutMs,
+    baseUrl: config.baseUrl, providerProfileId: config.providerProfileId, body, apiKey, signal, policy, idleTimeoutMs,
     nonStreaming: server.native === true,
     onEvent: () => {},
   });

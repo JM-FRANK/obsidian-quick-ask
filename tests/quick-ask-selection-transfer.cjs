@@ -10,7 +10,7 @@ const { createPendingContext, addExploration, removeExplorations } = require("..
 const { createConversation } = require("../src/quick-ask/conversation");
 const { createContextTracker } = require("../src/quick-ask/tracking");
 const { conversationFromRecords } = require("../src/quick-ask/conversation-messages");
-const { QuickAskSessionStore } = require("../src/quick-ask/sessions");
+const { QuickAskSessionStore, replayRecords } = require("../src/quick-ask/sessions");
 const { buildExport, parseExport } = require("../src/quick-ask/portability");
 const { messageText } = require("../src/quick-ask/protocol");
 const { recoverSubmittedDraft } = require("../src/quick-ask/submission-state");
@@ -218,7 +218,7 @@ async function setup(protocol, contextWindowTokens = 100000) {
     exists: async path => files.has(path), mkdir: async () => {},
     read: async path => files.get(path), write: async (path, text) => files.set(path, text),
     append: async (path, text) => {
-      if (failInput && JSON.parse(text).kind === "item/input") throw new Error("Could not save accepted input");
+      if (failInput && JSON.parse(text).kind === "history/input") throw new Error("Could not save accepted input");
       files.set(path, files.get(path) + text);
     },
     process: async (path, update) => files.set(path, update(files.get(path))),
@@ -316,7 +316,7 @@ for (const protocol of ["responses", "chat-completions"]) {
     const parsed = await h.store.readLog(h.id);
     assert.equal(parsed.version, protocol === "responses" ? 1 : 2);
     const records = parsed.records;
-    const input = records.find(record => record.kind === "item/input");
+    const input = replayRecords(parsed).find(record => record.kind === "item/input");
     assert.ok(input.seq > records.find(record => record.kind === "turn/response-created").seq);
     assert.equal(messageText(input.payload.items[input.payload.explorations[0].index]), staged.text);
     const backup = parseExport(JSON.stringify(buildExport({
@@ -380,7 +380,7 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.equal(result.blocked, true);
     assert.equal(h.requests.length, 0);
     assert.deepEqual(h.tracker.allowlist(), []);
-    assert.equal((await h.store.readLog(h.id)).records.some(record => record.kind === "item/input"), false);
+    assert.equal((await h.store.readLog(h.id)).records.some(record => record.kind === "history/input" || record.kind === "item/input"), false);
   });
 
   test(`${protocol}: a failed accepted-input write grants no access and leaves the transfer retryable`, async () => {

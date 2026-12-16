@@ -240,3 +240,19 @@ test('official GPT-6 Sol and Astra models route to provider-executed search',()=
   assert.deepEqual(serverSearch({baseUrl:'https://api.openai.com/v1',model}),{provider:'openai',tool:{type:'web_search'}},model);
  assert.equal(searchRoute(true,{provider:'server'},{baseUrl:'https://api.openai.com/v1',model:'gpt-6.2-sol'}).kind,'server');
 });
+
+test('official restrictions and search routes keep their distinct URL matching rules', () => {
+  const { serverSearch, supportsEffortUpdates, usesOfficialCompaction } = require('../src/quick-ask/provider-adapter');
+  const model = 'gpt-6.2-sol-2026-10-01';
+  assert.ok(supportsEffortUpdates({ baseUrl: ' HTTPS://API.OPENAI.COM/v1/// ', model }));
+  for (const baseUrl of ['https://api.openai.com/v1/relay', 'https://relay.example/https://api.openai.com/v1']) {
+    assert.equal(supportsEffortUpdates({ baseUrl, model }), false);
+    assert.ok(usesOfficialCompaction({ baseUrl }));
+    assert.equal(serverSearch({ baseUrl, model }).provider, 'openai');
+  }
+  const router = 'https://openrouter.ai/api/v1';
+  assert.equal(serverSearch({ baseUrl: router + '/', model: 'gemini-3' }).provider, 'openrouter');
+  for (const baseUrl of [router.toUpperCase(), router + '/extra', ' ' + router]) {
+    assert.equal(serverSearch({ baseUrl, model: 'gemini-3' }).provider, 'google');
+  }
+});

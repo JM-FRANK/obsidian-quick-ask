@@ -10,8 +10,9 @@
 // Vocabulary follows the confirmed streaming lifecycle in
 // .scratch/ai-sidebar-quick-ask/spec.md: one "attempt" is one request/stream
 // cycle; the retry budget is shared across both native fetch and the
-// non-streaming requestUrl fallback.
+// buffered requestUrl fallback.
 
+const { responsesCompat, generationBody } = require("./provider-compat");
 const { createParser } = require("eventsource-parser");
 
 // At most two automatic retries after the first attempt, so at most three
@@ -60,21 +61,21 @@ function buildRequestBody({
   const history = typeof input === "string" ? [responsesUserMessage(input)] : input ?? [];
   const body = {
     model,
-    input: instructions ? [responsesInputMessage("system", instructions), ...history] : input,
+    input: instructions ? [responsesInputMessage(responsesCompat.developerRole ? "developer" : "system", instructions), ...history] : input,
     tool_choice: toolChoice ?? "auto",
     parallel_tool_calls: parallelToolCalls ?? true,
     truncation: "disabled",
   };
-  if (reasoningEffort !== undefined) body.reasoning = { effort: reasoningEffort, ...(reasoningEffort !== "none" ? { summary: "auto" } : {}) };
+  if (reasoningEffort !== undefined) body[responsesCompat.thinkingField] = { effort: reasoningEffort, ...(reasoningEffort !== "none" ? { summary: "auto" } : {}) };
   if (Array.isArray(tools) && tools.length > 0) body.tools = tools;
-  if (typeof store === "boolean") body.store = store;
+  if (responsesCompat.store && typeof store === "boolean") body.store = store;
   if (typeof previousResponseId === "string" && previousResponseId.length > 0) {
     body.previous_response_id = previousResponseId;
   }
   // The fallback summarizer requests its fixed output cap; an ordinary turn
   // does not send the field at all.
   if (Number.isInteger(maxOutputTokens) && maxOutputTokens > 0) {
-    body.max_output_tokens = maxOutputTokens;
+    body[responsesCompat.maxTokensField] = maxOutputTokens;
   }
   return body;
 }
@@ -184,7 +185,9 @@ function isResponsesMessage(item) {
 
 // The readable text of a Responses message item: its content parts joined.
 function responsesMessageText(item) {
-  return responsesMessageBlocks(item).map((block) => block.text ?? "").join("");
+  const blocks = responsesMessageBlocks(item);
+  return blocks.map(block => block.text ?? "").join("")
+    || blocks.filter(block => block.type === "refusal").map(block => block.refusal ?? "").join("");
 }
 
 function isResponsesUserMessage(item) {
@@ -215,23 +218,6 @@ function responsesFunctionTool({ name, description, parameters }) {
   return deepFreeze({ type: "function", name, description, parameters, strict: true });
 }
 
-// Built-in server-side search tools. Only these providers expose one, and each
-// names it differently on the wire; which endpoint/model may select one is
-// caller policy. The `web_search` providers share one frozen value, so a
-// request's tool bytes stay identical wherever it is selected.
-const RESPONSES_WEB_SEARCH_TOOL = Object.freeze({ type: "web_search" });
-const RESPONSES_SERVER_SEARCH_TOOLS = Object.freeze({
-  openai: RESPONSES_WEB_SEARCH_TOOL,
-  xai: RESPONSES_WEB_SEARCH_TOOL,
-  bailian: RESPONSES_WEB_SEARCH_TOOL,
-  deepseek: RESPONSES_WEB_SEARCH_TOOL,
-  openrouter: Object.freeze({ type: "openrouter:web_search" }),
-});
-
-function responsesServerSearchTool(provider) {
-  return RESPONSES_SERVER_SEARCH_TOOLS[provider] ?? null;
-}
-
 function responsesMessageBlocks(item) {
   return Array.isArray(item?.content) ? item.content.filter(block => block && typeof block === "object") : [];
 }
@@ -255,26 +241,6 @@ function responsesCitationRows(output) {
     for (const block of responsesMessageBlocks(item)) rows.push(...responsesCitationAnnotations(block));
   }
   return rows;
-}
-
-// Provider-reported usage field names. Callers keep the token semantics; these
-// only name the wire fields, so a second protocol changes them in one place.
-function responsesUsageInputTokens(usage) {
-  return usage?.input_tokens;
-}
-
-function responsesUsageOutputTokens(usage) {
-  return usage?.output_tokens;
-}
-
-function responsesUsageTotalTokens(usage) {
-  return usage?.total_tokens;
-}
-
-// Responses reports reasoning under output details. The top-level field is
-// kept for records written by older relays and fixtures.
-function responsesUsageReasoningTokens(usage) {
-  return usage?.output_tokens_details?.reasoning_tokens ?? usage?.reasoning_tokens;
 }
 
 // The counting endpoint returns its count at the top level rather than inside
@@ -344,7 +310,7 @@ function createFailure(code, { status = null, message, retryAfterMs = null } = {
 }
 
 // A Response-like object and Obsidian's requestUrl header record must both be
-// readable, because native fetch and the non-streaming fallback use different
+// readable, because native fetch and the buffered fallback use different
 // header shapes.
 function getHeader(headers, name) {
   if (headers === null || headers === undefined) return null;
@@ -397,25 +363,20 @@ function parseProviderError(bodyText) {
   try {
     parsed = JSON.parse(bodyText);
   } catch {
-    return null;
+    return { text: bodyText };
   }
   if (parsed === null || typeof parsed !== "object") return null;
   const source = parsed.error !== null && typeof parsed.error === "object" ? parsed.error : parsed;
-  const message = typeof source.message === "string" && source.message.length > 0 ? source.message : null;
-  const code = typeof source.code === "string" && source.code.length > 0
-    ? source.code
-    : (typeof source.type === "string" && source.type.length > 0 ? source.type : null);
-  if (message === null && code === null) return null;
-  return { message, code };
+  const stringError = typeof parsed.error === "string" ? parsed.error : null;
+  return { ...providerErrorDetail(source), stringError, nested: source !== parsed };
 }
 
 function providerErrorDetail(error) {
   if (error === null || typeof error !== "object") return { message: null, code: null };
   const message = typeof error.message === "string" && error.message.length > 0 ? error.message : null;
-  const code = typeof error.code === "string" && error.code.length > 0
-    ? error.code
-    : (typeof error.type === "string" && error.type.length > 0 ? error.type : null);
-  return { message, code };
+  const type = typeof error.type === "string" && error.type.length > 0 ? error.type : null;
+  const code = typeof error.code === "string" && error.code.length > 0 ? error.code : type;
+  return { message, code, type };
 }
 
 // The spec's retryable HTTP classes: 408, 409, 429, and 5xx. Everything else is
@@ -443,14 +404,19 @@ function providerFailureCode(error, status) {
   return "PROTOCOL";
 }
 
-// Provider overflow wording is the one failure Quick Ask can act on by
-// compacting; every other class stays an ordinary error.
-const OVERFLOW_PATTERN = /context[_ ]length|context window|maximum context|too many tokens|too long/i;
+// The conversation handles overflow recovery separately from transport retries.
+const TOKEN_RATE_PATTERN = /\btpm\b|\bper\s*(?:1\s*)?min(?:ute)?\b|\bin the last minute\b|tokens?\s*\/\s*min|\brate\s*limit|too\s*many\s*requests/i;
+const OVERFLOW_PATTERN = /context[_ ]length|context window|maximum context|too many tokens|too long|input token count .*exceeds the maximum number of tokens/i;
 
-function isContextOverflow({ code, status, message, bodyText } = {}) {
-  if (code === "CONTEXT_OVERFLOW") return true;
-  if (status !== 400 && status !== 413 && status !== 422) return false;
-  return OVERFLOW_PATTERN.test(String(message ?? "")) || OVERFLOW_PATTERN.test(String(bodyText ?? ""));
+function isContextOverflow({ code, type, stringError, status, message, text } = {}) {
+  if (status != null && status !== 400 && status !== 413 && status !== 422) return false;
+  const codes = [code, type, stringError];
+  if (codes.some(value => /^(?:context_overflow|(?:max_)?context_length_exceeded)$/i.test(value))) return true;
+  if (status == null) return false;
+  // Quota errors can also say "too many tokens", even without a rate-limit code.
+  const fields = [...codes, message, text];
+  if (fields.some(value => TOKEN_RATE_PATTERN.test(value?.replace(/[_-]/g, " ")))) return false;
+  return fields.some(value => OVERFLOW_PATTERN.test(value));
 }
 
 function normalizeError(error, { now = () => Date.now() } = {}) {
@@ -478,9 +444,17 @@ function normalizeError(error, { now = () => Date.now() } = {}) {
     const providerError = parseProviderError(error.bodyText);
     const providerMessage = providerError?.message ?? providerError?.code ?? null;
     const rawText = typeof error.bodyText === "string" ? error.bodyText.trim() : "";
-    // A provider context-window overflow is the one 4xx Quick Ask can recover
-    // from by compacting, so it is labelled instead of being a generic 4xx.
-    if (isContextOverflow({ status: error.status, message: providerMessage, bodyText: error.bodyText })) {
+    // A generic rejection can carry a more specific provider class. Prefer it
+    // over overflow wording without making an HTTP 400 eligible for retries.
+    const detail = error.status === 400 && providerError?.nested ? providerError : null;
+    const providerCode = detail ? providerFailureCode(detail) : "PROTOCOL";
+    if (providerCode !== "PROTOCOL") {
+      const failure = createFailure(providerCode, {
+        status: error.status, message: providerMessage, retryAfterMs: parseRetryAfterMs(error.headers, now),
+      });
+      return { ...failure, retryable: false };
+    }
+    if (isContextOverflow({ ...providerError, status: error.status })) {
       return createFailure("CONTEXT_OVERFLOW", {
         status: error.status,
         message: providerMessage ?? rawText.slice(0, 500) ?? FALLBACK_MESSAGES.PROTOCOL,
@@ -497,7 +471,7 @@ function normalizeError(error, { now = () => Date.now() } = {}) {
   if (kind === "provider") {
     const detail = providerErrorDetail(error.error);
     const message = detail.message ?? detail.code ?? null;
-    if (isContextOverflow({ status: error.status, message, bodyText: error.bodyText })) {
+    if (isContextOverflow({ ...detail, status: error.status })) {
       return createFailure("CONTEXT_OVERFLOW", { status: error.status, message: message ?? FALLBACK_MESSAGES.PROTOCOL });
     }
     const code = providerFailureCode(error.error, error.status);
@@ -714,18 +688,24 @@ function indexKey(outputIndex) {
   return `index:${outputIndex}`;
 }
 
-function callRecordFor(state, key, outputIndex) {
-  const existing = (key !== null && state.calls.get(key))
-    ?? (typeof outputIndex === "number" ? state.calls.get(indexKey(outputIndex)) : undefined);
-  if (existing) return existing;
-  const record = { id: null, callId: null, name: null, arguments: "", emitted: false };
-  state.callOrder.push(record);
+function callRecordFor(state, key, outputIndex, callId = null) {
+  // A partial terminal output can move a call to an earlier array position.
+  const byCallId = callId != null ? state.callOrder.find(call => call.callId === callId) : null;
+  const indexed = typeof outputIndex === "number" ? state.calls.get(indexKey(outputIndex)) : null;
+  const conflict = (callId != null && indexed?.callId != null && indexed.callId !== callId)
+    || (key != null && indexed?.id != null && indexed.id !== key);
+  const existing = byCallId ?? state.calls.get(key) ?? (conflict ? null : indexed);
+  const record = existing ?? { id: null, callId: null, name: null, arguments: "", emitted: false };
+  if (!existing) state.callOrder.push(record);
   if (key !== null) state.calls.set(key, record);
   if (typeof outputIndex === "number") state.calls.set(indexKey(outputIndex), record);
   return record;
 }
 
-function finalizeCall(record, emit) {
+function finalizeCall(record, emit, complete = true) {
+  // An unsuccessful flush preserves prior confirmation. Terminal output
+  // can still confirm a call that was already emitted.
+  record.complete ||= complete;
   if (record.emitted) return;
   record.emitted = true;
   emit({
@@ -748,6 +728,135 @@ function emitUsage(state, payload, source, emit) {
   emit({ type: "usage", source, usage });
 }
 
+// Keep coordinates off the public delta events. Adjacent tokens from the
+// same part need only one entry, even for long reasoning streams.
+function streamPart(state, payload, type, emit) {
+  const delta = payload?.delta;
+  if (typeof delta !== "string" || !delta) return;
+  const id = payload.item_id, output = payload.output_index;
+  const index = type === "reasoning-summary-delta" ? payload.summary_index : payload.content_index;
+  const parts = state.parts ??= [];
+  const last = parts.at(-1);
+  if (last?.type === type && last.id === id && last.output === output && last.index === index) last.text += delta;
+  else parts.push({ type, id, output, index, text: delta });
+  if (type === "text-delta") state.text += delta;
+  else state.reasoning += delta;
+  emit({ type, delta });
+}
+
+// Preserve the wire indices even when some blocks are not readable.
+function terminalParts(item, type) {
+  const content = Array.isArray(item?.content) ? item.content : [];
+  if (type === "text-delta") {
+    if (!isResponsesMessage(item)) return [];
+    const text = content.map(part => part?.type === "output_text" || part?.type === "text" ? part.text : "");
+    return text.some(Boolean) ? text : content.map(part => part?.type === "refusal" ? part.refusal : "");
+  }
+  if (item?.type !== "reasoning") return [];
+  if (type === "reasoning-summary-delta") return (Array.isArray(item.summary) ? item.summary : []).map(part =>
+    part?.type === "summary_text" || part?.type == null ? part?.text : "");
+  return content.map(part => part?.type === "reasoning_text" || part?.type === "text" ? part.text : "");
+}
+
+function summaryMessage(previous, { id, phase }, index) {
+  const same = previous && (id && previous.id ? id === previous.id : index === previous.index);
+  if (!same) return { id, index, phase };
+  return { id: id ?? previous.id, index: previous.index ?? index, phase: phase ?? previous.phase };
+}
+
+// A checkpoint needs the last message's output text before display recovery
+// adds readable refusals. A sparse terminal message can omit streamed text.
+function finalAnswerText(state, output) {
+  const index = output.findLastIndex(isResponsesMessage);
+  const answer = output[index];
+  const message = answer ? summaryMessage(state.lastMessage, answer, index) : state.lastMessage;
+  if (!message) return state.text;
+  if (message.phase === "commentary") return "";
+  const single = !answer || output.findIndex(isResponsesMessage) === index;
+  const streamed = (state.parts ?? []).filter(part => {
+    if (part.type !== "text-delta") return false;
+    if (message.id && part.id) return part.id === message.id;
+    if (message.index != null && part.output != null) return part.output === message.index;
+    return single;
+  }).map(part => part.text).join("");
+  const terminal = typeof answer?.content === "string" ? answer.content : responsesMessageBlocks(answer)
+    .filter(part => part?.type === "output_text" || part?.type === "text").map(part => part.text).join("");
+  return terminal.startsWith(streamed) ? terminal : streamed;
+}
+
+// Replay still uses the unmodified terminal array. Only reconcile readable
+// parts when a terminal item supplies text the stream actually omitted.
+function recoverTerminalText(output, state, emit) {
+  const answer = output.findLastIndex(isResponsesMessage);
+  const parts = [];
+  for (const part of state.parts ?? []) {
+    const byId = part.id ? output.findIndex(item => item?.id === part.id) : -1;
+    if (byId >= 0) part.output = byId;
+    // Repeated text cannot identify an item. Keep the whole stream as delivered.
+    if (part.output == null) return;
+    parts.push(part);
+  }
+  const streamedCount = parts.length;
+  const missing = [];
+  output.forEach((item, position) => {
+    const streamed = parts.filter(part => part.output === position);
+    function complete(type, texts) {
+      const seen = streamed.filter(part => part.type === type);
+      // Without part indices the only safe prefix is this item's same-kind text.
+      if (seen.length && seen.every(part => part.index == null)) texts = [texts.join("")];
+      texts.forEach((text, index) => {
+        if (typeof text !== "string" || !text) return;
+        const matches = seen.filter(part => (part.index ?? 0) === index);
+        const prefix = matches.map(part => part.text).join("");
+        if (!text.startsWith(prefix) || text === prefix) return;
+        const delta = text.slice(prefix.length);
+        if (matches.length) matches.at(-1).text += delta;
+        else parts.push({ type, output: position, index, text });
+        missing.push({ type, delta });
+      });
+    }
+    if (item?.type === "reasoning") {
+      const summary = terminalParts(item, "reasoning-summary-delta");
+      const hasSummary = streamed.some(part => part.type === "reasoning-summary-delta");
+      const hasContent = streamed.some(part => part.type === "reasoning-text-delta");
+      // Prefer a readable summary when neither representation was streamed.
+      const summarize = hasSummary || (!hasContent && summary.some(Boolean));
+      if (summarize) complete("reasoning-summary-delta", summary);
+      if (hasContent || !summarize) complete("reasoning-text-delta", terminalParts(item, "reasoning-text-delta"));
+    } else if (isResponsesMessage(item)) {
+      complete("text-delta", terminalParts(item, "text-delta"));
+    }
+  });
+  if (!missing.length) return;
+
+  // A recovered prefix can precede an already streamed answer. Give the
+  // process recorder the ordered items alongside the missing deltas.
+  const steps = [];
+  parts.sort((a, b) => a.output - b.output || (a.index ?? 0) - (b.index ?? 0));
+  for (const part of parts) {
+    const kind = part.type === "text-delta" ? "text" : "reasoning";
+    const last = steps.at(-1);
+    if (last?.output === part.output && last.kind === kind) last.text += part.text;
+    else steps.push({ kind, output: part.output, text: part.text });
+  }
+  state.reasoning = steps.filter(step => step.kind === "reasoning").map(step => step.text).join("");
+  state.text = steps.find(step => step.kind === "text" && step.output === answer)?.text ?? state.text;
+  const search = output.findIndex(isResponsesWebSearchCall);
+  if (search >= 0) steps.splice(steps.filter(step => step.output < search).length, 0, { kind: "tool" });
+  const reorder = streamedCount || search >= 0 || steps.some(step => step.kind === "text" && step.output !== answer);
+  for (const event of missing) emit(reorder ? { ...event, recovery: steps } : event);
+}
+
+// Only report unexpected reasoning removals. Keep provider metadata out of
+// readable reasoning, model history and the session log.
+function reasoningRemovals(transformations) {
+  if (!Array.isArray(transformations)) return [];
+  return transformations.filter(entry => entry?.type === "reasoning" && entry.action === "removed"
+    && entry.reason !== "turn_boundary").map(({ id, reason }) => ({
+      ...(typeof id === "string" && { id }), ...(typeof reason === "string" && { reason }),
+    }));
+}
+
 // Normalize one framed Responses event into the transport's event vocabulary.
 // Unknown events still count as the acceptance checkpoint; they simply emit
 // nothing.
@@ -765,16 +874,23 @@ function handleFrame(frame, state, emit) {
   if (type === null) return;
 
   if (TERMINAL_EVENT_TYPES.has(type)) {
-    for (const record of state.callOrder) finalizeCall(record, emit);
+    for (const record of state.callOrder) finalizeCall(record, emit, type === "response.completed");
     emitUsage(state, payload, "terminal", emit);
     const response = payload !== null && typeof payload.response === "object" ? payload.response : null;
     if (response !== null && typeof response.id === "string" && response.id.length > 0) {
       state.responseId = response.id;
     }
     const output = response !== null && Array.isArray(response.output) ? response.output : [];
+    if (state.summary && type === "response.completed") state.text = finalAnswerText(state, output);
+    else recoverTerminalText(output, state, emit);
+    const removed = reasoningRemovals(response?.input_transformations);
+    if (removed.length) {
+      state.reasoningRemovals = removed;
+      emit({ type: "diagnostic", code: "REASONING_REMOVED", removed });
+    }
     output.forEach((item, index) => {
       if (item?.type !== "function_call") return;
-      const record = callRecordFor(state, item.id ?? null, index);
+      const record = callRecordFor(state, item.id ?? null, index, item.call_id);
       record.id = item.id ?? record.id; record.callId = item.call_id ?? record.callId;
       record.name = item.name ?? record.name; record.arguments = item.arguments ?? record.arguments;
       finalizeCall(record, emit);
@@ -809,7 +925,7 @@ function handleFrame(frame, state, emit) {
   }
 
   if (type === "error") {
-    for (const record of state.callOrder) finalizeCall(record, emit);
+    for (const record of state.callOrder) finalizeCall(record, emit, false);
     state.terminalError = normalizeError({
       kind: "provider",
       error: payload !== null && typeof payload.error === "object" && payload.error !== null
@@ -825,6 +941,11 @@ function handleFrame(frame, state, emit) {
 
   emitUsage(state, payload, "stream", emit);
 
+  if (state.summary && isResponsesMessage(payload?.item)
+      && (type === "response.output_item.added" || type === "response.output_item.done")) {
+    state.lastMessage = summaryMessage(state.lastMessage, payload.item, payload.output_index);
+  }
+
   switch (type) {
     case "response.created": {
       const responseId = payload?.response?.id;
@@ -836,31 +957,16 @@ function handleFrame(frame, state, emit) {
       }
       break;
     }
-    case "response.output_text.delta": {
-      const delta = payload?.delta;
-      if (typeof delta === "string" && delta.length > 0) {
-        state.text += delta;
-        emit({ type: "text-delta", delta });
-      }
+    case "response.output_text.delta":
+      streamPart(state, payload, "text-delta", emit);
       break;
-    }
     case "response.reasoning_summary_text.delta":
-    case "response.reasoning_summary.delta": {
-      const delta = payload?.delta;
-      if (typeof delta === "string" && delta.length > 0) {
-        state.reasoning += delta;
-        emit({ type: "reasoning-summary-delta", delta });
-      }
+    case "response.reasoning_summary.delta":
+      streamPart(state, payload, "reasoning-summary-delta", emit);
       break;
-    }
-    case "response.reasoning_text.delta": {
-      const delta = payload?.delta;
-      if (typeof delta === "string" && delta.length > 0) {
-        state.reasoning += delta;
-        emit({ type: "reasoning-text-delta", delta });
-      }
+    case "response.reasoning_text.delta":
+      streamPart(state, payload, "reasoning-text-delta", emit);
       break;
-    }
     case "response.web_search_call.in_progress":
     case "response.web_search_call.searching":
       emit({ type: "search-progress" });
@@ -890,9 +996,8 @@ function handleFrame(frame, state, emit) {
       const record = callRecordFor(state, itemId, payload?.output_index);
       record.id = record.id ?? itemId;
       if (typeof payload?.arguments === "string" && payload.arguments.length > 0) record.arguments = payload.arguments;
-      // Completion itself is announced by output_item.done or the terminal
-      // event, so an endpoint that sends the done item afterwards can still
-      // supply the function name and call id.
+      // Defer emission so output_item.done can still supply the name and call id.
+      record.complete = true;
       break;
     }
     case "response.output_item.done": {
@@ -956,12 +1061,14 @@ function attemptResultFrom(state, { status, error, attempts, nonStreaming }) {
     text: state.text,
     reasoning: state.reasoning,
     functionCalls: state.callOrder
-      .filter((record) => record.emitted)
+      // The stream can break after arguments.done but before emission.
+      .filter((record) => record.emitted || record.complete)
       .map((record) => ({
         id: record.id,
         callId: record.callId,
         name: record.name,
         arguments: record.arguments,
+        ...(record.complete === false && { complete: false }),
       })),
     // The endpoint's canonical output items, kept verbatim (including opaque
     // reasoning items) so local replay and tool continuations have the real
@@ -969,6 +1076,7 @@ function attemptResultFrom(state, { status, error, attempts, nonStreaming }) {
     output: state.terminalOutput ?? state.wire?.partialOutput?.(state) ?? null,
     usage: state.terminalUsage ?? state.usage,
     usageSamples: state.usageSamples,
+    ...(state.reasoningRemovals && { reasoningRemovals: state.reasoningRemovals }),
     accepted: state.accepted,
     attempts,
     nonStreaming,
@@ -987,8 +1095,10 @@ async function runStreamAttempt({
   idleTimeoutMs,
   attempts,
   protocol,
+  summary,
 }) {
   const state = emptyAttemptState();
+  state.summary = summary;
   // The attempt state carries its protocol adapter so the shared result builder
   // can ask for a partial output without knowing which protocol produced it.
   state.wire = protocol;
@@ -1029,19 +1139,11 @@ async function runStreamAttempt({
     }
   }
 
-  const headers = {
-    ...(protocol.requestHeaders ? protocol.requestHeaders(apiKey) : { Authorization: `Bearer ${apiKey}` }),
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-  };
-
   watchdog.arm();
   let response;
   try {
     response = await network.fetch(url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ...body, stream: true, ...protocol.streamBodyExtras }),
+      ...streamRequest(protocol, apiKey, body),
       signal: controller.signal,
     });
   } catch (error) {
@@ -1083,13 +1185,7 @@ async function runStreamAttempt({
       watchdog.touch();
       const text = decodeChunk(decoder, chunk);
       if (text.length === 0) continue;
-      buffer += text;
-      const parsed = parseSseEvents(buffer);
-      buffer = parsed.rest;
-      for (const frame of parsed.events) {
-        state.accepted = true;
-        protocol.handleFrame(frame, state, onEvent);
-      }
+      buffer = consumeSse(buffer + text, state, onEvent, signal);
       if (state.terminal !== null) break;
     }
   } catch (error) {
@@ -1107,24 +1203,50 @@ async function runStreamAttempt({
 
   if (callerAborted) return abortedAttempt(attempts, false, state);
   if (failure !== null) return failedAttempt(state, failure, attempts, false);
+  return finishResponse(state, httpStatus, attempts, false);
+}
+
+function streamRequest(protocol, apiKey, body) {
+  return {
+    method: "POST",
+    headers: {
+      ...(protocol.requestHeaders ? protocol.requestHeaders(apiKey) : { Authorization: `Bearer ${apiKey}` }),
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    body: JSON.stringify({ ...body, stream: true, ...protocol.streamBodyExtras }),
+  };
+}
+
+function consumeSse(text, state, onEvent, signal) {
+  const parsed = parseSseEvents(text);
+  for (const frame of parsed.events) {
+    if (signal?.aborted || state.terminal) break;
+    state.accepted = true;
+    state.wire.handleFrame(frame, state, onEvent);
+  }
+  return parsed.rest;
+}
+
+function finishResponse(state, httpStatus, attempts, buffered) {
   if (state.terminal !== null) {
     if (state.terminal.status === "failed") {
-      return failedAttempt(state, state.terminalError ?? normalizeError({ kind: "protocol", status: httpStatus }), attempts, false);
+      return failedAttempt(state, state.terminalError ?? normalizeError({ kind: "protocol", status: httpStatus }), attempts, buffered);
     }
     return attemptResultFrom(state, {
       status: state.terminal.status,
       attempts,
-      nonStreaming: false,
+      nonStreaming: buffered,
     });
   }
   if (!state.accepted) {
-    return failedAttempt(state, normalizeError({ kind: "empty", status: httpStatus }), attempts, false);
+    return failedAttempt(state, normalizeError({ kind: "empty", status: httpStatus }), attempts, buffered);
   }
   return failedAttempt(state, normalizeError({
     kind: "protocol",
     status: httpStatus,
     message: "The response stream ended without a terminal event",
-  }), attempts, false);
+  }), attempts, buffered);
 }
 
 function failedAttempt(state, error, attempts, nonStreaming) {
@@ -1136,90 +1258,34 @@ function failedAttempt(state, error, attempts, nonStreaming) {
   });
 }
 
-// Non-streaming transport: Obsidian's requestUrl returns the complete Responses
-// payload, so the same normalized events are derived from the finished response.
-function derivedEventsFromResponse(payload, state, emit) {
-  state.accepted = true;
-  const responseId = typeof payload.id === "string" && payload.id.length > 0 ? payload.id : null;
-  state.responseId = responseId;
-  emit({ type: "created", responseId });
-
-  const output = Array.isArray(payload.output) ? payload.output : [];
-  for (const item of output) {
-    if (item === null || typeof item !== "object") continue;
-    if (item.type === "reasoning") {
-      const summary = Array.isArray(item.summary)
-        ? item.summary.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
-        : "";
-      if (summary.length > 0) {
-        state.reasoning += summary;
-        emit({ type: "reasoning-summary-delta", delta: summary });
-      }
-      const content = Array.isArray(item.content)
-        ? item.content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("")
-        : "";
-      if (content.length > 0) {
-        state.reasoning += content;
-        emit({ type: "reasoning-text-delta", delta: content });
-      }
-    } else if (item.type === "message") {
-      for (const part of Array.isArray(item.content) ? item.content : []) {
-        const text = typeof part?.text === "string" ? part.text : "";
-        if (text.length > 0 && (part.type === "output_text" || part.type === "text")) {
-          state.text += text;
-          emit({ type: "text-delta", delta: text });
-        }
-      }
-    } else if (item.type === "function_call") {
-      const record = callRecordFor(state, typeof item.id === "string" ? item.id : null, undefined);
-      record.id = typeof item.id === "string" ? item.id : record.id;
-      record.callId = typeof item.call_id === "string" ? item.call_id : record.callId;
-      record.name = typeof item.name === "string" ? item.name : record.name;
-      record.arguments = typeof item.arguments === "string" ? item.arguments : record.arguments;
-      finalizeCall(record, emit);
-    }
+// A buffered JSON reply may already have been billed. Never retry it or
+// interpret its content as an answer to a streaming request.
+function bufferedJsonFailure(text, status) {
+  let body;
+  try { body = JSON.parse(text); } catch { return null; }
+  const nested = body?.error && (typeof body.error === "string" ||
+    (typeof body.error === "object" && !Array.isArray(body.error)));
+  if (!nested && typeof body?.code !== "string" && typeof body?.type !== "string" && typeof body?.message !== "string") {
+    return normalizeError({ kind: "protocol", status, message: "The endpoint must return SSE for streaming requests" });
   }
-
-  emitUsage(state, { response: { usage: payload.usage } }, "terminal", emit);
-
-  const status = typeof payload.status === "string" ? payload.status : "completed";
-  if (status === "failed" || (payload.error !== null && typeof payload.error === "object")) {
-    state.terminalError = normalizeError({ kind: "provider", error: payload.error });
-    state.terminal = { type: "terminal", status: "failed", responseId, incompleteReason: null, output };
-    emit(state.terminal);
-    return;
-  }
-  const reason = payload.incomplete_details?.reason;
-  state.terminal = {
-    type: "terminal",
-    status: status === "incomplete" ? "incomplete" : "completed",
-    responseId,
-    incompleteReason: typeof reason === "string" && reason.length > 0 ? reason : null,
-    output,
-  };
-  emit(state.terminal);
+  // A 2xx envelope gives no error status. Classify the body as a generic
+  // HTTP 400, then keep the actual status for diagnostics.
+  const error = normalizeError({ kind: "http", status: 400, bodyText: text });
+  return { ...error, status, retryable: false };
 }
 
-async function runRequestAttempt({ network, scheduler, url, apiKey, body, signal, onEvent, attempts, protocol }) {
+// requestUrl buffers the whole response. The environment owns cancellation
+// while waiting. Only native fetch has an idle watchdog.
+async function runRequestAttempt({ network, scheduler, url, apiKey, body, signal, onEvent, attempts, protocol, summary }) {
   const state = emptyAttemptState();
+  state.summary = summary;
   state.wire = protocol;
-  const requestBody = protocol.requestBody ? protocol.requestBody(body) : { ...body };
-  delete requestBody.stream;
-  const headers = {
-    ...(protocol.requestHeaders ? protocol.requestHeaders(apiKey) : { Authorization: `Bearer ${apiKey}` }),
-    "Content-Type": "application/json",
-    Accept: "application/json",
-  };
-
   let response;
   try {
-    response = await network.request({
-      url,
-      method: "POST",
-      headers,
-      body: JSON.stringify(requestBody),
-      signal,
-    });
+    const request = protocol.bufferedRequest
+      ? protocol.bufferedRequest(apiKey, body)
+      : streamRequest(protocol, apiKey, body);
+    response = await network.request({ url, ...request, signal });
   } catch (error) {
     if (signal !== null && signal !== undefined && signal.aborted) return abortedAttempt(attempts, true);
     return failedAttempt(state, normalizeError(error), attempts, true);
@@ -1236,30 +1302,18 @@ async function runRequestAttempt({ network, scheduler, url, apiKey, body, signal
     }, { now: attemptClock(scheduler) }), attempts, true);
   }
 
-  let payload = null;
   try {
-    payload = response?.json;
-  } catch {
-    payload = null;
+    if (protocol.handleBufferedResponse) protocol.handleBufferedResponse(response, state, onEvent);
+    else consumeSse(response.text ?? "", state, onEvent, signal);
+  } catch (error) {
+    return failedAttempt(state, normalizeError(error), attempts, true);
   }
-  if (payload === null || typeof payload !== "object") {
-    try {
-      payload = JSON.parse(typeof response?.text === "string" ? response.text : "");
-    } catch {
-      payload = null;
-    }
+  if (signal?.aborted) return abortedAttempt(attempts, true, state);
+  if (!protocol.handleBufferedResponse && !state.accepted && response.text) {
+    const failure = bufferedJsonFailure(response.text, status);
+    if (failure) return failedAttempt(state, failure, attempts, true);
   }
-  if (payload === null || typeof payload !== "object") {
-    return failedAttempt(state, normalizeError({ kind: "empty", status }), attempts, true);
-  }
-
-  try {
-    protocol.eventsFromResponse(payload, state, onEvent);
-  } catch (error) { return failedAttempt(state, normalizeError(error), attempts, true); }
-  if (state.terminal !== null && state.terminal.status === "failed") {
-    return failedAttempt(state, state.terminalError, attempts, true);
-  }
-  return attemptResultFrom(state, { status: state.terminal.status, attempts, nonStreaming: true });
+  return finishResponse(state, status, attempts, true);
 }
 
 // An abortable wait: the injected scheduler owns the timer, and an abort during
@@ -1309,7 +1363,6 @@ const RESPONSES_WIRE = Object.freeze({
   createUrl: responsesCreateUrl,
   streamBodyExtras: Object.freeze({}),
   handleFrame,
-  eventsFromResponse: derivedEventsFromResponse,
   partialOutput: () => null,
 });
 
@@ -1318,13 +1371,13 @@ async function streamAttempt(options = {}) {
     network,
     scheduler,
     baseUrl,
-    body,
     apiKey,
     signal = null,
     onEvent = () => {},
     idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     policy = createRetryPolicy(),
     nonStreaming = false,
+    summary = false,
   } = options;
   // The caller supplies the protocol adapter (see src/quick-ask/protocol.js).
   // The shell never selects one by name, so it holds no protocol knowledge.
@@ -1335,13 +1388,16 @@ async function streamAttempt(options = {}) {
       message: "A request protocol adapter is required",
     }), 0, false);
   }
+  // Token counting reuses the model body. Apply generation fields only here,
+  // before either SSE transport, leaving native JSON adapters untouched.
+  const body = protocol.bufferedRequest ? options.body : generationBody(options);
   let url;
   try { url = protocol.createUrl(baseUrl, body); }
   catch (error) { return failedAttempt(emptyAttemptState(), normalizeError(error), 0, false); }
-  // A caller-marked endpoint starts on the non-streaming transport. A pre-event
+  // The legacy nonStreaming flag selects requestUrl buffering. A pre-event
   // native transport failure switches to it once, and the caller marks the
   // endpoint for the rest of the plugin lifecycle from the result.
-  let useRequestTransport = nonStreaming === true;
+  let useRequestTransport = nonStreaming === true || Boolean(protocol.bufferedRequest);
   let attempt = 0;
 
   for (;;) {
@@ -1352,7 +1408,7 @@ async function streamAttempt(options = {}) {
     // A retry always starts a fresh attempt with a fresh response buffer.
     const result = useRequestTransport
       ? await runRequestAttempt({
-        network, scheduler, url, apiKey, body, signal, onEvent, attempts: attempt, protocol,
+        network, scheduler, url, apiKey, body, signal, onEvent, attempts: attempt, protocol, summary,
       })
       : await runStreamAttempt({
         network,
@@ -1365,6 +1421,7 @@ async function streamAttempt(options = {}) {
         idleTimeoutMs,
         attempts: attempt,
         protocol,
+        summary,
       });
     if (result.ok || result.status === "aborted" || attempt >= MAX_ATTEMPTS) return result;
     const decision = policy.decide({ error: result.error, attempt, accepted: result.accepted });
@@ -1408,13 +1465,8 @@ module.exports = {
   isResponsesWebSearchCall,
   responsesBuiltInTools,
   responsesFunctionTool,
-  responsesServerSearchTool,
   responsesMessageBlocks,
   responsesCitationAnnotations,
   responsesCitationRows,
-  responsesUsageInputTokens,
-  responsesUsageOutputTokens,
-  responsesUsageTotalTokens,
-  responsesUsageReasoningTokens,
   responsesInputTokenCount,
 };

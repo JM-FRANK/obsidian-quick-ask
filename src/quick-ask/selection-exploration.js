@@ -148,6 +148,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
     let inlineReasoning = "";
     const result = await streamAttempt({
       protocol, network, scheduler, apiKey, baseUrl: config.baseUrl, signal, policy, nonStreaming,
+      providerProfileId: config.providerProfileId,
       body: protocol.buildRequestBody({ model: config.model, instructions, input, store: false, reasoningEffort: reasoningEffort ?? undefined }),
       onEvent(event) {
         if (signal.aborted) return;

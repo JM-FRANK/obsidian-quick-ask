@@ -12,7 +12,7 @@ const { createScrollFollow } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
 const { normalizeDisplaySettings } = require("./settings");
 const { createConversationRenderer } = require("./conversation-renderer");
-const { conversationFromRecords, questionFromInput, messageKey } = require("./conversation-messages");
+const { conversationFromRecords, questionFromInput, questionAccepted, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
@@ -1465,6 +1465,7 @@ class QuickAskView {
       this.restoreDraft();
     }
     this.hasSessionHistory = hasQuestionHistory(loaded?.parsed?.records);
+    const repairingTools = recover && loaded?.state?.toolRepair;
     if (recover && this.runtime.recover) {
       // A pending turn with a recoverable stored Response is retrieved; the
       // runtime marks everything else interrupted and retryable.
@@ -1490,6 +1491,23 @@ class QuickAskView {
       this.lastSubmission = staged.submission ?? null;
     }
     this.processToolGroups = new Map((snapshot?.toolGroups ?? []).map(group => [group.id, group]));
+    if (repairingTools) {
+      // The preview predates crash recovery. Keep its step order and any
+      // unsegmented steps, but replace stale tool statuses and summaries.
+      for (const entry of this.messages) {
+        if (entry.kind !== 'process') continue;
+        let changed = false;
+        for (const step of entry.steps) {
+          if (step.kind !== 'tool') continue;
+          const call = this.processToolGroups.get(step.groupId)?.calls.find(c => c.callId === step.callId);
+          if (call?.status === 'interrupted') {
+            step.call = call;
+            changed = true;
+          }
+        }
+        if (changed) this.conversationRenderer.updateProcess(entry);
+      }
+    }
     const modernTurnIds = new Set(this.messages.filter(entry => entry.kind === 'process').map(entry => entry.turnId));
     for (const group of snapshot?.toolGroups ?? []) if (!modernTurnIds.has(group.turnId) && group.turnId !== (snapshot?.processVersion === 1 ? snapshot.turnId : null)) this.updateToolHistory(group);
     if (snapshot?.processVersion === 1 && (snapshot.status === 'running' || !this.messages.some(entry => entry.kind === 'process' && entry.id === snapshot.turnId)))
@@ -1873,14 +1891,6 @@ function createQuickAskViewClass(ItemView, { viewType = QUICK_ASK_VIEW_TYPE, get
       await this.controller.onClose();
     }
   };
-}
-
-// Whether the log holds the accepted question of `turnId`: an input record
-// after that turn's start.
-function questionAccepted(records = [], turnId) {
-  if (!turnId) return false;
-  const start = (records ?? []).findIndex(record => record.kind === "turn/started" && record.payload?.turnId === turnId);
-  return start >= 0 && records.slice(start + 1).some(record => record.kind === "item/input");
 }
 
 // The view's own translation helper reads the whole settings object.

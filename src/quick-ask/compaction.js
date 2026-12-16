@@ -192,15 +192,17 @@ function shrinkGate({ before, after }) {
 // request; only a complete successful bracket activates the replacement
 // surface. An unmatched bracket means the transaction died.
 class CompactionTransaction {
-  constructor({ sessionStore, sessionId, now = () => new Date().toISOString() }) {
+  constructor({ sessionStore, sessionId, config, now = () => new Date().toISOString() }) {
     this.sessionStore = sessionStore;
     this.sessionId = sessionId;
+    this.options = { expectedConfig: config && { ...config }, project: true };
     this.now = now;
     this.record = null;
   }
 
-  async start({ range, mode, trigger = "pressure", shadowedIds = [], estimatedBefore = 0, provider = null, model = null }) {
+  async start({ turnId, range, mode, trigger = "pressure", shadowedIds = [], estimatedBefore = 0, provider = null, model = null }) {
     this.record = {
+      ...(turnId && { turnId }),
       range: { from: range.from, to: range.to },
       mode,
       trigger,
@@ -210,7 +212,7 @@ class CompactionTransaction {
       model,
       startedAt: this.now(),
     };
-    await this.sessionStore.append(this.sessionId, "compaction/start", this.record);
+    await this.sessionStore.append(this.sessionId, "compaction/start", this.record, this.options);
     return this.record;
   }
 
@@ -222,6 +224,7 @@ class CompactionTransaction {
       return { status: "rejected", reason: "no-shrink" };
     }
     const checkpointRecord = {
+      ...(this.record.turnId && { turnId: this.record.turnId }),
       kind: "checkpoint",
       mode: this.record.mode,
       trigger: this.record.trigger,
@@ -238,21 +241,27 @@ class CompactionTransaction {
       // Tracked paths at compaction, sent before the checkpoint from now on.
       ...(Array.isArray(references) ? { references } : {}),
     };
-    await this.sessionStore.append(this.sessionId, "compaction/checkpoint", checkpointRecord);
+    const saved = await this.sessionStore.append(this.sessionId, "compaction/checkpoint", checkpointRecord, this.options);
     await this.sessionStore.append(this.sessionId, "compaction/end", {
+      ...(this.record.turnId && { turnId: this.record.turnId }),
       ok: true,
       estimatedBefore: this.record.estimatedBefore,
       estimatedAfter,
       range: this.record.range,
       mode: this.record.mode,
-    });
+    }, this.options);
     const committed = this.record;
     this.record = null;
-    return { status: "committed", checkpoint: checkpointRecord, record: committed };
+    // The same turn ownership applies live and after reopening.
+    const projected = saved?.[0];
+    if (projected?.active === false) return { status: "skipped", reason: "withdrawn" };
+    return { status: "committed", checkpoint: projected?.payload ?? checkpointRecord, record: committed,
+      source: projected?.source, historyEnd: projected?.historyEnd };
   }
 
   async fail(error, { usage = null } = {}) {
     await this.sessionStore.append(this.sessionId, "compaction/end", {
+      ...(this.record?.turnId && { turnId: this.record.turnId }),
       ok: false,
       error: error ? { code: error.code ?? "ERROR", message: error.message ?? String(error) } : null,
       range: this.record?.range ?? null,

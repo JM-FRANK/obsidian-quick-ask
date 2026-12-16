@@ -58,7 +58,8 @@ A **model connection** is a Base URL, an API secret and the models behind them. 
 
 - **Base URL preset** fills the official OpenAI or DeepSeek address. If a preset changes the address, select the API secret again.
 - **Request protocol** must be chosen explicitly to match your service. For a compatible `/v1` endpoint, enter the Base URL without `/responses` or `/chat/completions`. Quick Ask never switches protocols on its own after an error.
-- **Context window** is stored per model and defaults to **200K tokens**. Set it to your service's actual capacity.
+- **Context window** is stored per model and defaults to **200K tokens**. Set it to your service's actual capacity. Leave it blank to disable automatic compaction. If your provider says the context is too long, use `/compact` before retrying.
+- Responses and Chat Completions generation require a streaming (SSE) endpoint. If the initial connection fails and Quick Ask falls back to Obsidian’s network service, you see the answer once the full stream arrives. Stop ends the wait, but the service may still process the request.
 - **Model lists**: once both address and secret are set, editing either one requests the model list, and **Refresh models** requests it again. Opening settings, selecting a saved connection or restarting never does. The request sends no note content. A listed model is not guaranteed to work for generation, and you can type a model ID by hand.
 
 Details:
@@ -253,6 +254,12 @@ When you upgrade to a new minor version (for example 1.1 → 1.2) or major versi
 
 #### Going back to an older version
 
+Quick Ask 1.2 uses a new format for new conversations. Opening an older conversation leaves its format unchanged. It upgrades when the first new question passes the initial checks and is recorded, even if the provider later rejects it. Renaming, changing the model or role, withdrawing a question and manual compaction alone do not trigger this upgrade.
+
+Quick Ask 1.1.1 and 1.1.2 open upgraded conversations read-only and may show answers without their questions. Use 1.2 or later to continue. Do not use 1.1.0 with these conversations. It cannot enforce read-only mode and may write incompatible history.
+
+Exports use the new format without changing your local conversations. You can import older, newer 1.2 and mixed-format logs. A preserved copy follows the format of the saved conversation, including any earlier entries in the old format.
+
 Patch versions, which change only the last number, can replace each other at any time, and your conversations keep working. Going back to 1.1.0, which predates these rules, has a few limits:
 
 - Web search status notes and exploration branches moved into a conversation appear as ordinary questions in 1.1.0.
@@ -264,7 +271,7 @@ Minor and major upgrades can change the conversation format. For example, the fi
 
 #### Conversations from a newer version
 
-A conversation created with a newer Quick Ask that uses its new features can only be viewed in an older version. Its history shows as usual, a note above the input names the version to update to, and sending, withdrawing, compaction and similar actions are unavailable; deleting and exporting still work. If a conversation's format itself is newer than your version can read, Quick Ask asks you to update before opening it.
+A conversation created with a newer Quick Ask that uses its new features can only be viewed in an older version. Its history may be incomplete. A note above the input names the version to update to, and sending, withdrawing, compaction and similar actions are unavailable; deleting and exporting still work. If a conversation's format itself is newer than your version can read, Quick Ask asks you to update before opening it.
 
 From 1.1.1 on, an older version keeps settings that only a newer version knows when it saves your settings, instead of erasing them.
 
@@ -279,6 +286,7 @@ Quick Ask is free and requires no Quick Ask account. Model and search providers 
 #### What is sent
 
 - Submitting a question sends the prompt, selected passages, referenced file content and effective conversation context to your configured service. Later model and tool calls may send newer or complete versions of files already added; counting or compacting context may also contact that service.
+- Only generation requests to the official OpenAI API include the connection profile ID, when available, for prompt cache routing.
 - With search on, requests can also reach the selected search service.
 - Each selection-exploration request sends the selected text and the full note it came from; from a sidebar message, it sends the selected text and the conversation's questions, the passages attached to them and the answers instead.
 - Model lists are requested with your credentials and contain no note content. Recovering or deleting older responses stored by a provider may also contact its endpoint.

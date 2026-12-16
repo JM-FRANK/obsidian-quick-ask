@@ -82,7 +82,7 @@ for (const protocol of ["responses", "chat-completions"]) {
         },
         async request(options) {
           sent.push({ url: options.url, key: options.headers.Authorization, body: JSON.parse(options.body) });
-          return { status: 200, json: completed(protocol, "Answer") };
+          return { status: 200, text: stream(protocol, ["Answer"]).join("") };
         },
       } });
     const runtime = open();
@@ -521,36 +521,27 @@ function retryTimers() {
   } };
 }
 
-// A complete non-streaming payload for one answer with its suggestions.
-function completed(protocol, text) {
-  if (protocol === "responses") {
-    return { id: "plain", status: "completed",
-      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] };
-  }
-  return { choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }] };
-}
-
 const failedFetch = counter => () => {
   counter.streams += 1;
   throw new TypeError("Failed to fetch");
 };
 
 for (const protocol of ["responses", "chat-completions"]) {
-  test(`a pre-event transport failure switches the exploration to non-streaming with ${protocol}`, async () => {
+  test(`a pre-event transport failure switches the exploration to buffered SSE with ${protocol}`, async () => {
     const count = { streams: 0 };
     const requests = [];
     const timers = retryTimers();
     const exploration = setup(protocol, failedFetch(count), () => NOTE, undefined, async options => {
       requests.push(JSON.parse(options.body));
       const text = requests.length === 3 ? JSON.stringify(QUESTIONS) : `Plain answer ${requests.length}\n${MARKER}${JSON.stringify(QUESTIONS)}`;
-      return { status: 200, json: completed(protocol, text) };
+      return { status: 200, text: stream(protocol, [text]).join("") };
     }, timers);
     const first = await exploration.answer(ROOT);
     assert.equal(first.status, "completed");
     assert.equal(first.text, "Plain answer 1");
     assert.deepEqual(first.suggestions, QUESTIONS);
     assert.deepEqual([count.streams, requests.length, timers.delays.length], [1, 1, 1]);
-    assert.equal(requests[0].stream, undefined);
+    assert.equal(requests[0].stream, true);
     assert.deepEqual(messages(protocol, requests[0], ANSWER_INSTRUCTIONS),
       [noteContext, rootContext, rootQuestion]);
     assert.equal(exploration.snapshot().nonStreaming, true);
@@ -564,10 +555,10 @@ for (const protocol of ["responses", "chat-completions"]) {
   });
 }
 
-test("restoring an exploration keeps non-streaming mode; a new exploration streams again", async () => {
+test("restoring an exploration keeps buffered SSE mode; a new exploration streams again", async () => {
   const count = { streams: 0 };
   let requests = 0;
-  const plain = async () => { requests += 1; return { status: 200, json: completed("responses", "Plain") }; };
+  const plain = async () => { requests += 1; return { status: 200, text: stream("responses", ["Plain"]).join("") }; };
   const switched = setup("responses", failedFetch(count), () => NOTE, undefined, plain, retryTimers());
   assert.equal((await switched.answer(ROOT)).status, "completed");
   const saved = JSON.parse(JSON.stringify(switched.snapshot()));

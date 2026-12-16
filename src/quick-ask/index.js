@@ -3,7 +3,7 @@ const { createProfileManager, normalizeProfiles, activeProfile, profileName } = 
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
 const { normalizeQuickAskSettings, sessionContextWindow } = require("./settings");
-const { QuickAskSessionStore, parseLog, isSupportedSession, isWritableSession, hasUnknownSchema } = require("./sessions");
+const { QuickAskSessionStore, parseLog, replayRecords, portableLog, isSupportedSession, hasUnknownSchema } = require("./sessions");
 const { Plugin, ItemView, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
 const { createConversation } = require("./conversation");
@@ -120,8 +120,11 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
           const index = await sessionStore.loadIndex();
           if (index.activeSessionId !== sessionId || !index.sessions.some(session => session.id === sessionId)) return null;
           const parsed = await sessionStore.readLog(sessionId);
-          if (!isWritableSession(parsed)) return null;
-          const plan = explorationSessionPlan(parsed, selection, settings().quickAsk);
+          if (!isSupportedSession(parsed) || parsed.unknownFeatures.length) return null;
+          // Validate and project once, including legacy questions without a turn start.
+          let records;
+          try { records = replayRecords(parsed); } catch { return null; }
+          const plan = explorationSessionPlan({ records }, selection, settings().quickAsk);
           if (plan.adopt) {
             const outcome = adoptionFallback(await conversation.configure(sessionId, plan.patch));
             if (outcome === "failed") return null;
@@ -297,8 +300,8 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
         describe: (sessionId) => ({
           readRecords: async () => {
             const parsed = await sessionStore.readLog(sessionId);
-            if (parsed.missing || !Array.isArray(parsed.records)) throw new Error(`Quick Ask session ${sessionId} could not be read`);
-            return parsed.records;
+            if (!isSupportedSession(parsed) || parsed.unknownFeatures?.length || !Array.isArray(parsed.records)) throw new Error(`Quick Ask session ${sessionId} could not be read`);
+            return replayRecords(parsed);
           },
           // Never the global settings: until the session's own configuration
           // is loaded, the exploration waits rather than use another model.
@@ -454,12 +457,13 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
         const parsed = await sessionStore.readLog(session.id);
         if (parsed?.header) sessions.push({ id: session.id, header: parsed.header, records: parsed.records ?? [] });
       }
-      const exported = buildExport({
-        settings: normalizeQuickAskSettings(settings().quickAsk),
-        index,
-        sessions,
-      });
-      return { status: "exported", text: JSON.stringify(exported) };
+      try {
+        const exported = buildExport({ settings: normalizeQuickAskSettings(settings().quickAsk), index, sessions });
+        return { status: "exported", text: JSON.stringify(exported) };
+      } catch {
+        environment.ui.notice(t(settings(), "settings.quickAsk.data.incompatible"));
+        return { status: "invalid", reason: "invalid-session" };
+      }
     },
     importData: async (text) => {
       const parsed = parseExport(text);
@@ -473,6 +477,13 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
           return { status: "invalid", reason: "unknown-schema" };
         }
         if (!isSupportedSession(replay)) return { status: "invalid", reason: "invalid-session" };
+        try {
+          const safe = portableLog(source.header, source.records);
+          if (!replay.unknownFeatures.length) replayRecords(safe);
+        } catch {
+          environment.ui.notice(t(settings(), "settings.quickAsk.data.incompatible"));
+          return { status: "invalid", reason: "invalid-session" };
+        }
         source.title = replay.title;
       }
       const planned = planImport({
