@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "c81b1587310888b518530fddb155ce229b7b270e",
+  "upstreamCommit": "1d1a64d5126838f15b50ce858fe86637d29a1176",
   "preview": false,
-  "sourceTreeSha256": "e31b48ceea47c631a0dfb1a296aefc1dcd4bd075da95a14509d6ef84605f59b5",
+  "sourceTreeSha256": "b1f4415037c990ac87e89ad96fafd9b2047b4962865629dbf076bcfdde64c835",
   "files": {
     "release/quick-ask/CHANGELOG.md": "76f9fd3e3108bd3f34368012ad034c62d1dd38a41e14c515bd59c11c63a45376",
     "release/quick-ask/CONTRIBUTING.md": "90f9a7bb164a4234786658fa31b1f6064284c4f0c7a4daf74b4c30a91de437b5",
@@ -88,7 +88,7 @@
     "src/quick-ask/provider-adapter.js": "304bbe7bff207c7f0c82e0fbee9b56852613bc8eec228c8a7d8ceff97125b0a1",
     "src/quick-ask/provider-profiles.js": "27e36a2bef5205606068c3f946d811d556777bbe2fd2ea8b1012915eb450ff2f",
     "src/quick-ask/provider-search.js": "b9ab932f433b1af4bba922bafb99bf82722c9f4ec735476b81552d982b886959",
-    "src/quick-ask/provider-settings.js": "093d20f1fae78bcab585ee3eb2d3c52d72c3996b84c9ce47be21d924ccce6326",
+    "src/quick-ask/provider-settings.js": "c53856b7f0d1237071f9847175b6a372d4ee1f043e9c07a2749b02a84ea3d051",
     "src/quick-ask/reasoning-view.js": "18897dd1df50fbc8ca60a9521a0cfc92444a7d2b2ec2727cfeedaaa064e3e234",
     "src/quick-ask/reasoning.js": "e8ee76b3f9fd7f8b340c286933886f741fe440f3ad3fa28c7687f94bb8b3e6ee",
     "src/quick-ask/reference-resolution.js": "4276822f98b3ad85bbb110dd74c1377045544aece856474947d9bdbe6720c01c",
@@ -168,7 +168,7 @@
     "tests/quick-ask-portability.cjs": "6dd00b1fbbf7a38380513f6407f9034898272ca66cbb3cb2e4bdae8094beefab",
     "tests/quick-ask-profiles.cjs": "48f5d55d6b820cea3cb2953908804bd4624aae715ec1666391b75338c904576c",
     "tests/quick-ask-prompt-renderer.cjs": "9d43a65e334353b061c75d632878e1f5d51e25e218875252f9cffee51bf141ca",
-    "tests/quick-ask-provider-profiles.cjs": "cfcdd202ece425521205c21320e88a30607a7b82e1437719f2b1b86ffd417e19",
+    "tests/quick-ask-provider-profiles.cjs": "3605a60a39bf7b4e82bef22fc0f0b318ae7320b36703231a380c0db46200d903",
     "tests/quick-ask-provider-search.cjs": "cabfe678f633cdcb3c0c96527d6cdf8ebca1494d96c2b2e287c4e1bd2dcbd600",
     "tests/quick-ask-reference-resolution.cjs": "0d738d4e149a06677b8ef13efc1df235a7798ac15be5df5c6659e62e620dfcb6",
     "tests/quick-ask-release-assets.cjs": "6cc37c5407e6c13f5e9778856ad2e2657b15a1aa86c636c6aa3012e1cc3a30df",

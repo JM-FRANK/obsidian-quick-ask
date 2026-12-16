@@ -83,8 +83,8 @@ function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
 }
 
 // One-way (QA-071): turning it on asks first, and once on it cannot be turned
-// off. The row shows only while an official OpenAI connection is selected.
-function renderEffortUpdates(setting, { host, profile, tr, watch }) {
+// off. Whether the row shows is its item's `visible`, not this renderer.
+function renderEffortUpdates(setting, { host, tr }) {
   const enabled = host.current().quickAsk.effortUpdates === true;
   setting.setDesc(tr(enabled ? 'settings.quickAsk.effortUpdates.descOn' : 'settings.quickAsk.effortUpdates.desc'));
   setting.addToggle(toggle => {
@@ -98,7 +98,6 @@ function renderEffortUpdates(setting, { host, profile, tr, watch }) {
       if (confirmed === true) await host.setControlValue('quickAsk.effortUpdates', true);
     });
   });
-  watch(setting, () => { setting.settingEl.style.display = isOfficialOpenAI(profile().baseUrl) ? '' : 'none'; });
 }
 
 function providerSettings(host, SecretComponent) {
@@ -108,7 +107,15 @@ function providerSettings(host, SecretComponent) {
   const tr = (key, args) => t(host.settings, key, args);
   const name = item => item.name ?? tr('providers.default');
   let syncing = false;
-  const run = action => syncing ? Promise.resolve(false) : manager?.run(action);
+  // Obsidian evaluates `visible` only when the tab renders. When an action
+  // moves the current connection on or off the official OpenAI address, the
+  // tab renders again so the GPT-6 effort row (QA-071) follows it.
+  let official = isOfficialOpenAI(profile().baseUrl);
+  const isOfficial = () => (official = isOfficialOpenAI(profile().baseUrl));
+  const run = action => syncing ? Promise.resolve(false) : manager?.run(action).then(saved => {
+    if (isOfficialOpenAI(profile().baseUrl) !== official) host.update();
+    return saved;
+  });
   function watch(setting, callback) {
     const refresh = () => {
       syncing = true;
@@ -212,8 +219,8 @@ function providerSettings(host, SecretComponent) {
     { name: tr('providers.visibleReasoningEfforts'), render: setting => {
       renderEffortPicker(setting, { profile, tr, run, watch, manager });
     } },
-    { name: tr('settings.quickAsk.effortUpdates.name'), render: setting => {
-      renderEffortUpdates(setting, { host, profile, tr, watch });
+    { name: tr('settings.quickAsk.effortUpdates.name'), visible: isOfficial, render: setting => {
+      renderEffortUpdates(setting, { host, tr });
     } },
   ];
   const modelItems = [

@@ -244,14 +244,39 @@ test('native settings initialization and refresh callbacks never persist or disc
     row.render(setting);
     rendered.set(row.name, setting);
   }
-  // The one-way GPT-6 effort setting (QA-071) shows only on an official OpenAI connection.
-  assert.equal(rendered.get('Keep the cache when changing GPT-6 effort').settingEl.style.display, 'none');
   await flush(); await f.tick();
   assert.ok(changes > 0, 'the native-style programmatic callbacks actually ran');
   assert.equal(f.calls.length, 0); assert.equal(f.timers.size, 0); assert.equal(f.notices.length, 0);
   assert.equal(activeProvider(f.store.values().quickAsk).name, null);
   await f.manager.run({ type: 'rename', id: 'default', name: 'Saved' });
   await f.tick(); assert.equal(f.calls.length, 0); assert.equal(f.notices.length, 0);
+  f.manager.dispose();
+});
+
+test('the GPT-6 effort row follows the current connection through visible and re-renders the tab', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const f = fixture();
+  let updates = 0, preset;
+  const host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager }, update() { updates++; } };
+  const rows = providerSettings(host, class {}).flatMap(group => group.items);
+  const effortRow = rows.find(row => row.name === 'Keep the cache when changing GPT-6 effort');
+  const presetRow = rows.find(row => row.name === 'Base URL preset');
+  const setting = { settingEl: { isConnected: true }, addDropdown(callback) {
+    callback({ addOption() { return this; }, onChange(change) { preset = change; return this; }, setValue() { return this; } });
+    return setting;
+  } };
+  presetRow.render(setting);
+  // QA-071: Obsidian owns row visibility and evaluates `visible` on each
+  // render; it is the only thing that hides the row.
+  assert.equal(effortRow.visible(), false);
+  preset('DeepSeek'); await flush();
+  assert.equal(updates, 0, 'staying off the official address does not re-render');
+  preset('OpenAI'); await flush();
+  assert.equal(updates, 1);
+  assert.equal(effortRow.visible(), true);
+  preset('DeepSeek'); await flush();
+  assert.equal(updates, 2);
+  assert.equal(effortRow.visible(), false);
   f.manager.dispose();
 });
 
