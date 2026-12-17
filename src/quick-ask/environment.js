@@ -166,12 +166,12 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         let folder = "";
         for (const segment of path.split("/").slice(0, -1)) {
           folder = folder ? `${folder}/${segment}` : segment;
-          if (!fileOf(folder)) {
-            try {
-              await vault.createFolder(folder);
-            } catch {
-              // A concurrent creator is not a failure.
-            }
+          if (vault.getFolderByPath(folder)) continue;
+          try {
+            await vault.createFolder(folder);
+          } catch (error) {
+            // A concurrent creator is not a failure; anything else is.
+            if (!vault.getFolderByPath(folder)) throw error;
           }
         }
         try {
