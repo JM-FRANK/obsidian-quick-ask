@@ -1860,6 +1860,7 @@ button.scholar-quick-ask-effort-trigger {
   line-height: 1.5;
   white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
 }
 /* `~`, not `+`: the tree's hidden accessible label sits between the two. */

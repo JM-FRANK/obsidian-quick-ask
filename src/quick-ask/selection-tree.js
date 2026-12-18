@@ -97,6 +97,15 @@ function treeIcon(parent) {
   return svg;
 }
 
+// The line under the tree: the gestures while nothing is selected, then the
+// count, and once ancestors are implied, what their lighter style means.
+function treeHint(translate, { selected, implied, mac }) {
+  if (!selected) return translate(mac ? "explore.tree.hintMac" : "explore.tree.hint");
+  return implied
+    ? translate("explore.tree.selectedImplied", { count: selected, implied })
+    : translate("explore.tree.selected", { count: selected });
+}
+
 // `describe(turn)` gives { title, detail, state } for a node: the full text
 // shown (clamped by CSS), an optional quoted passage under it, and
 // running/stopped/failed or null. The tooltip carries the same full text.
@@ -161,9 +170,7 @@ function createExplorationTreeView({ parent, ui, translate, onOpen, onSelectionC
       item.el.setAttribute("aria-pressed", String(mark === "selected"));
       item.selection = mark;
     }
-    hint.textContent = selected.size
-      ? translate("explore.tree.selected", { count: selected.size })
-      : translate(mac ? "explore.tree.hintMac" : "explore.tree.hint");
+    hint.textContent = treeHint(translate, { selected: selected.size, implied: implied.size, mac });
   }
 
   function pick(id, event) {
@@ -313,4 +320,4 @@ function createExplorationTreeView({ parent, ui, translate, onOpen, onSelectionC
   };
 }
 
-module.exports = { layoutExplorationTree, layoutHistory, treeGeometry, treeIcon, createExplorationTreeView, NODE_WIDTH, NODE_HEIGHT };
+module.exports = { layoutExplorationTree, layoutHistory, treeGeometry, treeIcon, treeHint, createExplorationTreeView, NODE_WIDTH, NODE_HEIGHT };

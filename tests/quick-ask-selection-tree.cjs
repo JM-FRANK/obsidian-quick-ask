@@ -155,3 +155,15 @@ test("a repeated follow-up opens its most useful attempt, the latest among equal
   completedAgain.status = "completed";
   assert.equal(history.askedFollowUp(0, "question", "Why?"), completedAgain, "the latest of equal attempts wins");
 });
+
+test("the tree hint explains lighter ancestors only once some are implied", () => {
+  const { t } = require("../src/quick-ask/i18n");
+  const { treeHint } = require("../src/quick-ask/selection-tree");
+  const en = (key, variables) => t("en", key, variables);
+  assert.equal(treeHint(en, { selected: 0, implied: 0, mac: false }), t("en", "explore.tree.hint"));
+  assert.equal(treeHint(en, { selected: 0, implied: 0, mac: true }), t("en", "explore.tree.hintMac"));
+  assert.equal(treeHint(en, { selected: 2, implied: 0 }), "2 selected · Esc to clear");
+  assert.equal(treeHint(en, { selected: 3, implied: 2 }), "3 selected · 2 light: question only · Esc to clear");
+  assert.equal(treeHint((key, variables) => t("zh-CN", key, variables), { selected: 3, implied: 2 }),
+    "已选 3 个 · 浅色 2 个只导出问题 · Esc 清除");
+});
