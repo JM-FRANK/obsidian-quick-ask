@@ -7,7 +7,7 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 // Downstream directories whose every file must be exported. A file there that
 // no export lists was added downstream and has not been imported. The release
 // check keeps its own copy of this scan, because it runs standalone.
-const SOURCE_DIRECTORIES = ['src', 'tests', 'scripts', 'release/quick-ask'];
+const SOURCE_DIRECTORIES = ['src', 'tests', 'scripts', 'release/quick-ask', 'docs/adr'];
 function unregisteredFiles(root, registered) {
   const found = [];
   const walk = folder => {
@@ -119,6 +119,7 @@ function managedFiles({ source, ref, worktree = false }) {
   const managed = new Map();
   const put = (name, from, bytes = read(from)) => managed.set(name, { bytes, from });
   for (const name of [...available].sort()) {
+    if (name.startsWith('release/quick-ask/docs/adr/')) throw new Error('Maintain Quick Ask ADRs only in docs/adr/');
     if (name.startsWith('src/quick-ask/') && /\.(js|css)$/.test(name) ||
         name.startsWith('release/quick-ask/') && (/\.(js|cjs|json|md|yml|png)$/.test(name) || ['release/quick-ask/LICENSE', 'release/quick-ask/NOTICE'].includes(name) ||
           readmeAssets.some(asset => name === `release/quick-ask/${asset}`))) put(name, name);
@@ -145,6 +146,33 @@ function managedFiles({ source, ref, worktree = false }) {
   put('package.json', 'release/quick-ask/package.json');
   for (const name of [...available].filter(name => name.startsWith('release/quick-ask/docs/') && name.endsWith('.md'))) {
     put(name.replace('release/quick-ask/', ''), name);
+  }
+  // The release tree carries the reviewed list, so old revisions and worktree
+  // previews each use their own publication scope. ADRs have no release mirror.
+  const adrList = 'release/quick-ask/adr-list.json';
+  if (available.has(adrList)) {
+    const groups = JSON.parse(read(adrList));
+    const index = ['# Quick Ask architecture decisions', '',
+      'Each record explains a design choice and its consequences. The numbers follow the original decision log, so gaps are expected.'];
+    const numbers = new Set();
+    for (const [topic, records] of Object.entries(groups)) {
+      if (!records.length) continue;
+      index.push('', `## ${topic}`, '');
+      for (const file of records) {
+        const id = /^(\d{4})-[a-z0-9-]+\.md$/.exec(file)?.[1];
+        if (!id || numbers.has(id)) throw new Error(`Invalid or duplicate Quick Ask ADR: ${file}`);
+        numbers.add(id);
+        const name = `docs/adr/${file}`;
+        if (worktree ? !fs.lstatSync(path.join(source, name), { throwIfNoEntry: false })?.isFile() : !available.has(name))
+          throw new Error(`Missing Quick Ask ADR: ${name}`);
+        const bytes = read(name);
+        const heading = bytes.toString().split('\n', 1)[0].trim();
+        if (!heading.startsWith(`# ADR ${id} — `)) throw new Error(`Unexpected ADR heading: ${name}`);
+        put(name, name, bytes);
+        index.push(`- [${heading.slice(2)}](${file})`);
+      }
+    }
+    put('docs/adr/README.md', null, Buffer.from(index.join('\n') + '\n'));
   }
   for (const name of ['verify.yml', 'release.yml', 'sync.yml']) put(`.github/workflows/${name}`, `release/quick-ask/workflows/${name}`);
   if (available.has('release/quick-ask/LICENSE') || worktree && fs.existsSync(path.join(source, 'release/quick-ask/LICENSE'))) {
