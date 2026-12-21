@@ -84,6 +84,7 @@
 
 - [使用指南](docs/user-guide_zh.md)——选区探索、模型连接、角色、思考程度、图片、联网、压缩与备份。
 - [厂商联网搜索配置](docs/native-search.md)——受支持的端点与凭据配置。
+- [架构决策记录](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr)（英文）——本地会话、模型切换与工具读取权限的设计取舍。
 - [更新日志](CHANGELOG.md)——各版本包含的改动。
 
 ## 关于你的数据

@@ -299,6 +299,8 @@ Quick Ask 免费，不需要 Quick Ask 账号。模型和搜索服务商可能�
 
 本仓库是由 Scholar Workbench 生成的独立发行仓库。功能和文档在上游源码项目中维护，再同步到这里。欢迎贡献，见[贡献指南](../CONTRIBUTING.md)和[维护说明](maintaining.md)。
 
+本地历史、模型切换和联网授权的设计依据见[架构决策记录](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr)（英文）。
+
 使用 **Node.js 22.12+** 构建和检查本地副本：
 
 ```sh

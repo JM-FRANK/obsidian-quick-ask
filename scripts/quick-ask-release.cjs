@@ -32,7 +32,7 @@ function unregisteredFiles(root, registered) {
       else if (!registered.has(name)) found.push(name);
     }
   };
-  for (const folder of ['src', 'tests', 'scripts', 'release/quick-ask']) walk(folder);
+  for (const folder of ['src', 'tests', 'scripts', 'release/quick-ask', 'docs/adr']) walk(folder);
   return found.sort();
 }
 // The checkout matches its record: every recorded file has the recorded bytes
