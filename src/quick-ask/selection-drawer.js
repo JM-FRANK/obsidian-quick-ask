@@ -1,6 +1,6 @@
 const { createExplorationTray } = require("./selection-tray");
 
-// The sidebar keeps its minimized explorations in a drawer (QA-065). A small
+// The sidebar keeps its minimized explorations in a drawer. A small
 // round handle sits in the session header, left of the role; its look tells
 // whether anything is inside. Clicking it slides the drawer out from under
 // the header, centred on the handle, over the top of the conversation. The

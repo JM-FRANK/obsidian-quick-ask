@@ -130,3 +130,14 @@ test('the English and Chinese context and cache documents keep the same structur
   const spans = text => [...new Set(codeSpans(text))].sort();
   assert.deepEqual(spans(chinese), spans(english), 'code spans differ');
 });
+
+test('published source and tests do not cite internal tickets or specifications', () => {
+  const sources = fs.readdirSync(path.join(ROOT, 'src/quick-ask')).map(name => `src/quick-ask/${name}`);
+  const suites = fs.readdirSync(path.join(ROOT, 'tests')).filter(name => /^quick-ask-.*\.cjs$/.test(name)).map(name => `tests/${name}`);
+  for (const name of [...sources, ...suites]) {
+    if (!/\.(js|cjs|css)$/.test(name)) continue;
+    const text = fs.readFileSync(path.join(ROOT, name), 'utf8');
+    if (name.startsWith('tests/') && !/^\/\/ quick-ask-suite: portable\s*$/m.test(text)) continue;
+    assert.doesNotMatch(text, /\bQA-\d+|\.scratch\/|\bspec\.md\b/, `${name} cites a document the standalone repository does not have`);
+  }
+});

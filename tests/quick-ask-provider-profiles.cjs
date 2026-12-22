@@ -266,7 +266,7 @@ test('the GPT-6 effort row follows the current connection through visible and re
     return setting;
   } };
   presetRow.render(setting);
-  // QA-071: Obsidian owns row visibility and evaluates `visible` on each
+  // Obsidian owns row visibility and evaluates `visible` on each
   // render; it is the only thing that hides the row.
   assert.equal(effortRow.visible(), false);
   preset('DeepSeek'); await flush();

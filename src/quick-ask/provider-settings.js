@@ -82,7 +82,7 @@ function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
   });
 }
 
-// One-way (QA-071): turning it on asks first, and once on it cannot be turned
+// One-way (ADR 0028): turning it on asks first, and once on it cannot be turned
 // off. Whether the row shows is its item's `visible`, not this renderer.
 function renderEffortUpdates(setting, { host, tr }) {
   const enabled = host.current().quickAsk.effortUpdates === true;
@@ -109,7 +109,7 @@ function providerSettings(host, SecretComponent) {
   let syncing = false;
   // Obsidian evaluates `visible` only when the tab renders. When an action
   // moves the current connection on or off the official OpenAI address, the
-  // tab renders again so the GPT-6 effort row (QA-071) follows it.
+  // tab renders again so the GPT-6 effort row follows it.
   let official = isOfficialOpenAI(profile().baseUrl);
   const isOfficial = () => (official = isOfficialOpenAI(profile().baseUrl));
   const run = action => syncing ? Promise.resolve(false) : manager?.run(action).then(saved => {

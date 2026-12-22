@@ -83,7 +83,7 @@ function createConversationRenderer({
         if (entry.selections?.length) renderHistorySelections(area, parent, entry.selections);
       }
       // A settled message names its turn so a selection in its body can be
-      // explored against the session log (QA-063/064).
+      // explored against the session log.
       const explorable = entry.messageKey && entry.settled !== false;
       const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.role}`,
         ...(explorable ? { attributes: { "data-quick-ask-message-key": entry.messageKey } } : {}) });

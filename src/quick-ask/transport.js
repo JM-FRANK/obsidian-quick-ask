@@ -7,8 +7,7 @@
 // src/quick-ask/environment.js. The API key is resolved by the caller and used
 // only to build a request header; it is never stored here.
 //
-// Vocabulary follows the confirmed streaming lifecycle in
-// .scratch/ai-sidebar-quick-ask/spec.md: one "attempt" is one request/stream
+// Vocabulary: one "attempt" is one request/stream
 // cycle; the retry budget is shared across both native fetch and the
 // non-streaming requestUrl fallback.
 
@@ -42,8 +41,8 @@ const TERMINAL_EVENT_TYPES = new Set(["response.completed", "response.incomplete
 
 // Build the JSON body for POST {baseUrl}/responses. The caller owns policy:
 // this function only refuses to invent chaining state. `truncation`,
-// `tool_choice`, and `parallel_tool_calls` are always present because the spec
-// pins them on every ordinary Responses request.
+// `tool_choice`, and `parallel_tool_calls` are always present so
+// that no ordinary Responses request depends on a provider's defaults.
 function buildRequestBody({
   instructions,
   input,
@@ -418,7 +417,7 @@ function providerErrorDetail(error) {
   return { message, code };
 }
 
-// The spec's retryable HTTP classes: 408, 409, 429, and 5xx. Everything else is
+// The retryable HTTP classes: 408, 409, 429, and 5xx. Everything else is
 // the endpoint's explicit answer. Authentication is never retried.
 function httpErrorCode(status) {
   if (status === 401 || status === 403) return "AUTH";

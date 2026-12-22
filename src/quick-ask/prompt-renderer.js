@@ -232,8 +232,8 @@ function buildInstructions({ customSystemPrompt, rendererVersion = 1 } = {}) {
   return custom ? `${fixed}\n\n${custom}` : fixed;
 }
 
-// The one read-only Responses function tool. The spec pins its name, description,
-// parameter, and strict schema. Historical definitions remain available for
+// The read-only Responses function tool. Its name, description, parameter and
+// strict schema are part of every request's prefix. Historical definitions remain available for
 // reading old records; actual requests and retries use the current definition.
 const LEGACY_GET_FULL_FILE_TOOL = responsesFunctionTool({
   name: 'get-full-file',

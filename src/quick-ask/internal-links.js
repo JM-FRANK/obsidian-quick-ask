@@ -5,7 +5,7 @@
 //
 // One deliberate difference: clicking a link to a file that does not exist
 // only shows a notice, because models can cite wrong paths. The link menu and
-// dragging stay native, as the user decided (QA-078).
+// dragging stay native.
 //
 // Host objects arrive injected; this module does not require Obsidian.
 

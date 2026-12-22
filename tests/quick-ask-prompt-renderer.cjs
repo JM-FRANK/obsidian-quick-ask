@@ -18,7 +18,7 @@ const {
 
 test('the default rendering keeps the original version 1 bytes and the latest version is 10', () => {
   // Version 1 stays reachable for callers that predate the line-numbering
-  // follow-up; new requests select the latest explicitly (QA-007).
+  // follow-up; new requests select the latest explicitly.
   assert.equal(RENDERER_VERSION, 10);
   const legacy = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 1 });
   assert.equal(legacy[0].content[0].text.includes('1 | alpha'), false);

@@ -1,4 +1,4 @@
-// Model-facing text for selection exploration (QA-049), layered like the
+// Model-facing text for selection exploration, layered like the
 // sidebar's prompt renderer: each instruction concern is one named block, a
 // builder composes the blocks in a fixed order, and one renderer per turn kind
 // writes the input messages. Explorations live only in memory, so no

@@ -10,7 +10,7 @@ const { labelWithHiddenText } = require("./hidden-label");
 
 const CASCADE = 28;
 // Rendered characters kept on each side of a sidebar selection, so the model
-// can tell repeated words apart (QA-063).
+// can tell repeated words apart.
 const SIDEBAR_CONTEXT = 80;
 
 function asElement(node) {
