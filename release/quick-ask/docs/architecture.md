@@ -1,6 +1,6 @@
 # Quick Ask architecture
 
-This document explains how Quick Ask turns a question into a request and an answer, which module owns each step, and where to start when you change one. It describes Quick Ask 1.1.x.
+This document explains how Quick Ask turns a question into a request and an answer, which module owns each step, and where to start when you change one. It describes Quick Ask 1.2.
 
 The [architecture decision records](adr/README.md) explain why the design is shaped this way. Two companion documents go deeper into specific topics:
 
@@ -18,7 +18,7 @@ flowchart TD
   Entry --> View["Sidebar<br/>view.js"]
   Entry --> Explore["Selection exploration<br/>selection-entry.js"]
   View --> Runtime["Conversation runtime<br/>conversation.js"]
-  Runtime --> Store["Session store<br/>sessions.js, history-replay.js"]
+  Runtime --> Store["Session store<br/>sessions.js, session-format.js,<br/>history-replay.js"]
   Runtime --> Tracker["Context tracker<br/>tracking.js"]
   Runtime --> Renderer["Prompt renderer<br/>prompt-renderer.js"]
   Runtime --> Tools["Tools<br/>tool-loop.js, tool.js"]
@@ -34,7 +34,7 @@ flowchart TD
 
 **Conversation runtime.** `conversation.js` runs turns. It keeps one live state per session, allows one running turn per session and limits how many run at once across sessions, writes every durable fact to the session log, and builds each request from local history.
 
-**Session store.** `sessions.js` keeps one append-only JSON Lines log per session and a small, rebuildable index ([ADR 0010](adr/0010-store-quick-ask-sessions-per-file.md)). `history-replay.js` rebuilds a session's in-memory state from its log. `session-editing.js` holds the pure projections over a log: effective records after withdrawal, cumulative usage, and the conversion of history for another connection.
+**Session store.** `sessions.js` keeps one append-only JSON Lines log per session and a small, rebuildable index ([ADR 0010](adr/0010-store-quick-ask-sessions-per-file.md)). `session-format.js` converts between the provider-neutral events in the log and the protocol items the rest of the code works with ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)). `history-replay.js` rebuilds a session's in-memory state from those items. `session-editing.js` holds the pure projections over a log: effective records after withdrawal, cumulative usage, and the conversion of history for another connection.
 
 **Context tracker.** `tracking.js` owns the files and selections a user adds. It decides what the next question carries: a whole file the first time, a filtered diff after an edit, or a reference.
 
@@ -42,7 +42,7 @@ flowchart TD
 
 **Tools.** `tool-loop.js` executes the calls a model makes in one batch. `tool.js` implements the read-only `get-full-file` and `get-image` tools against session allowlists, through one queue shared by all sessions ([ADR 0021](adr/0021-share-tool-concurrency-without-per-question-call-limits.md)). Web search policy starts in `web-search.js`.
 
-**Protocol and transport.** `protocol.js` holds one descriptor per request protocol: Responses and Chat Completions. Each descriptor supplies message shapes, the request body, tool shapes and capability flags ([ADR 0016](adr/0016-support-chat-completions-by-explicit-selection.md)). `transport.js` runs one attempt: it sends the request, parses the stream, classifies failures and applies the retry policy. Protocol-specific wire adapters plug into this shared transport.
+**Protocol and transport.** `protocol.js` holds one descriptor per request protocol: Responses and Chat Completions. Each descriptor supplies message shapes, the request body, tool shapes and capability flags ([ADR 0016](adr/0016-support-chat-completions-by-explicit-selection.md)). `transport.js` runs one attempt: it sends the request, parses the stream, classifies failures and applies the retry policy. Protocol-specific wire adapters plug into this shared transport. `provider-compat.js` is the one table of provider differences: which official endpoints and models support what, and how each provider reports usage.
 
 **Presentation.** `view.js` is the sidebar. It captures the draft and renders projections the runtime publishes, but it never builds a request. Other presentation modules draw the conversation, the composer and the exploration popup.
 
@@ -54,14 +54,14 @@ The sidebar path touches most of the code. Following it once is the fastest way 
 2. **Stage context.** The tracker reads each file that needs it and returns this question's additions in a fixed order: new files with their text, diffs for changed tracked files, renames and deletions, references and selections.
 3. **Validate and capture choices.** The runtime checks the session's connection and secret, then captures the reasoning effort and search authorization for this question. Later clicks do not affect a running turn ([ADR 0017](adr/0017-snapshot-request-reasoning-and-search-controls.md)). Attached images are read for this request only.
 4. **Price the request.** The runtime estimates the whole prospective request against the session's context window. Near the limit it may ask the provider for an exact input count. A request that cannot fit, even after compacting older history, is refused here.
-5. **Record the start.** The runtime appends `turn/started`, with the question, the staged additions, image paths, the captured choices, the connection snapshot and the original draft for withdrawal. If pricing found that older history must be compacted, compaction runs now, and the request is priced again.
+5. **Record the start.** The runtime appends `turn/started`, with the question, the staged additions, image paths, the captured choices, the connection snapshot and the original draft for withdrawal. In a conversation from 1.1.x, the first new question also declares the 1.2 format in the same write. If pricing found that older history must be compacted, compaction runs now, and the request is priced again.
 6. **Build and send.** The request is assembled from local history: instructions, tools, the history converted for the current connection, and the new turn's input. The transport sends it and reports stream events.
-7. **Acceptance.** When the provider signals that it accepted the request, the tracker commits the staged additions as sent context and starts tracking those files. The rendered input is appended to history and to the log as `item/input`. Before this point a failure changes nothing: the question stays retryable with the same staged context.
-8. **Stream.** Text and readable reasoning update the turn as they arrive. The runtime publishes projections for the view and saves the ordered presentation steps separately ([ADR 0022](adr/0022-replay-ordered-reasoning-and-tool-presentation.md)).
-9. **Tools.** If the completed attempt asks for tools, the tool loop executes the batch. Each call and result is appended to history and to the log, and a continuation request is sent within the same turn. This repeats until the model answers without tool calls.
-10. **Finish.** The runtime appends the assistant output, adds the turn's usage to the session total and writes `turn/finished` with the final state.
+7. **Acceptance.** When the provider signals that it accepted the request, the tracker commits the staged additions as sent context and starts tracking those files. The rendered input is appended to history and to the log as `history/input`. Before this point a failure changes nothing: the question stays retryable with the same staged context.
+8. **Stream.** Responses and Chat Completions answers always arrive as a stream. If the direct connection fails before any event, the transport falls back to Obsidian's network service, which delivers the whole stream at once. Native Gemini search is the exception and does not stream. Text and readable reasoning update the turn as they arrive. The runtime publishes projections for the view and saves the ordered presentation steps separately ([ADR 0022](adr/0022-replay-ordered-reasoning-and-tool-presentation.md)).
+9. **Tools.** If the completed attempt asks for tools, the tool loop executes the batch. The generation and each tool result are appended to history and to the log, and a continuation request is sent within the same turn. This repeats until the model answers without tool calls.
+10. **Finish.** The runtime appends the final generation, gives any completed call that never ran a result saying its outcome is unknown, adds the turn's usage to the session total and writes `turn/finished` with the final state.
 
-A failure after acceptance keeps the partial answer and never resubmits on its own, so the same context is never accepted twice. A restart during a turn leaves `turn/started` without `turn/finished`. When the session next opens, that turn is marked interrupted and offered for an explicit retry.
+A failure after acceptance keeps the partial answer and never resubmits on its own, so the same context is never accepted twice. When the provider rejects a request because the context is too long, the turn fails and the question stays available for a manual retry. Quick Ask does not compact and resend by itself. A restart during a turn leaves `turn/started` without `turn/finished`. When the session next opens, that turn is marked interrupted and offered for an explicit retry.
 
 ## A selection exploration
 
@@ -90,8 +90,9 @@ Start from the area you are changing. The modules listed are entry points; each 
 | Area | Start in `src/quick-ask/` |
 |---|---|
 | Request protocols, streaming and retries | `protocol.js`, `transport.js` |
+| Provider differences and usage fields | `provider-compat.js` |
 | Turns: sending, tool rounds, recovery | `conversation.js` |
-| Session storage, replay and editing | `sessions.js`, `history-replay.js`, `session-editing.js` |
+| Session storage, replay and editing | `sessions.js`, `session-format.js`, `history-replay.js`, `session-editing.js` |
 | Context: tracked files, selections, the envelope and instructions | `tracking.js`, `prompt-renderer.js` |
 | Compaction, token estimates and usage | `compaction.js`, `tokens.js` |
 | Tools and web search | `tool.js`, `tool-loop.js`, `web-search.js` |

@@ -30,7 +30,7 @@ Writers must declare an incompatible feature in `session/features` before writin
 
 ### Going back from 1.2.0 to 1.1.x
 
-1.2.0 stores conversations as a provider-neutral event log. New conversations use it from the start. An older conversation is read in memory and not rewritten when opened, though recovery may append records after an interruption. It upgrades the first time a new question in it passes the initial checks and is recorded. In the same write, before that question, 1.2.0 declares the feature `neutral-history-v1` with `minVersion` `1.2.0` in a `session/features` record. Renaming, switching the model or role, withdrawing and manual compaction alone keep writing the old format and do not upgrade it.
+1.2.0 stores conversations as a provider-neutral event log ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)). New conversations use it from the start. An older conversation is read in memory and not rewritten when opened, though recovery may append records after an interruption. It upgrades the first time a new question in it passes the initial checks and is recorded. In the same write, before that question, 1.2.0 declares the feature `neutral-history-v1` with `minVersion` `1.2.0` in a `session/features` record. Renaming, switching the model or role, withdrawing and manual compaction alone keep writing the old format and do not upgrade it.
 
 - 1.1.1 and 1.1.2 open upgraded conversations read-only and name 1.2.0 as the version to update to. They cannot display new-format questions and may show answers without their questions. Every write is refused. Deleting and exporting still work.
 - Conversations never continued in 1.2.0 keep their 1.1 format and stay fully usable in 1.1.x.

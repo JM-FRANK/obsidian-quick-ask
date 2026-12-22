@@ -8,6 +8,7 @@
     "0012-prefer-local-quick-ask-conversation-replay.md",
     "0024-edit-session-history-and-request-configuration.md",
     "0025-let-older-quick-ask-versions-ignore-or-view-newer-data.md",
+    "0026-store-sessions-as-a-neutral-event-log.md",
     "0027-project-history-for-the-target-connection.md"
   ],
   "Models and request protocols": [

@@ -8,6 +8,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { KNOWN_RECORD_KINDS, isSupportedSession, hasUnknownSchema } = require('../src/quick-ask/sessions');
+const { declaration } = require('../src/quick-ask/session-format');
 
 const ROOT = path.resolve(__dirname, '..');
 // The standalone repository records its upstream source; the upstream does not.
@@ -17,6 +18,10 @@ const TECHNICAL = ['architecture.md', 'session-format.md', 'context-and-cache.md
 // Built locally, never committed in either repository.
 const GENERATED = new Set(['THIRD_PARTY_NOTICES.md']);
 const ROOT_FILES = new Set(['README.md', 'README_zh.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'LICENSE', 'NOTICE']);
+
+// Loading turns stored history events into item records, so the reader's own
+// list covers only the kinds that remain after that step.
+const STORED_KINDS = new Set([...KNOWN_RECORD_KINDS, 'history/input', 'history/output']);
 
 const read = name => fs.readFileSync(path.join(ROOT, DOCS, name), 'utf8');
 // Fenced code is example text, not a reference.
@@ -88,17 +93,17 @@ test('links in the technical documents resolve in the standalone repository', ()
 
 test('the session format lists exactly the record kinds the reader knows', () => {
   const text = read('session-format.md');
-  const section = text.slice(text.indexOf('### Record kinds'), text.indexOf('\n## ', text.indexOf('### Record kinds')));
+  const section = text.split('### Record kinds\n')[1].split(/\n#{2,3} /)[0];
   const listed = new Set();
   for (const row of section.split('\n').filter(line => line.startsWith('| `'))) {
     for (const [, kind] of row.split('|')[1].matchAll(/`([^`]+)`/g)) listed.add(kind);
   }
-  assert.deepEqual([...listed].sort(), [...KNOWN_RECORD_KINDS].sort());
+  assert.deepEqual([...listed].sort(), [...STORED_KINDS].sort());
   // Every record kind mentioned anywhere is one the reader knows.
   for (const name of TECHNICAL) {
     for (const span of codeSpans(read(name))) {
-      if (/^(turn|item|context|compaction|session|search)\/[a-z-]+$/.test(span)) {
-        assert.ok(KNOWN_RECORD_KINDS.has(span), `${name} names an unknown record kind: ${span}`);
+      if (/^(turn|item|history|context|compaction|session|search)\/[a-z-]+$/.test(span)) {
+        assert.ok(STORED_KINDS.has(span), `${name} names an unknown record kind: ${span}`);
       }
     }
   }
@@ -117,6 +122,12 @@ test('the session format header versions match what the reader accepts', () => {
   }
   assert.equal(hasUnknownSchema({ version: highest }), false);
   assert.equal(hasUnknownSchema({ version: highest + 1 }), true, 'a version the table omits is still accepted');
+});
+
+test('the session format shows the feature declaration new sessions start with', () => {
+  const { kind, payload } = declaration(0);
+  const examples = [...read('session-format.md').matchAll(/^```json\n(\{"seq".*\})\n```/gm)].map(match => JSON.parse(match[1]));
+  assert.deepEqual(examples.find(record => record.kind === kind)?.payload, payload);
 });
 
 test('the English and Chinese context and cache documents keep the same structure', () => {

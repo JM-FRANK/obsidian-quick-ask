@@ -2,7 +2,7 @@
 
 **English** · [简体中文](context-and-cache_zh.md)
 
-This document explains what Quick Ask keeps locally, what each request sends, and how both relate to the numbers you see: context occupancy, token usage and cached input. It also covers which actions let a provider reuse an earlier request's prefix and which ones prevent it. It describes Quick Ask 1.1.x.
+This document explains what Quick Ask keeps locally, what each request sends, and how both relate to the numbers you see: context occupancy, token usage and cached input. It also covers which actions let a provider reuse an earlier request's prefix and which ones prevent it. It describes Quick Ask 1.2.
 
 Read it if you want to understand your usage, or if you are changing code that affects what a request contains. The [architecture overview](architecture.md) shows where that code lives, and the [session format](session-format.md) describes the log on disk.
 
@@ -104,7 +104,7 @@ A provider can reuse cached input only up to the first difference between two re
 
 - **Instructions** depend only on the session's role and the prompt renderer version. They contain no dates or other changing values.
 - **The tool list** stays the same when you turn web search on or off for a search service the plugin runs (DuckDuckGo or a dedicated API, or provider search in independent mode). The switch is sent as a `<web_search enabled="…">` message added to the history instead ([ADR 0017](adr/0017-snapshot-request-reasoning-and-search-controls.md)).
-- **History items** are replayed exactly as recorded. Edits to tracked files add diffs at the end instead of rewriting earlier content.
+- **History items** are rebuilt from the log the same way every time, whether the conversation stayed open or was reopened. Edits to tracked files add diffs at the end instead of rewriting earlier content.
 - **Summary requests** for compaction repeat the beginning of a normal request and keep the last request-level reasoning effort.
 - **GPT-6 effort changes** keep the prefix when **Keep the cache when changing GPT-6 effort** is on. The request-level effort stays the same and the change is sent as an update message ([ADR 0028](adr/0028-preserve-request-prefixes-on-effort-changes.md)). This applies only to supported GPT-6 models on the official OpenAI endpoint.
 
@@ -116,16 +116,17 @@ These actions change the beginning of the request, so the next request reuses le
 - **Changing the reasoning effort**, without the GPT-6 setting above.
 - **Turning provider search on or off in mixed mode** adds or removes the provider's search tool.
 - **Compaction** replaces the older history.
+- **Continuing a conversation from 1.1.x** upgrades its format. The first request afterwards may reuse less, because the rebuilt history can differ in insignificant fields ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)).
 - **Images** are left out of later requests, as described in step 5.
 - **Withdrawing a turn** removes that turn. The part of the conversation before it is unchanged.
 
-Quick Ask sends no cache-specific parameters. Whether a request is cached, for how long and at what price is up to the provider.
+Quick Ask sends one cache-specific parameter, and only to the official OpenAI endpoint: `prompt_cache_key`, set to the ID of the connection profile. It helps OpenAI route related requests to the same cache. It contains no note content and does not change what the request says. Whether a request is cached, for how long and at what price is up to the provider.
 
 ## How occupancy is estimated
 
 Quick Ask counts tokens locally with a model-independent estimator. After each request it compares the provider's reported input count with its own estimate for that exact request. Later estimates are corrected by that difference. The ring shows an exact number only when nothing has changed since the provider's count and no images are involved.
 
-Before a send, Quick Ask prices the whole request, including your draft and a reserve for the answer. Near the limit it may ask the provider for an exact input count, on endpoints that offer one. That count request sends the same content as the question would. If the request cannot fit even after compaction, Quick Ask refuses it before sending. Without a configured context window, the only signal is the provider rejecting a request as too long. Quick Ask then compacts once and retries.
+Before a send, Quick Ask prices the whole request, including your draft and a reserve for the answer. Near the limit it may ask the provider for an exact input count, on endpoints that offer one. That count request sends the same content as the question would. If the request cannot fit even after compaction, Quick Ask refuses it before sending. Without a configured context window, Quick Ask neither checks the size nor compacts automatically. If the provider rejects a request as too long, Quick Ask shows its message and keeps your question. Run `/compact`, then retry.
 
 The context window is a setting for each model; the [user guide](user-guide.md#model-connections-and-settings) gives its default. Set it to your provider's actual capacity, so the ring and compaction reflect it.
 

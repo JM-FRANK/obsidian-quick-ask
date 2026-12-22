@@ -13,6 +13,7 @@ Each record explains a design choice and its consequences. The numbers follow th
 - [ADR 0012 — Local conversation replay for Responses requests](0012-prefer-local-quick-ask-conversation-replay.md)
 - [ADR 0024 — Session edits as events between turns](0024-edit-session-history-and-request-configuration.md)
 - [ADR 0025 — Feature declarations for backward-compatible session data](0025-let-older-quick-ask-versions-ignore-or-view-newer-data.md)
+- [ADR 0026 — Provider-neutral session log and an in-house request layer](0026-store-sessions-as-a-neutral-event-log.md)
 - [ADR 0027 — Connection-specific history at request time](0027-project-history-for-the-target-connection.md)
 
 ## Models and request protocols
