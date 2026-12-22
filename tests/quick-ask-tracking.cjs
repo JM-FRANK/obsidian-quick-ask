@@ -12,7 +12,7 @@ const {
 const { renderTurn } = require('../src/quick-ask/prompt-renderer');
 
 // Context Diff Filtering and the tracked Context File model. Expected projection
-// strings below are written out by hand from the confirmed rules in spec.md.
+// strings below are written out by hand, independently of the production filter.
 
 // An in-memory stand-in for the environment's `vault` capability slice.
 function makeVault(files = {}) {

@@ -286,7 +286,7 @@ function renderExplorationNote({
   const entries = order === "depth-first" ? depthFirst(ordered) : ordered;
   const ids = exportBlockIds(entries, suffix);
   const markdown = [
-    // A sidebar exploration has no note to link back to (QA-064).
+    // A sidebar exploration has no note to link back to.
     (path ? ["> [!quote]", quoteText(root.text), ">", `> ${sourceLink(path, noteText, rootOffset, translate)}`]
       : ["> [!quote]", quoteText(root.text)]).join("\n"),
   ];

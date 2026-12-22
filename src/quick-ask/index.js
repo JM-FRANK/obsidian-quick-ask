@@ -293,8 +293,8 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     registrations.registerEditorExtension(dragExtension.extension);
     selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
       observeWindowDocuments, isEnabled: () => registered, transferExploration, explorationDrag,
-      // Sidebar messages are a second exploration source (QA-064). The
-      // exploration reads the log once and freezes its material (QA-063).
+      // Sidebar messages are a second exploration source. The
+      // exploration reads the log once and freezes its material.
       sidebar: {
         viewType,
         describe: (sessionId) => ({

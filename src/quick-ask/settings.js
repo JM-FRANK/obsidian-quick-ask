@@ -330,7 +330,7 @@ function applyQuickAskPatch(target, patch) {
       applied += 1;
     }
   }
-  // One-way (QA-071): once accepted, keeping the cached prefix on GPT-6 effort
+  // One-way (ADR 0028): once accepted, keeping the cached prefix on GPT-6 effort
   // changes stays on, so sessions never mix the two ways of changing effort.
   if (patch.effortUpdates === true && target.effortUpdates !== true) {
     target.effortUpdates = true;

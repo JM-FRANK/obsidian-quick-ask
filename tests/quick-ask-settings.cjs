@@ -238,7 +238,7 @@ test('image cache retention is global, defaults on, and accepts a false patch', 
 });
 
 
-test('the GPT-6 effort-update setting defaults off, turns on once and never back off (QA-071)', () => {
+test('the GPT-6 effort-update setting defaults off, turns on once and never back off', () => {
   const { applyQuickAskPatch } = require('../src/quick-ask/settings');
   const { isOfficialOpenAI } = require('../src/quick-ask/provider-adapter');
   const values = normalizeQuickAskSettings({});

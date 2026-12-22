@@ -226,7 +226,7 @@ class QuickAskView {
         remove: id => this.deleteSession(id),
       });
     });
-    // The exploration drawer handle (QA-065) is kept across header rebuilds.
+    // The exploration drawer handle is kept across header rebuilds.
     if (this.headerAccessory) header.appendChild(this.headerAccessory);
     const profile = ui.createEl(header, 'span', {
       cls: 'scholar-quick-ask-profile',

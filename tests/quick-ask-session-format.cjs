@@ -790,7 +790,7 @@ for (const protocol of ['responses','chat-completions']) {
     assert.equal((await f.runtime.configure(id,{model:'other'})).status,'committed');
   });
 
-  test(protocol+' empty truncation keeps pre-M1 accounting and replay behavior', async () => {
+  test(protocol+' empty truncation keeps 1.1.x accounting and replay behavior', async () => {
     const f = fixture(legacy(options),()=>cc ? chat({role:'assistant'},'length') : response([],true));
     await f.runtime.load(id);
     const answer = await f.runtime.send(id,'truncate');

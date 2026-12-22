@@ -660,7 +660,7 @@ test('legacy role inference is cached for rendering, uses final replayed config,
   h.runtime.forget(h.id);
 });
 
-test('GPT-6 effort changes stay request-level until the one-way setting is on (QA-071)', async () => {
+test('GPT-6 effort changes stay request-level until the one-way setting is on', async () => {
   const h = await setup();
   assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
   const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);

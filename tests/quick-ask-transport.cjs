@@ -4,8 +4,7 @@ const assert = require('node:assert/strict');
 
 // The Quick Ask transport is pure Node-compatible CommonJS. It receives the
 // `network` and `scheduler` capability slices and never reads a global fetch,
-// document, or window. Every behavioral rule asserted here comes from
-// .scratch/ai-sidebar-quick-ask/spec.md.
+// document, or window.
 const {
   normalizeError,
   buildRequestBody,
@@ -307,7 +306,7 @@ test('normalizeError reports abort, idle timeout, empty response, and protocol f
   assert.equal(protocol.retryable, false);
 });
 
-test('normalizeError is idempotent, and the exported retry budget matches the spec', () => {
+test('normalizeError is idempotent, and the exported retry budget is three attempts', () => {
   const once = normalizeError({ kind: 'empty', status: 200 });
   assert.deepEqual(normalizeError(once), once);
   assert.deepEqual([...RETRYABLE_CODES].sort(), ['EMPTY_RESPONSE', 'RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT']);

@@ -1585,7 +1585,7 @@ button.scholar-quick-ask-effort-trigger {
 }
 .scholar-quick-ask-explore-chip-close { flex: 0 0 auto; margin-inline-end: 2px; }
 
-/* Sidebar exploration drawer (QA-065): a round handle in the session header,
+/* Sidebar exploration drawer: a round handle in the session header,
    left of the role, like the pull of an old drawer. The drawer slides out
    from under the header, centred on the handle, over the conversation. */
 .scholar-quick-ask-view button.scholar-quick-ask-explore-handle {
@@ -2256,7 +2256,7 @@ button.scholar-quick-ask-effort-trigger {
   border-bottom: 1px solid currentColor;
   border-bottom-right-radius: 2px;
 }
-/* Selection Exploration transfer (QA-054). The pending row and the history
+/* Selection Exploration transfer. The pending row and the history
    card share one label: the note name, then a muted kind and size. A long
    name ends in an ellipsis so the kind and size always stay readable. */
 .scholar-quick-ask-transfer-icon {
