@@ -293,6 +293,8 @@ Quick Ask 免费，不需要 Quick Ask 账号。模型和搜索服务商可能�
 
 仅打开或启用侧栏不会提交笔记内容。插件没有遥测、分析、广告或开发者运营的后端，不会自行安装更新或在运行时下载可执行组件。你发送的数据适用服务商的保留与隐私政策。
 
+每次请求包含哪些内容、用量和缓存输入怎样计算，见[上下文与缓存](context-and-cache_zh.md)。
+
 #### 本地数据
 
 - `data.json` 保存偏好设置和**命名密钥的引用**，不保存 API 密钥本身；密钥来自 Obsidian 的密钥存储。
@@ -307,7 +309,7 @@ Quick Ask 免费，不需要 Quick Ask 账号。模型和搜索服务商可能�
 
 本仓库是由 Scholar Workbench 生成的独立发行仓库。功能和文档在上游源码项目中维护，再同步到这里。欢迎贡献，见[贡献指南](../CONTRIBUTING.md)和[维护说明](maintaining.md)。
 
-本地历史、模型切换和联网授权的设计依据见[架构决策记录](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr)（英文）。
+代码的组织方式见[架构概览](architecture.md)和[会话格式](session-format.md)（均为英文）。本地历史、模型切换和联网授权的设计依据见[架构决策记录](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr)（英文）。
 
 使用 **Node.js 22.12+** 构建和检查本地副本：
 

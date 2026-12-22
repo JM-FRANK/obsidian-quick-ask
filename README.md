@@ -84,6 +84,8 @@ Bring your own provider API access. Model and search fees are separate from this
 
 - [User guide](docs/user-guide.md) — selection exploration, model connections, roles, reasoning, images, search, compaction and backups.
 - [Provider search setup](docs/native-search.md) — supported endpoints and credentials.
+- [Context and cache](docs/context-and-cache.md) — what each request sends, and what affects usage and cached input.
+- [Architecture overview](docs/architecture.md) — how a question becomes a request, and where to start when changing the code.
 - [Architecture decisions](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr) — why Quick Ask stores conversations locally, how it switches models and how tools access files.
 - [Changelog](CHANGELOG.md) — changes included in each version.
 
