@@ -23,6 +23,8 @@ Add or update tests for behavior you change. A new test file goes in `tests/`, i
 
 Do not edit the generated files `upstream.json` and `.gitignore`. Some files under `release/quick-ask/` mirror a copy at the repository root, such as `README.md` and `docs/`. Edit the root copy only. New source files go in `src/quick-ask/` as `.js` or `.css`.
 
+Start with the [architecture overview](docs/architecture.md). It follows a question through the code and lists the modules and tests for each area. [Session format](docs/session-format.md) and [Context and cache](docs/context-and-cache.md) cover storage and request contents in detail.
+
 The [architecture decision records](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr) explain the design and its trade-offs. Edit published records directly in `docs/adr/`. The index is generated from their titles. Propose new decisions in an issue first.
 
 ## How changes are merged

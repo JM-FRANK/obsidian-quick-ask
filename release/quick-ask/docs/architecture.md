@@ -1,0 +1,110 @@
+# Quick Ask architecture
+
+This document explains how Quick Ask turns a question into a request and an answer, which module owns each step, and where to start when you change one. It describes Quick Ask 1.1.x.
+
+The [architecture decision records](adr/README.md) explain why the design is shaped this way. Two companion documents go deeper into specific topics:
+
+- [Session format](session-format.md) describes the conversation log on disk and the ways it is read back.
+- [Context and cache](context-and-cache.md) explains what each request sends and what affects prefix caching and usage.
+
+All source paths below are relative to the repository root.
+
+## Layers
+
+```mermaid
+flowchart TD
+  Host["Host plugin<br/>release/quick-ask/main.js"] --> Entry["Integration entry<br/>src/quick-ask/index.js"]
+  Entry --> Env["Capability slices<br/>environment.js"]
+  Entry --> View["Sidebar<br/>view.js"]
+  Entry --> Explore["Selection exploration<br/>selection-entry.js"]
+  View --> Runtime["Conversation runtime<br/>conversation.js"]
+  Runtime --> Store["Session store<br/>sessions.js, history-replay.js"]
+  Runtime --> Tracker["Context tracker<br/>tracking.js"]
+  Runtime --> Renderer["Prompt renderer<br/>prompt-renderer.js"]
+  Runtime --> Tools["Tools<br/>tool-loop.js, tool.js"]
+  Runtime --> Wire["Protocol and transport<br/>protocol.js, transport.js"]
+  Explore --> Wire
+```
+
+**Host.** Quick Ask ships in two plugins built from the same source ([ADR 0013](adr/0013-publish-quick-ask-from-one-upstream-source.md)). The standalone host, `release/quick-ask/main.js`, loads settings, builds the settings tab and starts the shared integration. Scholar Workbench has its own host. Everything under `src/quick-ask/` is shared.
+
+**Integration entry.** `src/quick-ask/index.js` registers the view, commands, ribbon icon, editor drag extension and selection exploration, but only on desktop with Quick Ask enabled. Turning the setting off removes every registration without a reload. It also owns the per-session context trackers, Vault event routing, export, import and deletion.
+
+**Capability slices.** `environment.js` is the only module that touches the Obsidian application. It hands the rest of the code plain capability objects for Vault access, plugin storage, secrets, the network, timers and the interface. Core modules such as `conversation.js`, `transport.js`, `tracking.js` and `sessions.js` receive these objects and never read `window`, `document`, global `fetch` or the `obsidian` module. This is what lets most tests run in plain Node.
+
+**Conversation runtime.** `conversation.js` runs turns. It keeps one live state per session, allows one running turn per session and limits how many run at once across sessions, writes every durable fact to the session log, and builds each request from local history.
+
+**Session store.** `sessions.js` keeps one append-only JSON Lines log per session and a small, rebuildable index ([ADR 0010](adr/0010-store-quick-ask-sessions-per-file.md)). `history-replay.js` rebuilds a session's in-memory state from its log. `session-editing.js` holds the pure projections over a log: effective records after withdrawal, cumulative usage, and the conversion of history for another connection.
+
+**Context tracker.** `tracking.js` owns the files and selections a user adds. It decides what the next question carries: a whole file the first time, a filtered diff after an edit, or a reference.
+
+**Prompt renderer.** `prompt-renderer.js` turns those additions into the `<quick_ask_context>` envelope and assembles the fixed instructions. Each turn records the renderer version it used.
+
+**Tools.** `tool-loop.js` executes the calls a model makes in one batch. `tool.js` implements the read-only `get-full-file` and `get-image` tools against session allowlists, through one queue shared by all sessions ([ADR 0021](adr/0021-share-tool-concurrency-without-per-question-call-limits.md)). Web search policy starts in `web-search.js`.
+
+**Protocol and transport.** `protocol.js` holds one descriptor per request protocol: Responses and Chat Completions. Each descriptor supplies message shapes, the request body, tool shapes and capability flags ([ADR 0016](adr/0016-support-chat-completions-by-explicit-selection.md)). `transport.js` runs one attempt: it sends the request, parses the stream, classifies failures and applies the retry policy. Protocol-specific wire adapters plug into this shared transport.
+
+**Presentation.** `view.js` is the sidebar. It captures the draft and renders projections the runtime publishes, but it never builds a request. Other presentation modules draw the conversation, the composer and the exploration popup.
+
+## A sidebar question, end to end
+
+The sidebar path touches most of the code. Following it once is the fastest way to orient yourself.
+
+1. **Submit.** The sidebar captures the draft: question text, `[[` references, dragged selections, images and any moved exploration. It reserves the session first, so a second send on the same session is refused before it can touch the context tracker.
+2. **Stage context.** The tracker reads each file that needs it and returns this question's additions in a fixed order: new files with their text, diffs for changed tracked files, renames and deletions, references and selections.
+3. **Validate and capture choices.** The runtime checks the session's connection and secret, then captures the reasoning effort and search authorization for this question. Later clicks do not affect a running turn ([ADR 0017](adr/0017-snapshot-request-reasoning-and-search-controls.md)). Attached images are read for this request only.
+4. **Price the request.** The runtime estimates the whole prospective request against the session's context window. Near the limit it may ask the provider for an exact input count. A request that cannot fit, even after compacting older history, is refused here.
+5. **Record the start.** The runtime appends `turn/started`, with the question, the staged additions, image paths, the captured choices, the connection snapshot and the original draft for withdrawal. If pricing found that older history must be compacted, compaction runs now, and the request is priced again.
+6. **Build and send.** The request is assembled from local history: instructions, tools, the history converted for the current connection, and the new turn's input. The transport sends it and reports stream events.
+7. **Acceptance.** When the provider signals that it accepted the request, the tracker commits the staged additions as sent context and starts tracking those files. The rendered input is appended to history and to the log as `item/input`. Before this point a failure changes nothing: the question stays retryable with the same staged context.
+8. **Stream.** Text and readable reasoning update the turn as they arrive. The runtime publishes projections for the view and saves the ordered presentation steps separately ([ADR 0022](adr/0022-replay-ordered-reasoning-and-tool-presentation.md)).
+9. **Tools.** If the completed attempt asks for tools, the tool loop executes the batch. Each call and result is appended to history and to the log, and a continuation request is sent within the same turn. This repeats until the model answers without tool calls.
+10. **Finish.** The runtime appends the assistant output, adds the turn's usage to the session total and writes `turn/finished` with the final state.
+
+A failure after acceptance keeps the partial answer and never resubmits on its own, so the same context is never accepted twice. A restart during a turn leaves `turn/started` without `turn/finished`. When the session next opens, that turn is marked interrupted and offered for an explicit retry.
+
+## A selection exploration
+
+Selection exploration is a separate path that shares only the transport, protocol descriptors and settings. Its modules are named `selection-*.js`. `selection-entry.js` registers the entry points: the editor context menu, the optional selection button and sidebar messages. `selection-exploration.js` runs the requests.
+
+Each exploration binds its own connection snapshot and builds every request from its source and the branch being continued. An exploration started from a sidebar message freezes the conversation's questions and answers once, when it starts.
+
+Explorations stay in memory and write nothing to disk. Moving one into a conversation adds it to the sidebar draft. It becomes part of the session only when the next question is accepted, like any other staged context.
+
+## Rules the code keeps
+
+These hold across the codebase. A change that breaks one usually needs a decision record first.
+
+- **Nothing is sent without a submitted question.** Opening the sidebar, enabling the plugin, selecting a model and replaying a log make no request. Model discovery runs only when the user saves connection details or asks for a refresh ([ADR 0019](adr/0019-manage-model-connections-as-provider-profiles.md)).
+- **The log is written before the answer is requested.** `turn/started` is durable before compaction or the generation request, and each later fact is appended as it happens. Earlier records are never changed. Edits are new events, and the first edit also upgrades the header ([ADR 0024](adr/0024-edit-session-history-and-request-configuration.md)).
+- **Requests come from local history.** Quick Ask does not rely on provider-side conversation state ([ADR 0012](adr/0012-prefer-local-quick-ask-conversation-replay.md)). Items keep the connection that produced them, and each request converts history for its target connection ([ADR 0027](adr/0027-project-history-for-the-target-connection.md)).
+- **One protocol per session.** The protocol is fixed when the session is created. No request probes for another protocol or switches after an error.
+- **Display data never drives requests.** Presentation steps, tool activity, usage pills and history windows are read only by the view. Replay, permissions and accounting use the canonical items and records.
+- **Tools are read-only and allowlisted.** `get-full-file` reads only files the user sent in this session, including the source note of a moved exploration, and `get-image` reads only images the session has authorized ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)). Neither can list, search or modify the Vault.
+- **Core modules stay host-free.** New behavior that needs Obsidian goes through a capability slice in `environment.js`.
+
+## Where to change what
+
+Start from the area you are changing. The modules listed are entry points; each one leads to the smaller modules it uses.
+
+| Area | Start in `src/quick-ask/` |
+|---|---|
+| Request protocols, streaming and retries | `protocol.js`, `transport.js` |
+| Turns: sending, tool rounds, recovery | `conversation.js` |
+| Session storage, replay and editing | `sessions.js`, `history-replay.js`, `session-editing.js` |
+| Context: tracked files, selections, the envelope and instructions | `tracking.js`, `prompt-renderer.js` |
+| Compaction, token estimates and usage | `compaction.js`, `tokens.js` |
+| Tools and web search | `tool.js`, `tool-loop.js`, `web-search.js` |
+| Connections, roles and settings | `settings.js`, `provider-profiles.js` |
+| Selection exploration | `selection-entry.js`, `selection-exploration.js` |
+| Sidebar and rendering | `view.js` |
+
+Most test suites are named after the module they cover, so `tests/quick-ask-tracking.cjs` covers `tracking.js`. Integration suites cover several modules together. To find every suite that loads a module, search the tests for its path:
+
+```sh
+grep -l "quick-ask/tracking" tests/quick-ask-*.cjs
+```
+
+`npm test` runs every suite in this repository. To run one, pass its file to Node, for example `node tests/quick-ask-tracking.cjs`.
+
+Some suites drive the sidebar through test doubles. The DOM suites, such as those for the sidebar view and the composer view, run only in the maintainer's main project, as [Compatibility and validation](compatibility.md#automated-evidence) describes. A change to that code is tested there when the pull request is imported.

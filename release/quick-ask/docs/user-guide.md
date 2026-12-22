@@ -285,6 +285,8 @@ Quick Ask is free and requires no Quick Ask account. Model and search providers 
 
 Opening or enabling the sidebar alone does not submit note content. The plugin has no telemetry, analytics, ads or developer-operated backend, and does not install updates or download executable components at runtime. Provider retention and privacy policies apply to the data you send.
 
+[Context and cache](context-and-cache.md) explains what each request contains and how usage and cached input are counted.
+
 #### Local data
 
 - `data.json` stores preferences and **references to named secrets**, not the API keys themselves; keys come from Obsidian's secret storage.
@@ -299,7 +301,7 @@ Opening or enabling the sidebar alone does not submit note content. The plugin h
 
 This repository is the standalone distribution generated from Scholar Workbench. Features and documentation are maintained in that upstream source project and synchronized here. Contributions are welcome; see the [contributing guide](../CONTRIBUTING.md) and the [maintainer workflow](maintaining.md).
 
-For the design behind local history, model switching and search permissions, see the [architecture decision records](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr).
+For how the code is organized, see the [architecture overview](architecture.md) and the [session format](session-format.md). For the design behind local history, model switching and search permissions, see the [architecture decision records](https://github.com/JM-FRANK/obsidian-quick-ask/tree/main/docs/adr).
 
 To build and check a local copy, use **Node.js 22.12+**:
 
