@@ -8,9 +8,9 @@ const { REASONING_LEVELS } = require("./reasoning");
 const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft } = require("./session-navigation");
 const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state");
 const { commandFromDraft } = require("./composer-commands");
-const { createScrollFollow } = require("./stream-presentation");
+const { createScrollFollow, jumpVisible } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
-const { normalizeDisplaySettings } = require("./settings");
+const { normalizeDisplaySettings, sessionContextWindow } = require("./settings");
 const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, questionFromInput, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
@@ -140,6 +140,7 @@ class QuickAskView {
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = null;
     this.closeSessionMenu?.();
+    this.closeOccupancyPanel();
     this.composer?.destroy?.();
     this.mounted = false;
     openViews.delete(this);
@@ -159,12 +160,14 @@ class QuickAskView {
       container,
       header: ui.createEl(container, "div", { cls: "scholar-quick-ask-header" }),
       conversation: ui.createEl(container, "div", { cls: "scholar-quick-ask-conversation" }),
+      jumpAnchor: ui.createEl(container, "div", { cls: "scholar-quick-ask-jump-anchor" }),
       pending: ui.createEl(container, "div", { cls: "scholar-quick-ask-pending" }),
       composer: ui.createEl(container, "div", { cls: "scholar-quick-ask-composer" }),
     };
     this.roots.history = ui.createEl(this.roots.conversation, "div", { cls: "scholar-quick-ask-history" });
     this.roots.history.addEventListener('quick-ask-render-layout', () => this.historyLayoutChanged());
     this.roots.live = ui.createEl(this.roots.conversation, "div", { cls: "scholar-quick-ask-live" });
+    this.mountJumpButton();
     this.mountScrollFollow();
     this.renderHeader();
     this.renderPending();
@@ -271,6 +274,7 @@ class QuickAskView {
       hasRetry: Boolean(stream) && this.messages.some(entry => entry.retry && entry.retry === this.lastSubmission),
     });
     if (this.scrollFollow.following) this.scrollToBottom();
+    this.roots.jump.classList.toggle("is-running", stream?.status === "running");
   }
 
   resetHistoryWindow() {
@@ -400,6 +404,7 @@ class QuickAskView {
     area.addEventListener("scroll", () => {
       this.scrollFollow.scroll({ top: area.scrollTop, height: area.scrollHeight, viewport: area.clientHeight });
       if (this.historyAnchor && !this.scrollFollow.following) this.captureHistoryAnchor();
+      this.refreshJumpButton();
       this.scheduleEarlierHistory();
     }, { passive: true });
     area.addEventListener("wheel", event => {
@@ -407,7 +412,10 @@ class QuickAskView {
       else if (event.deltaY > 0 && this.isNearBottom()) { this.scrollFollow.submit(); this.scheduleFollow(); }
     }, { passive: true });
     const owner = area.ownerDocument.defaultView;
-    this.scrollObserver = new owner.ResizeObserver(() => this.historyLayoutChanged());
+    this.scrollObserver = new owner.ResizeObserver(() => {
+      this.historyLayoutChanged();
+      this.refreshJumpButton();
+    });
     this.scrollObserver.observe(area);
     this.scrollObserver.observe(this.roots.history);
     this.scrollObserver.observe(this.roots.live);
@@ -452,7 +460,44 @@ class QuickAskView {
   closeTokenPanels() {
     for (const panel of this.tokenPanels ?? []) panel.hidden = true;
     this.conversationRenderer.closeUsagePanels();
+    this.closeOccupancyPanel();
+  }
+
+  // Dismisses like the model menu: pressing or focusing anything outside, or
+  // Escape. The action row is rebuilt while the panel is open, so the listeners
+  // look up the current panel and ring instead of holding on to old ones.
+  openOccupancyPanel() {
+    const doc = this.roots.container.ownerDocument;
+    const outside = event => {
+      const { occupancyPanel, occupancyButton } = this.roots;
+      if (!occupancyPanel.contains(event.target) && !occupancyButton.contains(event.target)) this.closeOccupancyPanel();
+    };
+    const escape = event => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault(); event.stopPropagation();
+      const ring = this.roots.occupancyButton;
+      const focused = this.roots.occupancyPanel.contains(doc.activeElement);
+      this.closeOccupancyPanel();
+      if (focused) ring.focus();
+    };
+    doc.addEventListener("pointerdown", outside, true);
+    doc.addEventListener("focusin", outside);
+    doc.addEventListener("keydown", escape, true);
+    this.stopOccupancyDismiss = () => {
+      doc.removeEventListener("pointerdown", outside, true);
+      doc.removeEventListener("focusin", outside);
+      doc.removeEventListener("keydown", escape, true);
+    };
+    this.occupancyPanelOpen = true;
+    this.roots.occupancyPanel.hidden = false;
+    this.roots.occupancyButton.setAttribute("aria-expanded", "true");
+  }
+
+  closeOccupancyPanel() {
+    this.stopOccupancyDismiss?.();
+    this.stopOccupancyDismiss = null;
     this.occupancyPanelOpen = false;
+    if (this.roots.occupancyPanel) this.roots.occupancyPanel.hidden = true;
     this.roots.occupancyButton?.setAttribute("aria-expanded", "false");
   }
 
@@ -469,7 +514,47 @@ class QuickAskView {
       area.classList.remove("is-history-anchored");
       area.scrollTop = area.scrollHeight;
       this.scrollFollow.positioned(area.scrollTop);
+      this.roots.jump.classList.remove("is-visible");
     }
+  }
+
+  mountJumpButton() {
+    const button = this.ui.createEl(this.roots.jumpAnchor, "button", { cls: "scholar-quick-ask-jump", attributes: { type: "button" } });
+    this.ui.setIcon(button, "arrow-down");
+    this.ui.setTooltip(button, this.t(this.getSettings(), "sidebar.jumpToLatest"), { placement: "top" });
+    // A mouse click leaves the focus, and a half-typed question, where it is.
+    button.addEventListener("mousedown", event => event.preventDefault());
+    button.addEventListener("click", () => this.jumpToLatest());
+    this.roots.jump = button;
+  }
+
+  // Reads layout, so call it only where layout is already settled: scroll and
+  // resize callbacks, never the per-frame streaming paint.
+  refreshJumpButton() {
+    const area = this.roots.conversation, button = this.roots.jump;
+    button.classList.toggle("is-visible", jumpVisible(button.classList.contains("is-visible"), {
+      following: this.scrollFollow.following,
+      distance: area.scrollHeight - area.scrollTop - area.clientHeight,
+    }));
+  }
+
+  // Scrolls a short way smoothly and jumps a long way at once. Following
+  // resumes right away, so content that arrives meanwhile is not missed.
+  jumpToLatest() {
+    const area = this.roots.conversation, button = this.roots.jump;
+    const owner = area.ownerDocument.defaultView;
+    const distance = area.scrollHeight - area.scrollTop - area.clientHeight;
+    this.scrollFollow.submit();
+    // The button is about to hide; keyboard focus continues in the input.
+    if (area.ownerDocument.activeElement === button) this.composer?.focus?.();
+    if (distance > area.clientHeight * 1.5 || owner.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      this.scrollToBottom();
+      return;
+    }
+    this.historyAnchor = null;
+    area.classList.remove("is-history-anchored");
+    button.classList.remove("is-visible");
+    area.scrollTo({ top: area.scrollHeight, behavior: "smooth" });
   }
 
   // Streaming projections arrive at most once per animation frame, so the DOM
@@ -1004,9 +1089,8 @@ class QuickAskView {
     compact.addEventListener("click", () => { void this.compactContext(); });
     ui.createEl(actions, "small", { cls: "scholar-quick-ask-compact-hint", text: this.t(this.getSettings(), "compaction.actionHint") });
     ring.addEventListener("click", () => {
-      panel.hidden = !panel.hidden;
-      this.occupancyPanelOpen = !panel.hidden;
-      ring.setAttribute("aria-expanded", String(!panel.hidden));
+      if (this.occupancyPanelOpen) this.closeOccupancyPanel();
+      else this.openOccupancyPanel();
     });
     this.registerTokenPanel(panel);
   }
@@ -1267,8 +1351,7 @@ class QuickAskView {
     this.occupancy = snapshot.occupancy;
     this.sessionUsage = snapshot.sessionUsage ?? 0;
     this.usage = snapshot.turnUsage ?? null;
-    const config = this.getConfig?.(this.activeSessionId) ?? {};
-    this.capacityTokens = config.contextWindowTokens ?? null;
+    this.capacityTokens = sessionContextWindow(snapshot.config, this.getSettings()?.quickAsk);
     this.composition = snapshot.price?.components
       ? {
         instructions: snapshot.price.components.instructions,
@@ -1718,11 +1801,12 @@ class QuickAskView {
   openModelMenu(anchor) {
     if (!this.canConfigure()) return;
     const sessionId = this.activeSessionId, config = this.runtime.snapshot(sessionId).config;
-    const choices = modelChoices(this.getSettings()?.quickAsk, config.protocol ?? "responses", this.t(this.getSettings(), "providers.default"));
+    const settings = this.getSettings();
+    const choices = modelChoices(settings?.quickAsk, config.protocol ?? "responses", this.t(settings, "providers.default"), settings?.language);
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = this.ui.modelMenu(anchor, [
       { label: this.t(this.getSettings(), "providers.chooseModel"), entries: choices.map(choice => ({
-        label: choice.label, current: choice.config.baseUrl === config.baseUrl && choice.model === config.model && choice.config.secretId === config.secretId,
+        label: choice.label, detail: choice.detail, current: choice.config.baseUrl === config.baseUrl && choice.model === config.model && choice.config.secretId === config.secretId,
         choose: () => { if (sessionId === this.activeSessionId) void this.configureSession(choice.config); },
       })) },
       { label: this.t(this.getSettings(), "reasoning.effort"), entries: this.runtime.availableReasoningEfforts(sessionId).map(value => ({

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.3
+
+### Added
+
+- GPT-6.3 Astra can use the model provider's web search. On the official OpenAI address, its menu no longer offers **Off**, which the model does not accept.
+- When you scroll up in a sidebar conversation, a round arrow button appears above the input. Click it to return to the latest message and follow new content again. A small dot on it means an answer is still arriving.
+- The sidebar and selection exploration model menus show each model's context window and mark the 200K default. A cleared window has no label.
+
+### Changed
+
+- Changing a model's context window updates the sidebar ring immediately. Existing conversations on that connection use the new window from the next question. A question already in progress keeps its original window.
+- The context usage panel opened from the ring in the input area now closes when you click elsewhere or press Esc. Previously only the ring closed it.
+- Refreshing the model list updates provider-supplied windows and preserves values you entered or cleared. Manually added models start at 200K instead of inheriting the previous model's window.
+- Quick Ask now prompts the model to use clickable wikilinks when mentioning notes or headings from your context in sidebar answers and explorations.
+
 ## 1.1.2 — Exploration transfers and note links
 
 ### Added

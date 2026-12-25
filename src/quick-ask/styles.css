@@ -541,6 +541,68 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-read-only-icon { display: flex; flex: none; margin-top: 2px; }
 .scholar-quick-ask-read-only-icon svg { width: 13px; height: 13px; }
 
+/* Floats over the end of the conversation without taking space. The anchor sits
+   above the pending cards, so the button moves up with them. */
+.scholar-quick-ask-jump-anchor {
+  position: relative;
+  z-index: 3;
+  flex: none;
+  height: 0;
+}
+.scholar-quick-ask-view button.scholar-quick-ask-jump {
+  position: absolute;
+  right: 34px; /* the send button's right edge */
+  bottom: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28.8px;
+  height: 28.8px;
+  min-width: 28.8px;
+  padding: 5px;
+  margin: 0;
+  border: 1px solid color-mix(in oklch, var(--text-normal) 12%, var(--background-primary));
+  border-radius: 50%;
+  background: linear-gradient(180deg, rgb(255 255 255 / 12%), transparent), color-mix(in oklch, var(--text-normal) 4%, var(--background-primary));
+  color: var(--text-muted);
+  box-shadow: 0 2px 6px var(--background-modifier-box-shadow), inset 0 1px 0 rgb(255 255 255 / 14%);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(6px);
+  transition: opacity 140ms ease, transform 140ms ease, visibility 0s linear 140ms;
+}
+.scholar-quick-ask-view button.scholar-quick-ask-jump.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: opacity 140ms ease, transform 140ms ease, visibility 0s;
+}
+.scholar-quick-ask-view button.scholar-quick-ask-jump:hover {
+  color: var(--text-normal);
+  box-shadow: 0 3px 8px var(--background-modifier-box-shadow), inset 0 1px 0 rgb(255 255 255 / 22%);
+}
+.scholar-quick-ask-view button.scholar-quick-ask-jump:active { transform: translateY(1px); }
+.scholar-quick-ask-view button.scholar-quick-ask-jump:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 2px; }
+.scholar-quick-ask-jump svg { width: 16px; height: 16px; }
+/* An answer is arriving below: the process row's pulsing dot, on the rim. */
+.scholar-quick-ask-jump.is-running::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  box-shadow: 0 0 0 2px var(--background-primary);
+  animation: scholar-quick-ask-process-pulse 1.8s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .scholar-quick-ask-view button.scholar-quick-ask-jump,
+  .scholar-quick-ask-view button.scholar-quick-ask-jump.is-visible { transition: none; }
+  .scholar-quick-ask-jump.is-running::after { animation: none; }
+}
+
 .scholar-quick-ask-pending {
   display: flex;
   flex-direction: column;
@@ -1063,6 +1125,16 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-model-menu-check { flex: 0 0 1em; color: var(--interactive-accent); }
 .scholar-quick-ask-model-menu-list button[aria-checked="false"] .scholar-quick-ask-model-menu-check { visibility: hidden; }
 .scholar-quick-ask-model-menu-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The context window lines up at the right edge and never squeezes out. */
+.scholar-quick-ask-model-menu-detail {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.scholar-quick-ask-model-menu-list button:is(:hover, :focus-visible, [aria-checked="true"]) .scholar-quick-ask-model-menu-detail { color: var(--text-muted); }
 @media (pointer: coarse) {
   .scholar-quick-ask-model-menu-list button { min-height: 38px; }
 }

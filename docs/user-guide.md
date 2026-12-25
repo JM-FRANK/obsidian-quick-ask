@@ -58,13 +58,14 @@ A **model connection** is a Base URL, an API secret and the models behind them. 
 
 - **Base URL preset** fills the official OpenAI or DeepSeek address. If a preset changes the address, select the API secret again.
 - **Request protocol** must be chosen explicitly to match your service. For a compatible `/v1` endpoint, enter the Base URL without `/responses` or `/chat/completions`. Quick Ask never switches protocols on its own after an error.
-- **Context window** is stored per model and defaults to **200K tokens**. Set it to your service's actual capacity.
+- **Context window** is stored per model. Quick Ask uses the value you enter, then the provider's value if available, then **200K tokens**. Manually added models start at 200K. Refreshing the list preserves any value you entered, including 200K. Clearing the field disables proactive compaction and keeps the field blank on refresh.
+- The sidebar and selection exploration model menus show the window beside each model, such as **1M** or **200K (default)**. Cleared windows have no label.
 - **Model lists**: once both address and secret are set, editing either one requests the model list, and **Refresh models** requests it again. Opening settings, selecting a saved connection or restarting never does. The request sends no note content. A listed model is not guaranteed to work for generation, and you can type a model ID by hand.
 
 Details:
 
 - Settings are organized into **General**, **Selection exploration**, **Model connections**, **System roles**, **Web search**, **Appearance** and **Data and backups**.
-- Settings changes do not reach existing conversations: a conversation keeps the configuration it was created or switched with. Removing a connection does not change saved conversations either.
+- Editing or deleting a connection in settings leaves each conversation's address, secret reference, model and protocol unchanged. Changing the context window updates the sidebar ring immediately. Existing conversations use the new window from the next question, even after a restart. A question in progress keeps its original window. If Quick Ask cannot match a single connection with that model, it uses the window saved in the conversation.
 - Single-connection settings from older versions move into a default connection.
 - File, image and web-search tools share one concurrency limit across all conversations, set in **General** (default 3, range 1–10). Calls in the same batch can run in parallel, and results return in the model's original order. There is no limit on calls per question.
 
@@ -155,7 +156,13 @@ Details:
 
 In **Appearance**, adjust user/assistant bubble colors, text size and paragraph spacing. Drag the top edge of the input to resize it. Quick Ask leaves room at the bottom when a status bar overlaps its pane, unless the theme already does.
 
+#### Return to the latest message
+
+When you scroll up in a sidebar conversation, a round arrow button appears above the input. Click it to return to the latest message and follow new content again. A small dot on the button means an answer is still arriving below.
+
 #### Links to notes
+
+When an answer mentions a note or heading from your context, Quick Ask prompts the model to use a wikilink with the full path from the Vault root.
 
 Links to notes in answers, explorations and moved exploration cards work like links in Obsidian's reading view. Click to open the note; Ctrl/Cmd-click or middle-click opens it in a new tab. Hover for a page preview (by default with Ctrl/Cmd held; change this under **Page preview** for Quick Ask). Right-click for the link menu, or drag the link into a note to insert it. A link to a note that does not exist looks as it does in reading view; clicking it shows a notice instead of creating the note.
 

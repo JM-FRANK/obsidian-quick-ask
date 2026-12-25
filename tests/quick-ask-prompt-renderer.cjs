@@ -16,10 +16,10 @@ const {
 // model. Expected values are literal contracts, including historical golden
 // instructions; none are recomputed using the production renderer.
 
-test('the default rendering keeps the original version 1 bytes and the latest version is 10', () => {
+test('the default rendering keeps the original version 1 bytes and the latest version is 11', () => {
   // Version 1 stays reachable for callers that predate the line-numbering
   // follow-up; new requests select the latest explicitly.
-  assert.equal(RENDERER_VERSION, 10);
+  assert.equal(RENDERER_VERSION, 11);
   const legacy = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 1 });
   assert.equal(legacy[0].content[0].text.includes('1 | alpha'), false);
   const latest = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 2 });
@@ -426,7 +426,7 @@ test('opening and manager-driven refresh preserve defaults with eager control ca
 test('renderer 4 appends the requested default role rule and preserves custom roles', () => {
   const sentence = 'Unless explicitly requested by the user, you must not include any line-number-related information in your responses.';
   const { DEFAULT_ROLE_INSTRUCTIONS } = require('../src/quick-ask/prompt-renderer');
-  assert.equal(RENDERER_VERSION, 10);
+  assert.equal(RENDERER_VERSION, 11);
   assert.equal(DEFAULT_ROLE_INSTRUCTIONS, `${expectedRole} ${sentence}`);
   const instructions = buildInstructions({ rendererVersion: 4 });
   assert.ok(instructions.includes(`${expectedRole} ${sentence}`));
@@ -531,4 +531,34 @@ test('renderer 10 switches web search by history messages and keeps renderer 9 b
   assert.equal(latest.includes('Without a declared search tool'), false);
   assert.ok(buildInstructions({ rendererVersion: 9 }).startsWith('When a web search tool is declared'));
   assert.equal(buildInstructions({ rendererVersion: 10 }).slice(latest.indexOf('\n')), buildInstructions({ rendererVersion: 9 }).slice(buildInstructions({ rendererVersion: 9 }).indexOf('\n')));
+});
+
+test('renderer 11 replaces only the citation sentence for default and custom roles', () => {
+  const { protocolFor } = require('../src/quick-ask/protocol');
+  const rule = 'Quick Ask renders Obsidian wikilinks as clickable links with page previews. When you mention a Vault file, link it by its exact Vault-relative path: `[[folder/note.md]]`, `[[folder/note.md#Heading]]` for a section, or `[[folder/note.md|label]]` for a shorter label (write `\\|` inside tables). Link only to paths and headings that appear in the provided context, and do not put links in code formatting.';
+  for (const customSystemPrompt of ['', 'Custom role.']) {
+    const previous = buildInstructions({ rendererVersion: 10, customSystemPrompt });
+    assert.ok(previous.includes('Diffs use their own hunk coordinates. Cite source paths when useful.\n\n'));
+    const expected = previous.replace('Cite source paths when useful.', rule);
+    const current = buildInstructions({ rendererVersion: 11, customSystemPrompt });
+    assert.equal(current, expected);
+    for (const protocol of ['responses', 'chat-completions']) {
+      const body = protocolFor({ protocol }).buildRequestBody({ model: 'm', instructions: current, input: [] });
+      assert.equal(messageText((body.input ?? body.messages)[0]), expected);
+    }
+  }
+});
+
+test('renderer 11 keeps renderer 10 Context bytes for every mutation kind', () => {
+  const path = 'folder/my note.md';
+  const mutations = [
+    { kind: 'file', path, text: '# Heading\r\nSome text' },
+    { kind: 'diff', path, diff: '@@ -2 +2 @@\n-Some text\n+Other text' },
+    { kind: 'renamed', oldPath: 'old.md', newPath: 'new.md' },
+    { kind: 'deleted', path: 'deleted.md' },
+    { kind: 'reference', path },
+    { kind: 'selection', path, text: 'text', startLine: 2, startUnit: 2, lineOrigin: 'current' },
+    { kind: 'exploration', path, position: { startLine: 2, startUnit: 1 }, turns: [{ quote: 'Other', answer: 'Answer' }] },
+  ];
+  assert.equal(renderContextEnvelope(mutations, { rendererVersion: 11 }), renderContextEnvelope(mutations, { rendererVersion: 10 }));
 });

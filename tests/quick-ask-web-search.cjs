@@ -236,7 +236,7 @@ test('provider search execution is explicitly chosen and never overrides the web
 
 test('official GPT-6 Sol and Astra models route to provider-executed search',()=>{
  const {serverSearch}=require('../src/quick-ask/provider-adapter');
- for(const model of ['gpt-6-astra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.2-astra','gpt-6.2-sol-2026-11-01'])
+ for(const model of ['gpt-6-astra','gpt-6.1-sol','gpt-6.2-sol','gpt-6.2-astra','gpt-6.2-sol-2026-11-01','gpt-6.3-astra'])
   assert.deepEqual(serverSearch({baseUrl:'https://api.openai.com/v1',model}),{provider:'openai',tool:{type:'web_search'}},model);
  assert.equal(searchRoute(true,{provider:'server'},{baseUrl:'https://api.openai.com/v1',model:'gpt-6.2-sol'}).kind,'server');
 });

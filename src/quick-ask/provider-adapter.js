@@ -6,7 +6,7 @@ const { responsesServerSearchTool } = require("./transport");
 // choices until we have evidence about the capabilities they expose.
 const OPENAI_URLS = new Set([BASE_URL_PRESETS.OpenAI]);
 const DEEPSEEK_URLS = new Set([BASE_URL_PRESETS.DeepSeek, `${BASE_URL_PRESETS.DeepSeek}/v1`]);
-const OPENAI_GPT6_MODELS = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]);
+const OPENAI_GPT6_MODELS = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]);
 const KNOWN_REASONING_EFFORTS = [
   // Official reasoning models that reject `none`.
   { urls: OPENAI_URLS, models: OPENAI_GPT6_MODELS,
@@ -89,7 +89,7 @@ function serverSearch(config = {}) {
       : { provider: 'google', chatSearch: 'google-search' };
   }
   if (protocol !== 'responses') return null;
-  if (/^(?:openai\/)?(gpt-(4\.1|4o|5)(?:[.-]|$)|gpt-6(?:-astra|\.1-sol|\.2-(?:sol|astra))(?:$|-)|o[34](?:-|$))/.test(model))
+  if (/^(?:openai\/)?(gpt-(4\.1|4o|5)(?:[.-]|$)|gpt-6(?:-astra|\.1-sol|\.2-(?:sol|astra)|\.3-astra)(?:$|-)|o[34](?:-|$))/.test(model))
     return { provider: 'openai', tool: responsesServerSearchTool('openai') };
   if (/^(?:x-ai\/)?grok-4(?:[.-]|$)/.test(model))
     return { provider: 'xai', tool: responsesServerSearchTool('xai') };

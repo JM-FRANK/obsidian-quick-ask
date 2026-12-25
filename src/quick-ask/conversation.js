@@ -91,6 +91,14 @@ function createConversation(options) {
   function searchConfig(state) {
     return { ...state.config, providerSearchMode: providerSearchMode(state.config, getSettings()?.quickAsk) };
   }
+  // Freeze the window from the first staging read through retries and tool calls.
+  // Only undefined means idle. A null window disables proactive compaction.
+  function requestCapacity(state) {
+    if (state.staging) return state.staging.capacity;
+    if (state.requestCapacity !== undefined) return state.requestCapacity;
+    return sessionContextWindow(state.config, getSettings()?.quickAsk);
+  }
+
   // The route search would take if enabled, which decides the tool surface.
   function configuredSearchRoute(state) {
     return searchRoute(true, normalizeSearchSettings(getSettings()?.quickAsk?.webSearch), searchConfig(state));
@@ -415,7 +423,7 @@ function createConversation(options) {
     const merged = normalizeQuickAskSettings({
       ...normalizeQuickAskSettings(getSettings()?.quickAsk),
       ...config,
-      // A session keeps its own snapshot; only a missing field falls back.
+      contextWindowTokens: requestCapacity(state),
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       ...(config.model ? { model: config.model } : {}),
       ...(config.secretId ? { secretId: config.secretId } : {}),
@@ -432,8 +440,7 @@ function createConversation(options) {
   // report which pending Context Files occupy the most estimated tokens.
   function priceLocalRequest(state, { question = "", additions = [], rendererVersion = RENDERER_VERSION, inputItems = null, ...staged }) {
     rendererVersion = RENDERER_VERSION;
-    const settings = normalizeQuickAskSettings(state.config ?? getSettings()?.quickAsk);
-    const budget = capacityBudget(settings.contextWindowTokens, { reserveTokens: RESERVE });
+    const budget = capacityBudget(requestCapacity(state), { reserveTokens: RESERVE });
     const items = inputItems ?? requestInput(state, { question, additions, rendererVersion, ...staged, localReplay: true }).input;
     const imageKeys = state.imageToolResults.keys(items);
     const price = priceProspectiveRequest({
@@ -445,14 +452,14 @@ function createConversation(options) {
     const estimatedInput = price.total - price.components.reserve;
     const transientImages = !staged.accepted && !staged.continuation ? staged.images?.length ?? 0 : 0;
     const occupancy = calibratedOccupancy(state.occupancyAnchor, estimatedInput, imageKeys, transientImages);
-    return { settings, budget, price, occupancy, estimatedInput,
+    return { budget, price, occupancy, estimatedInput,
       measurement: { localTokens: estimatedInput, imageKeys, transientImages } };
   }
 
   function committedPrice(state) {
     if (state.readOnly) return { price: null, occupancy: null };
     const references = state.compactedSurface ? JSON.stringify(trackedFileReferences(state)) : null;
-    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references];
+    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references, requestCapacity(state)];
     if (!state.committedPriceCache || key.some((value, index) => value !== state.committedPriceCache.key[index])) {
       state.committedPriceCache = { key, value: priceLocalRequest(state, {}) };
     }
@@ -465,7 +472,7 @@ function createConversation(options) {
   async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [], explorations = [] }) {
     if (state.readOnly) return { blocked: true };
     const local = priceLocalRequest(state, { question, additions, rendererVersion, images, explorations });
-    const { settings, budget, price } = local;
+    const { budget, price } = local;
     let { occupancy } = local;
     if (!budget.configured) return { blocked: false, needsCompaction: false, price, occupancy };
 
@@ -474,7 +481,7 @@ function createConversation(options) {
     if (nearLimit && protocolFor(state.config).inputTokens && !state.inputTokensUnsupported) {
       const exact = await requestInputTokens({
         network: environment.network,
-        baseUrl: state.config?.baseUrl ?? settings.baseUrl,
+        baseUrl: state.config?.baseUrl ?? normalizeQuickAskSettings(getSettings()?.quickAsk).baseUrl,
         apiKey: resolveApiKey(state),
         body: (await buildModelBody(state, { question, additions, rendererVersion, images, explorations }, state.activeController?.signal)).body,
         signal: state.activeController?.signal,
@@ -498,7 +505,7 @@ function createConversation(options) {
     if (exceedsCapacity && !needsCompaction) {
       return {
         status: "capacity", blocked: true, exact: exactInput !== null,
-        error: { code: "CAPACITY", message: "Context cannot fit with the answer reserve. Remove context files or use a new session with a larger context window." },
+        error: { code: "CAPACITY", message: "Context cannot fit with the answer reserve. Remove context files or increase the context window in settings." },
         price, occupancy, budget, contributors: largestContributors(additions, price),
       };
     }
@@ -530,6 +537,7 @@ function createConversation(options) {
     const validation = validateForSend(state);
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
     const controller = createAbortController(environment.network);
+    state.requestCapacity = validation.settings.contextWindowTokens;
     state.preparing = true;
     state.manualCompacting = true;
     state.requestEffort = reasoningEffort(sessionId);
@@ -543,6 +551,7 @@ function createConversation(options) {
     })();
     try { return await state.task; }
     finally {
+      state.requestCapacity = undefined;
       state.preparing = false;
       state.manualCompacting = false;
       state.activeController = null;
@@ -553,7 +562,7 @@ function createConversation(options) {
   async function compactSession(state, { reason = "pressure", fallbackOnly = false } = {}) {
     if (state.readOnly) return { status: "read-only" };
     if (!isEnabled() || state.activeController?.signal.aborted) return { status: "aborted" };
-    const budget = capacityBudget(state.config?.contextWindowTokens, { reserveTokens: RESERVE });
+    const budget = capacityBudget(requestCapacity(state), { reserveTokens: RESERVE });
     const capacity = budget.configured ? budget.capacity : 0;
     // Tracked file references are reintroduced in stable first-added order
     // and are deliberately outside the retained-tail budget.
@@ -755,6 +764,7 @@ function createConversation(options) {
     const abort = () => controller.abort();
     externalSignal?.addEventListener?.("abort", abort, { once: true });
     if (externalSignal?.aborted) abort();
+    state.requestCapacity = validation.settings.contextWindowTokens;
     state.preparing = true;
     state.activeController = controller;
     const prepareAndRun = async () => {
@@ -786,10 +796,10 @@ function createConversation(options) {
       state.usage = createTurnUsage();
       state.usageSamples = [];
       state.pendingMutations = stagedAdditions;
-      const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
+      const turn = { turnId, config: { ...state.config, contextWindowTokens: state.requestCapacity }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
       state.turn = turn;
       state.contextProjection.beginTurn(stagedAdditions, rendererVersion);
-      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: { ...state.config }, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion });
+      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: turn.config, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion });
       // Read the current toggle here so a manual change made during preflight
       // cannot be overwritten by consuming this question's one-shot permission.
       if ((state.searchRevision ?? 0) === searchRevision) {
@@ -828,6 +838,7 @@ function createConversation(options) {
       if (controller.signal.aborted && state.turn?.controller !== controller) return { status: "stopped", accepted: false };
       throw error;
     } finally {
+      state.requestCapacity = undefined;
       state.preparing = false;
       state.activeController = null;
       externalSignal?.removeEventListener?.("abort", abort);
@@ -941,7 +952,7 @@ function createConversation(options) {
       // Without a configured capacity, a provider-reported context-window
       // overflow is the only signal: compact once, then retry the unchanged
       // request exactly once. A second overflow keeps the question retryable.
-      const capacityConfigured = capacityBudget(sessionContextWindow(state.config, getSettings()?.quickAsk)).configured;
+      const capacityConfigured = capacityBudget(requestCapacity(state)).configured;
       if (error.code === "CONTEXT_OVERFLOW" && !capacityConfigured && !state.overflowRecoveryDone) {
         state.overflowRecoveryDone = true;
         const compaction = await compactSession(state, { reason: "overflow" });
@@ -996,7 +1007,7 @@ function createConversation(options) {
       onCallEnd: (call, index, value) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index),
         status: value.ok ? 'complete' : signal?.aborted ? 'cancelled' : 'failed', summary: toolSummary(call.name, value) }) : undefined,
       normalizePath: (path) => environment.vault.normalizePath(path),
-      fitsInContext: (path) => getContextBudget(path, state.sessionId) !== false,
+      fitsInContext: (path) => getContextBudget(path, state.sessionId, requestCapacity(state)) !== false,
       signal,
       search: turn.searchEnabled && state.requestSearch?.kind !== "off" ? async query => {
         let route = state.requestSearch;
@@ -1363,6 +1374,7 @@ function createConversation(options) {
     let finish;
     const reservation = {
       done: new Promise(resolve => { finish = resolve; }),
+      capacity: requestCapacity(state),
       consumed: false,
       stagedEntry: null,
       controller: createAbortController(environment.network),

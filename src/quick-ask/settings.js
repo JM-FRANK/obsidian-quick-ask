@@ -2,7 +2,7 @@ const { DEFAULT_TOOL_CONCURRENCY, normalizeToolConcurrency } = require('./tool-s
 const { normalizeProfiles, applyProfileAction, activeProfile } = require("./profiles");
 const { normalizeSearchSettings } = require("./web-search");
 const { DEFAULT_LANGUAGE, LANGUAGES, t } = require("./i18n");
-const { DEFAULT_CONTEXT_WINDOW_TOKENS, CONNECTION_FIELDS, normalizeProviderProfiles, providerValues, providerPatch, activeProvider } = require('./provider-profiles');
+const { DEFAULT_CONTEXT_WINDOW_TOKENS, CONNECTION_FIELDS, normalizeProviderProfiles, providerValues, providerPatch, activeProvider, selectedModel, providerForConnection } = require('./provider-profiles');
 const { REASONING_LEVELS } = require("./reasoning");
 const DISPLAY_FIELDS = {
   fontSize: { default: 14, min: 12, max: 24, step: 1 },
@@ -172,6 +172,11 @@ function normalizeQuickAskSettings(saved) {
   // Preserve explicit legacy-field edits from older clients/imports. Catalog
   // actions always publish these compatibility fields atomically.
   const legacyPatch = Object.fromEntries(CONNECTION_FIELDS.filter(key => Object.hasOwn(saved, key)).map(key => [key, values[key]]));
+  // Reading the compatibility mirror must not turn a discovered or default window into a user edit.
+  const current = selectedModel(catalog.providerProfiles.find(profile => profile.id === catalog.activeProviderProfileId));
+  if ((legacyPatch.model ?? current.id) === current.id && legacyPatch.contextWindowTokens === current.contextWindowTokens) {
+    delete legacyPatch.contextWindowTokens;
+  }
   return { ...values, ...providerPatch({ ...values, ...catalog }, legacyPatch) };
 }
 
@@ -208,12 +213,13 @@ function validateQuickAskSettings(settings) {
   return { valid: Object.keys(errors).length === 0, errors, values };
 }
 
-// The immutable per-session configuration snapshot. Later setting changes
-// affect new sessions only.
-// A session's capacity comes from its snapshot. An explicit null there means
-// the user cleared it, so fall back to current settings only when the
-// snapshot has no capacity field at all.
+// Only a listed model on the session's own connection can replace its snapshot.
+// A cleared window is a value, including when falling back to an older snapshot.
 function sessionContextWindow(config, quickAsk) {
+  if (quickAsk?.providerProfiles?.length) {
+    const model = providerForConnection(config, quickAsk)?.models.find(item => item.id === config.model);
+    if (model) return model.contextWindowTokens;
+  }
   if (config && Object.hasOwn(config, "contextWindowTokens")) return config.contextWindowTokens;
   return normalizeQuickAskSettings(quickAsk).contextWindowTokens;
 }

@@ -9,12 +9,16 @@ const CONNECTION_FIELDS = ['baseUrl', 'secretId', 'protocol', 'model', 'contextW
 const cleanUrl = value => typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
 const capacity = value => value == null || value === '' ? null : Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : null;
 
-function modelConfig(model = {}, fallback = {}) {
+function modelConfig(model = {}) {
+  const contextWindowTokens = Object.hasOwn(model, 'contextWindowTokens')
+    ? capacity(model.contextWindowTokens) : DEFAULT_CONTEXT_WINDOW_TOKENS;
   return {
     id: typeof model.id === 'string' ? model.id.trim() : '',
-    protocol: typeof model.protocol === 'string' ? model.protocol : fallback.protocol ?? 'responses',
-    contextWindowTokens: Object.hasOwn(model, 'contextWindowTokens') ? capacity(model.contextWindowTokens)
-      : Object.hasOwn(fallback, 'contextWindowTokens') ? capacity(fallback.contextWindowTokens) : DEFAULT_CONTEXT_WINDOW_TOKENS,
+    protocol: typeof model.protocol === 'string' ? model.protocol : 'responses',
+    contextWindowTokens,
+    contextWindowSource: model.contextWindowSource === 'user' || contextWindowTokens === null ? 'user'
+      : model.contextWindowSource === 'provider' ? 'provider'
+      : contextWindowTokens === DEFAULT_CONTEXT_WINDOW_TOKENS ? 'default' : 'user',
   };
 }
 
@@ -105,12 +109,13 @@ function applyProviderAction(saved, action) {
     } else if (action.type === 'model-add') {
       const id = String(action.modelId ?? '').trim();
       if (!id) throw new Error('providers.modelMissing');
-      if (!profile.models.some(model => model.id === id)) profile.models.push(modelConfig({ id }, selectedModel(profile)));
+      if (!profile.models.some(model => model.id === id)) profile.models.push(modelConfig({ id, protocol: selectedModel(profile).protocol }));
       profile.selectedModelId = id;
     } else if (action.type === 'model-edit') {
       const model = profile.models.find(item => item.id === action.modelId);
       if (!model) throw new Error('providers.modelMissing');
       Object.assign(model, modelConfig({ ...model, ...action.patch, id: model.id }));
+      if (Object.hasOwn(action.patch, 'contextWindowTokens')) model.contextWindowSource = 'user';
     } else if (action.type === 'model-delete') {
       profile.models = profile.models.filter(model => model.id !== action.modelId);
       if (!profile.models.length) profile.models.push(modelConfig());
@@ -119,7 +124,15 @@ function applyProviderAction(saved, action) {
       // A late response cannot populate a profile whose connection changed.
       if (profile.baseUrl !== action.baseUrl || profile.secretId !== action.secretId) return providerValues(catalog);
       for (const model of action.models) {
-        if (!profile.models.some(item => item.id === model.id)) profile.models.push(modelConfig(model));
+        let current = profile.models.find(item => item.id === model.id);
+        if (!current) {
+          current = modelConfig({ id: model.id });
+          profile.models.push(current);
+        }
+        if (model.contextWindowTokens != null && current.contextWindowSource !== 'user') {
+          current.contextWindowTokens = model.contextWindowTokens;
+          current.contextWindowSource = 'provider';
+        }
       }
     } else throw new Error('providers.missing');
   }
@@ -139,7 +152,7 @@ function providerPatch(saved, patch) {
     if (saved.model) catalog = applyProviderAction(catalog, { type: 'model-add', id: profile.id, modelId: saved.model });
     else {
       const current = catalog.providerProfiles.find(item => item.id === profile.id);
-      if (!current.models.some(model => model.id === '')) current.models.push(modelConfig({ id: '' }, selectedModel(current)));
+      if (!current.models.some(model => model.id === '')) current.models.push(modelConfig({ protocol: selectedModel(current).protocol }));
       current.selectedModelId = '';
     }
   }

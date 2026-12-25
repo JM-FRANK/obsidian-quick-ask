@@ -1,7 +1,7 @@
 // quick-ask-suite: portable
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createProjectionPublisher, createScrollFollow } = require('../src/quick-ask/stream-presentation');
+const { createProjectionPublisher, createScrollFollow, jumpVisible } = require('../src/quick-ask/stream-presentation');
 const { clearSubmittedDraft, recoverSubmittedDraft } = require('../src/quick-ask/submission-state');
 
 test('frames retain only latest channel values and flush them before completion', () => {
@@ -32,6 +32,14 @@ test('scroll following pauses on upward intent, survives content growth, and res
   follow.positioned(1200);
   assert.equal(follow.scroll({ top: 1200, height: 1800, viewport: 400 }), true, 'growth alone does not count as user scroll');
   follow.pause(); follow.submit(); assert.equal(follow.following, true, 'a new send explicitly returns to the latest content');
+});
+
+test('the jump button waits for a clear distance, then stays until the reader is back', () => {
+  assert.equal(jumpVisible(false, { following: false, distance: 100 }), false, 'a small scroll does not show it');
+  assert.equal(jumpVisible(false, { following: false, distance: 121 }), true);
+  assert.equal(jumpVisible(true, { following: false, distance: 60 }), true, 'no flicker on the way down');
+  assert.equal(jumpVisible(true, { following: false, distance: 24 }), false);
+  assert.equal(jumpVisible(true, { following: true, distance: 900 }), false, 'never while following');
 });
 
 test('submission clears the editable draft immediately and recovery restores it only if unoccupied', () => {
