@@ -28,7 +28,7 @@ const { renderTurn, renderContextEnvelope, renderSearchState, RENDERER_VERSION, 
 const { createContextProjection } = require('./context-projection');
 const { withSelectionUnits } = require('./selection-position');
 const { acceptedExplorations } = require('./selection-transfer');
-const { validateQuickAskSettings, normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS } = require("./settings");
+const { validateQuickAskSettings, normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS, sessionContextWindow } = require("./settings");
 const { createToolLoop, TOOL_NAMES } = require("./tool-loop");
 const { createToolExecutor, GET_IMAGE_TOOL } = require("./tool");
 const { createAbortController } = require("./transport");
@@ -94,6 +94,14 @@ function createConversation(options) {
   function searchConfig(state) {
     return { ...state.config, providerSearchMode: providerSearchMode(state.config, getSettings()?.quickAsk) };
   }
+  // Freeze the window from the first staging read through retries and tool calls.
+  // Only undefined means idle. A null window disables proactive compaction.
+  function requestCapacity(state) {
+    if (state.staging) return state.staging.capacity;
+    if (state.requestCapacity !== undefined) return state.requestCapacity;
+    return sessionContextWindow(state.config, getSettings()?.quickAsk);
+  }
+
   // The route search would take if enabled, which decides the tool surface.
   function configuredSearchRoute(state) {
     return searchRoute(true, normalizeSearchSettings(getSettings()?.quickAsk?.webSearch), searchConfig(state));
@@ -475,7 +483,7 @@ function createConversation(options) {
     const merged = normalizeQuickAskSettings({
       ...normalizeQuickAskSettings(getSettings()?.quickAsk),
       ...config,
-      // A session keeps its own snapshot; only a missing field falls back.
+      contextWindowTokens: requestCapacity(state),
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
       ...(config.model ? { model: config.model } : {}),
       ...(config.secretId ? { secretId: config.secretId } : {}),
@@ -492,8 +500,7 @@ function createConversation(options) {
   // report which pending Context Files occupy the most estimated tokens.
   function priceLocalRequest(state, { question = "", additions = [], rendererVersion = RENDERER_VERSION, inputItems = null, ...staged }) {
     rendererVersion = RENDERER_VERSION;
-    const settings = normalizeQuickAskSettings(state.config ?? getSettings()?.quickAsk);
-    const budget = capacityBudget(settings.contextWindowTokens, { reserveTokens: RESERVE });
+    const budget = capacityBudget(requestCapacity(state), { reserveTokens: RESERVE });
     const items = inputItems ?? requestInput(state, { question, additions, rendererVersion, ...staged, localReplay: true }).input;
     const imageKeys = state.imageHistory.keys(items);
     const protocol = protocolFor(state.config);
@@ -507,14 +514,14 @@ function createConversation(options) {
     });
     const estimatedInput = price.total - price.components.reserve;
     const occupancy = calibratedOccupancy(state.occupancyAnchor, estimatedInput, imageKeys);
-    return { settings, budget, price, occupancy, estimatedInput,
+    return { budget, price, occupancy, estimatedInput,
       measurement: { localTokens: estimatedInput, imageKeys } };
   }
 
   function committedPrice(state) {
     if (state.readOnly || state.toolRepair) return { price: null, occupancy: null };
     const references = state.compactedSurface ? JSON.stringify(trackedFileReferences(state)) : null;
-    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references, state.searchRevision];
+    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references, state.searchRevision, requestCapacity(state)];
     if (!state.committedPriceCache || key.some((value, index) => value !== state.committedPriceCache.key[index])) {
       state.committedPriceCache = { key, value: priceLocalRequest(state, {}) };
     }
@@ -527,7 +534,7 @@ function createConversation(options) {
   async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [], explorations = [] }) {
     if (state.readOnly) return { blocked: true };
     const local = priceLocalRequest(state, { question, additions, rendererVersion, images, explorations });
-    const { settings, budget, price } = local;
+    const { budget, price } = local;
     let { occupancy } = local;
     if (!budget.configured) return { blocked: false, needsCompaction: false, price, occupancy };
 
@@ -536,7 +543,7 @@ function createConversation(options) {
     if (nearLimit && protocolFor(state.config).inputTokens && !state.inputTokensUnsupported) {
       const exact = await requestInputTokens({
         network: environment.network,
-        baseUrl: state.config?.baseUrl ?? settings.baseUrl,
+        baseUrl: state.config?.baseUrl ?? normalizeQuickAskSettings(getSettings()?.quickAsk).baseUrl,
         apiKey: resolveApiKey(state),
         body: (await buildModelBody(state, { question, additions, rendererVersion, images, explorations }, state.activeController?.signal)).body,
         signal: state.activeController?.signal,
@@ -560,7 +567,7 @@ function createConversation(options) {
     if (exceedsCapacity && !needsCompaction) {
       return {
         status: "capacity", blocked: true, exact: exactInput !== null,
-        error: { code: "CAPACITY", message: "Context cannot fit with the answer reserve. Remove context files or use a new session with a larger context window." },
+        error: { code: "CAPACITY", message: "Context cannot fit with the answer reserve. Remove context files or increase the context window in settings." },
         price, occupancy, budget, contributors: largestContributors(additions, price),
       };
     }
@@ -593,6 +600,7 @@ function createConversation(options) {
     const validation = validateForSend(state);
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
     const controller = createAbortController(environment.network);
+    state.requestCapacity = validation.settings.contextWindowTokens;
     state.preparing = true;
     state.manualCompacting = true;
     state.imageTurn = createImageTurn();
@@ -608,6 +616,7 @@ function createConversation(options) {
     try { return await state.task; }
     finally {
       state.imageTurn = undefined;
+      state.requestCapacity = undefined;
       state.preparing = false;
       state.manualCompacting = false;
       state.activeController = null;
@@ -618,7 +627,7 @@ function createConversation(options) {
   async function compactSession(state, { reason = "pressure", fallbackOnly = false } = {}) {
     if (state.readOnly) return { status: "read-only" };
     if (!isEnabled() || state.activeController?.signal.aborted) return { status: "aborted" };
-    const budget = capacityBudget(state.config?.contextWindowTokens, { reserveTokens: RESERVE });
+    const budget = capacityBudget(requestCapacity(state), { reserveTokens: RESERVE });
     const capacity = budget.configured ? budget.capacity : 0;
     // Tracked file references are reintroduced in stable first-added order
     // and are deliberately outside the retained-tail budget.
@@ -844,6 +853,7 @@ function createConversation(options) {
     const abort = () => controller.abort();
     externalSignal?.addEventListener?.("abort", abort, { once: true });
     if (externalSignal?.aborted) abort();
+    state.requestCapacity = validation.settings.contextWindowTokens;
     state.preparing = true;
     state.activeController = controller;
     const prepareAndRun = async () => {
@@ -873,8 +883,8 @@ function createConversation(options) {
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
       if (!isEnabled()) return { status: "disabled" };
       if (preflight.blocked) return preflight;
-      const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
-      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: { ...state.config }, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion }, { upgradeGuard: state.upgradeGuard });
+      const turn = { turnId, config: { ...state.config, contextWindowTokens: state.requestCapacity }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
+      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: turn.config, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion }, { upgradeGuard: state.upgradeGuard });
       state.usage = createTurnUsage();
       state.usageSamples = [];
       state.pendingMutations = stagedAdditions;
@@ -930,6 +940,7 @@ function createConversation(options) {
       state.task = null;
       if (state.turn?.toolQuestion) delete state.turn.toolQuestion.state.imageTurn;
       state.imageTurn = undefined;
+      state.requestCapacity = undefined;
       state.preparing = false;
       state.activeController = null;
       externalSignal?.removeEventListener?.("abort", abort);
@@ -1106,7 +1117,7 @@ function createConversation(options) {
       onCallEnd: (call, index, value) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index),
         status: value.ok ? 'complete' : signal?.aborted ? 'cancelled' : 'failed', summary: toolSummary(call.name, value) }) : undefined,
       normalizePath: (path) => environment.vault.normalizePath(path),
-      fitsInContext: (path) => getContextBudget(path, state.sessionId) !== false,
+      fitsInContext: (path) => getContextBudget(path, state.sessionId, requestCapacity(state)) !== false,
       signal,
       search: turn.searchEnabled && state.requestSearch?.kind !== "off" ? async query => {
         let route = state.requestSearch;
@@ -1539,6 +1550,7 @@ function createConversation(options) {
     let finish;
     const reservation = {
       done: new Promise(resolve => { finish = resolve; }),
+      capacity: requestCapacity(state),
       consumed: false,
       stagedEntry: null,
       controller: createAbortController(environment.network),

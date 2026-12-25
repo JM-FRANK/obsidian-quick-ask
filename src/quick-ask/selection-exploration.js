@@ -1,4 +1,4 @@
-const { sessionConfigSnapshot, validateQuickAskSettings } = require("./settings");
+const { sessionConfigSnapshot, sessionContextWindow, validateQuickAskSettings } = require("./settings");
 const { protocolFor, isMessage, messageText } = require("./protocol");
 const { createAbortController, createRetryPolicy, normalizeError, streamAttempt } = require("./transport");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS, parseSuggestions, splitSelectionAnswer, selectionPrompt, suggestionPrompt } = require("./selection-prompts");
@@ -50,18 +50,18 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
   }
 
   function selection() {
-    return { connection: { ...connection.config }, reasoningEffort: currentEffort() };
+    return { connection: { ...connection.config, contextWindowTokens: sessionContextWindow(connection.config, getSettings()) }, reasoningEffort: currentEffort() };
   }
 
-  function modelOptions(defaultConnectionLabel) {
+  function modelOptions(defaultConnectionLabel, language) {
     const { config } = connection;
-    const choices = modelChoices(getSettings(), config.protocol, defaultConnectionLabel);
+    const choices = modelChoices(getSettings(), config.protocol, defaultConnectionLabel, language);
     const matches = choices.filter(choice => !changedConnection(config, choice.config)
       && (!config.providerProfileId || config.providerProfileId === choice.profileId));
     // Older snapshots identify only the endpoint, key reference and model.
     const selected = matches.length === 1 ? matches[0] : null;
     const models = choices.map(choice => ({
-      profileId: choice.profileId, model: choice.model, label: choice.label, current: choice === selected,
+      profileId: choice.profileId, model: choice.model, label: choice.label, detail: choice.detail, current: choice === selected,
     }));
     const efforts = availableEfforts();
     return { models, efforts, effort: efforts.includes(effort) ? effort : null };
@@ -198,7 +198,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
             return { status: "failed", error: "sidebar-reader-unavailable" };
           }
           let frozen;
-          try { frozen = await conversationForRequest(bound.config.contextWindowTokens); }
+          try { frozen = await conversationForRequest(sessionContextWindow(bound.config, getSettings())); }
           catch (error) {
             return signal.aborted ? { status: "aborted" } : { status: "failed", error: "conversation", detail: errorDetail(normalizeError(error)) };
           }

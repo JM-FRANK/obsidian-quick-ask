@@ -181,7 +181,7 @@ function createSelectionPopup({
   const effortLabel = value => value === null ? translate("reasoning.providerDefault") : REASONING_LEVELS[value] ?? value;
   const modelButton = iconButton(doc.createElement("div"), "sliders-horizontal", chooseLabel, () => {
     closeModelMenu?.();
-    const options = runtime.modelOptions(translate("providers.default"));
+    const options = runtime.modelOptions(translate("providers.default"), settings().language);
     // A model can disappear or lose its key between opening and choosing.
     const pick = (change, failure) => {
       if (closed) return;
@@ -190,7 +190,7 @@ function createSelectionPopup({
     };
     closeModelMenu = ui.modelMenu(modelButton, [
       { label: translate("providers.chooseModel"), entries: options.models.map(choice => ({
-        label: choice.label, current: choice.current, choose: () => pick(() => runtime.selectModel(choice.profileId, choice.model), "explore.modelUnavailable"),
+        label: choice.label, detail: choice.detail, current: choice.current, choose: () => pick(() => runtime.selectModel(choice.profileId, choice.model), "explore.modelUnavailable"),
       })) },
       { label: translate("reasoning.effort"), entries: [null, ...options.efforts].map(value => ({
         label: effortLabel(value), current: value === options.effort, choose: () => pick(() => runtime.setReasoningEffort(value)),

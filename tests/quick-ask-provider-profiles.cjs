@@ -33,7 +33,7 @@ test('legacy connection migrates once without losing blank capacity, protocol, k
   const saved = normalizeQuickAskSettings(input), profile = activeProvider(saved);
   assert.equal(profile.baseUrl, 'https://one.test/v1');
   assert.equal(profile.secretId, 'named');
-  assert.deepEqual(selectedModel(profile), { id: 'legacy', protocol: 'chat-completions', contextWindowTokens: null });
+  assert.deepEqual(selectedModel(profile), { id: 'legacy', protocol: 'chat-completions', contextWindowTokens: null, contextWindowSource: 'user' });
   assert.equal(saved.systemPrompt, input.systemPrompt);
   assert.deepEqual(normalizeQuickAskSettings(JSON.parse(JSON.stringify(saved))), saved);
   assert.equal(input.providerProfiles, undefined);
@@ -427,4 +427,75 @@ test('unloaded session configuration has a safe mixed default without adopting t
   act(settings,{type:'search-mode',id:'default',searchMode:'independent'});
   assert.equal(providerSearchMode(null,settings),'mixed');
   assert.equal(providerSearchMode(undefined,settings),'mixed');
+});
+
+test('refresh updates default and provider windows but preserves edits, including 200K and blank', async () => {
+  const f = fixture();
+  const model = () => selectedModel(activeProvider(f.store.values().quickAsk));
+  const refresh = async context_window => {
+    f.responses.push({ status: 200, json: { data: [{ id: 'old', context_window }] } });
+    await f.manager.refresh();
+  };
+  const edit = patch => f.manager.run({ type: 'model-edit', id: 'default', modelId: 'old', patch });
+  assert.equal(model().contextWindowSource, 'default');
+  await refresh(200000);
+  assert.equal(model().contextWindowSource, 'provider');
+  await edit({ protocol: 'chat-completions' });
+  await refresh(1000000);
+  assert.deepEqual(model(), { id: 'old', protocol: 'chat-completions', contextWindowTokens: 1000000, contextWindowSource: 'provider' });
+  await refresh(undefined);
+  assert.equal(model().contextWindowTokens, 1000000);
+  for (const contextWindowTokens of [200000, 128000, null]) {
+    await edit({ contextWindowTokens });
+    await refresh(64000);
+    assert.equal(model().contextWindowTokens, contextWindowTokens);
+    assert.equal(model().contextWindowSource, 'user');
+  }
+  await f.manager.run({ type: 'model-add', id: 'default', modelId: 'manual' });
+  assert.deepEqual(model(), { id: 'manual', protocol: 'chat-completions', contextWindowTokens: 200000, contextWindowSource: 'default' });
+});
+
+test('legacy model windows infer their source once and keep it through refresh and reload', () => {
+  const models = [200000, 32000, null].map((contextWindowTokens, i) => ({ id: String(i), contextWindowTokens }));
+  const settings = normalizeQuickAskSettings({ providerProfiles: [{ id: 'p', models }] });
+  const windows = saved => activeProvider(saved).models.map(m => [m.contextWindowTokens, m.contextWindowSource]);
+  assert.deepEqual(windows(settings), [[200000, 'default'], [32000, 'user'], [null, 'user']]);
+  act(settings, { type: 'discovered', id: 'p', baseUrl: '', secretId: '',
+    models: ['0', '1', '2', 'new'].map(id => ({ id, contextWindowTokens: 64000 })) });
+  const reloaded = normalizeQuickAskSettings(JSON.parse(JSON.stringify(settings)));
+  assert.deepEqual(windows(reloaded), [[64000, 'provider'], [32000, 'user'], [null, 'user'], [64000, 'provider']]);
+  assert.equal(reloaded.contextWindowTokens, 64000);
+  applyQuickAskPatch(reloaded, { contextWindowTokens: 64000 });
+  assert.equal(selectedModel(activeProvider(reloaded)).contextWindowSource, 'user');
+});
+
+test('only the same model on one matching connection supplies the window', () => {
+  const config = { baseUrl: 'https://one.test', secretId: 'key', model: 'saved', contextWindowTokens: 96000 };
+  const profile = { id: 'one', baseUrl: config.baseUrl, secretId: 'key', models: [
+    { id: 'active', contextWindowTokens: 32000 }, { id: 'saved', contextWindowTokens: null },
+  ] };
+  const settings = { providerProfiles: [profile] };
+  assert.equal(sessionContextWindow(config, settings), null);
+  profile.models[1].contextWindowTokens = 64000;
+  assert.equal(sessionContextWindow(config, settings), 64000);
+  settings.providerProfiles.push({ ...profile, id: 'alias' });
+  assert.equal(sessionContextWindow(config, settings), 96000);
+  assert.equal(sessionContextWindow({ ...config, contextWindowTokens: null }, settings), null);
+  const identified = { ...config, providerProfileId: 'one' };
+  assert.equal(sessionContextWindow(identified, settings), 64000);
+  profile.models.pop();
+  assert.equal(sessionContextWindow(identified, settings), 96000);
+  profile.models.push({ id: 'saved', contextWindowTokens: 128000 });
+  profile.secretId = 'replaced';
+  assert.equal(sessionContextWindow(identified, settings), 96000);
+});
+
+test('official GPT-6.3 Astra offers only the efforts it accepts and supports effort updates', () => {
+  const { providerReasoningEfforts, supportsEffortUpdates } = require('../src/quick-ask/provider-adapter');
+  const config = { protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.3-astra' };
+  assert.deepEqual(providerReasoningEfforts(config, {}), ['low', 'medium', 'high', 'xhigh', 'max']);
+  assert.equal(supportsEffortUpdates(config), true);
+  const relay = { ...config, baseUrl: 'https://relay.test/v1' };
+  assert.ok(providerReasoningEfforts(relay, {}).includes('none'), 'relays keep every choice');
+  assert.equal(supportsEffortUpdates(relay), false);
 });

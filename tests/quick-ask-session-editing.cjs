@@ -996,3 +996,71 @@ test('without a protocol, model choices cover every connection in order', () => 
   const choices = modelChoices({ providerProfiles: [profile('A', 'chat-completions'), profile('B', 'responses'), profile('C', 'anthropic-messages')] }, null);
   assert.deepEqual(choices.map(choice => choice.label), ['A · same', 'B · same', 'C · same']);
 });
+
+test('edited sessions price the next question with the current model window, including after reload', async () => {
+  const h = await searchSetup('chat-completions');
+  const target = modelChoices(h.settings.quickAsk, 'chat-completions').find(choice => choice.profileId === 'second');
+  assert.equal((await h.runtime.configure(h.id, target.config)).status, 'committed');
+  const model = h.second.models[0];
+  model.protocol = 'responses';
+  model.contextWindowTokens = 17000;
+  const ask = () => h.runtime.send(h.id, 'question '.repeat(2000));
+  assert.equal((await ask()).status, 'capacity');
+  await h.reload();
+  assert.equal((await ask()).status, 'capacity');
+  assert.equal(h.requests.length, 0);
+  model.contextWindowTokens = 64000;
+  assert.equal((await ask()).status, 'complete');
+  assert.equal(h.requests[0].url, 'https://second.test/v1/chat/completions');
+  assert.equal(h.runtime.snapshot(h.id).turnConfig.contextWindowTokens, 64000);
+  assert.equal(h.runtime.snapshot(h.id).config.contextWindowTokens, 200000);
+  model.contextWindowTokens = null;
+  assert.equal(h.runtime.snapshot(h.id).price.components.reserve, 0);
+  await h.reload();
+  assert.equal((await ask()).status, 'complete');
+  assert.equal(h.runtime.snapshot(h.id).turnConfig.contextWindowTokens, null);
+});
+
+test('switching protocols adopts and follows the window of the new model', async () => {
+  const h = await searchSetup('responses');
+  const claude = { id: 'claude', protocol: 'anthropic-messages', contextWindowTokens: 17000 };
+  h.second.models = [claude];
+  h.second.selectedModelId = 'claude';
+  const choices = modelChoices(h.settings.quickAsk, null);
+  const pick = async id => assert.equal((await h.runtime.configure(h.id, choices.find(choice => choice.profileId === id).config)).status, 'committed');
+  const ask = () => h.runtime.send(h.id, 'question '.repeat(2000));
+  await pick('second');
+  assert.equal((await ask()).status, 'capacity');
+  await h.reload();
+  assert.equal((await ask()).status, 'capacity');
+  assert.equal(h.requests.length, 0);
+  claude.contextWindowTokens = null;
+  assert.equal(h.runtime.snapshot(h.id).price.components.reserve, 0);
+  claude.contextWindowTokens = 17000;
+  await pick('first');
+  assert.equal((await ask()).status, 'complete');
+  assert.equal(h.runtime.snapshot(h.id).turnConfig.contextWindowTokens, 200000);
+});
+
+test('a cleared window stays fixed from staging through the tool continuation', async () => {
+  const h = await searchSetup('responses');
+  const model = h.first.models[0];
+  model.contextWindowTokens = null;
+  const reservation = h.runtime.reserveSend(h.id);
+  model.contextWindowTokens = 64000;
+  const reserves = [];
+  h.reply(() => {
+    reserves.push(h.runtime.snapshot(h.id).price.components.reserve);
+    return reserves.length === 1 ? webSearchCall('responses') : answer('responses');
+  });
+  try {
+    assert.equal((await h.runtime.send(h.id, 'Question', { reservation, webSearch: false })).status, 'complete');
+  } finally {
+    reservation.release();
+  }
+  assert.deepEqual(reserves, [0, 0]);
+  assert.equal(h.runtime.snapshot(h.id).price.components.reserve, 16384);
+  assert.equal((await h.runtime.send(h.id, 'Next')).status, 'complete');
+  const { records } = await h.store.readLog(h.id);
+  assert.deepEqual(records.filter(r => r.kind === 'turn/started').map(r => r.payload.config.contextWindowTokens), [null, 64000]);
+});

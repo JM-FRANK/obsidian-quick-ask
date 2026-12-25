@@ -271,7 +271,7 @@ function providerSettings(host, SecretComponent) {
       });
       watch(setting, () => input.setValue(selectedModel(profile()).protocol));
     } },
-    { name: tr('settings.quickAsk.contextWindow.name'), desc: `${tr('providers.modelSettings')} ${tr('settings.quickAsk.contextWindow.desc')}`, render: setting => {
+    { name: tr('settings.quickAsk.contextWindow.name'), desc: `${tr('providers.modelWindow')} ${tr('settings.quickAsk.contextWindow.desc')}`, render: setting => {
       let input, shown = null;
       setting.addText(control => {
         input = control;

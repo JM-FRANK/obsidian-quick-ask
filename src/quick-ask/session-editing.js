@@ -2,7 +2,8 @@
 // retain billed attempts; only the effective conversation can grant permissions.
 const { normalizeProviderProfiles } = require('./provider-profiles');
 const { normalizeProfiles } = require('./profiles');
-const { createTurnUsage, createSessionUsage } = require('./tokens');
+const { t } = require('./i18n');
+const { createTurnUsage, createSessionUsage, formatTokens } = require('./tokens');
 const { callsFromItem, isToolOutput, toolOutputId, protocolFor } = require('./protocol');
 
 const LIFECYCLE = new Set(['context/file-renamed', 'context/file-deleted', 'context/file-removed']);
@@ -66,10 +67,15 @@ function sessionUsage(records = []) {
   }
   return total;
 }
-function modelChoices(settings, protocol = 'responses', defaultName = 'Default connection') {
+function modelWindowDetail(model, language) {
+  if (model.contextWindowTokens === null) return '';
+  const window = formatTokens(model.contextWindowTokens).replace(' tok', '').replace('.0', '');
+  return model.contextWindowSource === 'default' ? t(language, 'providers.defaultWindow', { window }) : window;
+}
+function modelChoices(settings, protocol = 'responses', defaultName = 'Default connection', language) {
   const entries = normalizeProviderProfiles(settings).providerProfiles.flatMap(profile => profile.models
     .filter(model => model.id && (protocol === null || model.protocol === protocol)).map(model => ({
-      profileId: profile.id, profileName: profile.name ?? defaultName, model: model.id,
+      profileId: profile.id, profileName: profile.name ?? defaultName, model: model.id, detail: modelWindowDetail(model, language),
       config: { providerProfileId: profile.id, providerProfileName: profile.name, providerSearchMode: profile.searchMode,
         baseUrl: profile.baseUrl, secretId: profile.secretId, protocol: model.protocol, model: model.id,
         contextWindowTokens: model.contextWindowTokens },

@@ -38,6 +38,13 @@ function createScrollFollow(threshold = 24) {
   };
 }
 
+// The jump button appears only once the reader is clearly away from the latest
+// content, then stays until they are back, so it does not flicker in between.
+const JUMP_DISTANCE = 120;
+function jumpVisible(visible, { following, distance }, threshold = 24) {
+  return !following && distance > (visible ? threshold : JUMP_DISTANCE);
+}
+
 // Stream deltas append to the existing node so the already painted text and
 // its selection stay in place. A new text segment can reset that node.
 function updateStreamText(node, text, reset = false) {
@@ -45,4 +52,4 @@ function updateStreamText(node, text, reset = false) {
   else if (text.length > node.length) node.appendData(text.slice(node.length));
 }
 
-module.exports = { createProjectionPublisher, createScrollFollow, updateStreamText };
+module.exports = { createProjectionPublisher, createScrollFollow, jumpVisible, updateStreamText };

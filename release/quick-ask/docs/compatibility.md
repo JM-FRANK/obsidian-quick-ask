@@ -18,7 +18,7 @@ Anthropic Messages requests go to `{baseUrl}/messages` on the official API or on
 - The API requires an output limit, and Quick Ask picks it from the model name: up to 128,000 tokens for Claude 4.6 and later models it knows, 64,000 for the 4.5 models and 32,000 for names it does not recognize. There is no setting for it.
 - Reasoning settings are fitted to Claude 4.5 and later. The 4.5 models get a fixed thinking budget, and other names get adaptive thinking with the chosen effort. A model that does not accept the effort reports an error.
 - On the official address, the effort menu leaves out levels that the model is known not to support. On a relay it shows every level.
-- On the official address, the model list is requested with the same headers and fills in each new model's context window.
+- On the official address, the model list is requested with the same headers and fills in each model's context window unless you have set it yourself.
 
 Leaving the context window blank disables automatic compaction. If the provider rejects a request because the context is too long, Quick Ask keeps the question and Context for manual retry. Compact the context manually before retrying.
 

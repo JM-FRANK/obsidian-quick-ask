@@ -23,6 +23,15 @@ original policy fixed them for the lifetime of the session. ADR 0024 later
 allowed an explicit change while idle. Editing or deleting a catalog entry
 still cannot silently redirect a session.
 
+From 1.1.3, resolve the context window at the start of each question.
+Capacity controls local budgeting and can be corrected without changing
+the destination. Use the profile matching the saved ID, address and
+secret reference. For sessions without an ID, require a unique match by
+address and secret reference. Use the current window for the same model
+ID on that profile, or the saved window if either match fails. Keep the
+value fixed through preparation, retries, tool calls and compaction.
+Existing logs and the session format stay unchanged.
+
 ## Consequences
 
 A user can change the defaults for future sessions without changing
@@ -42,3 +51,11 @@ a profile alone causes no request. Discovery sends no note content and
 preserves manual entries and overrides. A listed model may still reject
 the chosen protocol or tools, so manual configuration remains available
 even when discovery fails.
+
+Keep the source alongside each model's numeric window so a refresh can
+replace the 200K default or an earlier provider value while respecting a
+manual entry, even one of 200K. Clearing is a manual choice that disables
+proactive compaction. A manually added model inherits the protocol and
+starts at the default window. Older settings cannot distinguish an
+explicit 200K from the default. Treat it as the default and preserve all
+other saved values, including a blank, as manual choices.

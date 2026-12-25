@@ -51,6 +51,10 @@ function showModelMenu(anchor, groups, label) {
         tabindex: "-1", "aria-checked": String(entry.current) } });
       button.createSpan({ cls: "scholar-quick-ask-model-menu-check", text: "✓", attr: { "aria-hidden": "true" } });
       button.createSpan({ cls: "scholar-quick-ask-model-menu-label", text: entry.label, attr: { title: entry.label } });
+      if (entry.detail) {
+        button.createSpan({ cls: "scholar-quick-ask-model-menu-detail", text: entry.detail });
+        button.setAttribute("aria-label", `${entry.label} ${entry.detail}`);
+      }
       button.addEventListener("click", () => { close(true); entry.choose(); });
       if (index === 0 && entry.current) initial = button;
       buttons.push(button);

@@ -8,11 +8,11 @@ const webSearch = Object.freeze({ type: 'web_search' });
 const providers = {
   openai: {
     urls: [BASE_URL_PRESETS.OpenAI],
-    models: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-sol'],
+    models: ['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'],
     efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     effortUpdates: true,
     summaryOnly: true,
-    searchModel: /^(?:openai\/)?(gpt-(4\.1|4o|5)(?:[.-]|$)|gpt-6(?:-astra|\.1-sol|\.2-(?:sol|astra))(?:$|-)|o[34](?:-|$))/,
+    searchModel: /^(?:openai\/)?(gpt-(4\.1|4o|5)(?:[.-]|$)|gpt-6(?:-astra|\.1-sol|\.2-(?:sol|astra)|\.3-astra)(?:$|-)|o[34](?:-|$))/,
     tool: webSearch,
   },
   anthropic: {

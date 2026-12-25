@@ -2,7 +2,7 @@ const { estimateText } = require("./tokens");
 const { createProfileManager, normalizeProfiles, activeProfile, profileName } = require("./profiles");
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
-const { normalizeQuickAskSettings, sessionContextWindow } = require("./settings");
+const { normalizeQuickAskSettings } = require("./settings");
 const { QuickAskSessionStore, parseLog, replayRecords, portableLog, isSupportedSession, isWritableSession, hasUnknownSchema } = require("./sessions");
 const { protocolFor } = require("./protocol");
 const { sourceConfig } = require("./session-format");
@@ -91,9 +91,13 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   const providers = createProviderManager({ getSettings: settings,
     write: async patch => {
       await plugin.settings.update({ quickAsk: patch }, { propagate: true });
-      if (patch.providerAction.type !== 'reasoning-visibility') return;
       const { openViews } = require('./view');
-      for (const view of openViews) if (view.getSettings === settings) view.renderSendButton();
+      for (const view of openViews) {
+        if (view.getSettings !== settings) continue;
+        const previous = view.capacityTokens;
+        view.refreshTokenFacts();
+        if (previous !== view.capacityTokens || patch.providerAction.type === 'reasoning-visibility') view.renderSendButton();
+      }
     },
     network: environment.network, secrets: environment.secrets, scheduler: environment.scheduler,
     notice: key => environment.ui.notice(t(settings(), key)),
@@ -265,10 +269,9 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     isEnabled: () => registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() }),
     // Whether a complete file still fits the configured window. This is what
     // makes the context-space error reachable instead of always reading.
-    getContextBudget: (path, sessionId) => {
+    getContextBudget: (path, sessionId, capacity) => {
       if (!sessionId) return true;
       const snapshot = conversation.snapshot(sessionId);
-      const capacity = sessionContextWindow(snapshot?.config, settings().quickAsk);
       if (!Number.isInteger(capacity) || capacity <= 0) return true;
       const tracked = trackerFor(sessionId).trackedFiles().find((file) => file.path === path);
       const estimate = tracked?.observedRawText ? estimateText(tracked.observedRawText) : 0;
@@ -305,8 +308,6 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       retrieveResponse: (sessionId, responseId, turnId) => integration.retrieveResponse(sessionId, responseId, turnId),
       deleteSessionData: (sessionId) => integration.deleteSession(sessionId),
       onSessionShown: () => selectionExploration?.sessionsChanged(),
-      // The ring and panels read the active session's own snapshot, never the
-      // current global settings.
       getConfig: (sessionId) => conversation.snapshot(sessionId)?.config
         ?? conversation.stateFor?.(sessionId)?.config
         ?? settings().quickAsk
