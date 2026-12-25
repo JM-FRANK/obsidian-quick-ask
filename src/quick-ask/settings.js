@@ -8,8 +8,13 @@ const DISPLAY_FIELDS = {
   fontSize: { default: 14, min: 12, max: 24, step: 1 },
   lineHeight: { default: 1.5, min: 1.2, max: 2, step: 0.1 },
   paragraphSpacing: { default: 0.65, min: 0, max: 2, step: 0.05 },
+  mathSpacing: { default: 0.25, min: 0, max: 2, step: 0.05 },
   messageSpacing: { default: 12, min: 4, max: 32, step: 1 },
 };
+// Selection explorations follow the sidebar's text settings until they get
+// their own. `null` means no own value was chosen yet.
+const EXPLORATION_FIELDS = { fontSize: "explorationFontSize", lineHeight: "explorationLineHeight",
+  paragraphSpacing: "explorationParagraphSpacing", mathSpacing: "explorationMathSpacing" };
 const BUBBLE_COLOR_DEFAULTS = { userBubbleColor: "#086ddd", assistantBubbleColor: "#39c5bb" };
 
 function normalizeBubbleColor(value, fallback) {
@@ -22,36 +27,70 @@ function normalizeBubbleColor(value, fallback) {
 
 function normalizeDisplaySettings(saved = {}) {
   const result = {};
-  for (const [key, rule] of Object.entries(DISPLAY_FIELDS)) {
+  const number = (key, rule, fallback) => {
     const value = saved?.[key];
-    result[key] = typeof value === "number" && Number.isFinite(value) && value >= rule.min && value <= rule.max ? value : rule.default;
-  }
+    return typeof value === "number" && Number.isFinite(value) && value >= rule.min && value <= rule.max ? value : fallback;
+  };
+  for (const [key, rule] of Object.entries(DISPLAY_FIELDS)) result[key] = number(key, rule, rule.default);
+  result.explorationSeparate = saved?.explorationSeparate === true;
+  for (const [key, own] of Object.entries(EXPLORATION_FIELDS)) result[own] = number(own, DISPLAY_FIELDS[key], null);
   for (const key of ["showReasoning", "showUsage"]) result[key] = typeof saved?.[key] === "boolean" ? saved[key] : true;
   result.customBubbleColors = saved?.customBubbleColors === true;
   for (const [key, fallback] of Object.entries(BUBBLE_COLOR_DEFAULTS)) result[key] = normalizeBubbleColor(saved?.[key], fallback);
   return result;
 }
 
-function quickAskDisplayPage(settings) {
-  const colorsDisabled = () => {
-    const current = typeof settings?.values === "function" ? settings.values() : settings;
-    return !normalizeDisplaySettings(current?.quickAsk?.display).customBubbleColors;
+// The display settings as a selection exploration uses them.
+function explorationDisplay(display) {
+  if (!display.explorationSeparate) return display;
+  const own = Object.entries(EXPLORATION_FIELDS).map(([key, field]) => [key, display[field] ?? display[key]]);
+  return { ...display, ...Object.fromEntries(own) };
+}
+
+// The CSS variables that carry these settings to the sidebar or a popup.
+function conversationStyles({ fontSize, lineHeight, paragraphSpacing, mathSpacing, messageSpacing }) {
+  // A paragraph's own margin collapses with a formula's, so where they meet
+  // only a negative margin can go below it.
+  const beside = mathSpacing < paragraphSpacing ? mathSpacing - paragraphSpacing : mathSpacing;
+  return {
+    "--scholar-chat-font-size": `${fontSize}px`,
+    "--scholar-chat-line-height": String(lineHeight),
+    "--scholar-chat-paragraph-spacing": `${paragraphSpacing}em`,
+    "--scholar-chat-message-spacing": `${messageSpacing}px`,
+    "--scholar-chat-math-spacing": `${mathSpacing}em`,
+    "--scholar-chat-math-paragraph-margin": `${Number(beside.toFixed(4))}em`,
   };
+}
+
+function quickAskDisplayPage(settings) {
+  const current = () => {
+    const values = typeof settings?.values === "function" ? settings.values() : settings;
+    return normalizeDisplaySettings(values?.quickAsk?.display);
+  };
+  const number = (key, field = key) => {
+    const rule = DISPLAY_FIELDS[key];
+    return { name: t(settings, `display.${key}`),
+      control: { type: "number", key: `quickAsk.display.${field}`, min: rule.min, max: rule.max, step: rule.step,
+        validate: value => Number.isFinite(value) && value >= rule.min && value <= rule.max ? undefined : t(settings, "display.range", rule) } };
+  };
+  const toggle = key => ({ name: t(settings, `display.${key}`), control: { type: "toggle", key: `quickAsk.display.${key}` } });
+  const group = (key, items) => ({ type: "group", heading: t(settings, `display.group.${key}`), items });
   return {
     type: "page", name: t(settings, "display.title"), desc: t(settings, "display.description"),
     items: [
-      ...Object.entries(DISPLAY_FIELDS).map(([key, rule]) => ({
-        name: t(settings, `display.${key}`),
-        control: { type: "number", key: `quickAsk.display.${key}`, min: rule.min, max: rule.max, step: rule.step,
-          validate: value => Number.isFinite(value) && value >= rule.min && value <= rule.max ? undefined : t(settings, "display.range", rule) },
-      })),
-      ...["showReasoning", "showUsage"].map(key => ({ name: t(settings, `display.${key}`), control: { type: "toggle", key: `quickAsk.display.${key}` } })),
-      { name: t(settings, "display.customBubbleColors"), desc: t(settings, "display.customBubbleColorsDescription"),
-        control: { type: "toggle", key: "quickAsk.display.customBubbleColors" } },
-      ...Object.keys(BUBBLE_COLOR_DEFAULTS).map(key => ({
-        name: t(settings, `display.${key}`), desc: t(settings, "display.bubbleColorDescription"),
-        control: { type: "color", key: `quickAsk.display.${key}`, disabled: colorsDisabled },
-      })),
+      group("sidebar", Object.keys(DISPLAY_FIELDS).map(key => number(key))),
+      group("exploration", [
+        { ...toggle("explorationSeparate"), desc: t(settings, "display.explorationSeparateDescription") },
+        ...Object.entries(EXPLORATION_FIELDS).map(([key, field]) => ({ ...number(key, field), visible: () => current().explorationSeparate })),
+      ]),
+      group("content", ["showReasoning", "showUsage"].map(toggle)),
+      group("colors", [
+        { ...toggle("customBubbleColors"), desc: t(settings, "display.customBubbleColorsDescription") },
+        ...Object.keys(BUBBLE_COLOR_DEFAULTS).map(key => ({
+          name: t(settings, `display.${key}`), desc: t(settings, "display.bubbleColorDescription"),
+          control: { type: "color", key: `quickAsk.display.${key}`, disabled: () => !current().customBubbleColors },
+        })),
+      ]),
     ],
   };
 }
@@ -282,7 +321,10 @@ module.exports = {
   BUBBLE_COLOR_DEFAULTS,
   normalizeBubbleColor,
   DISPLAY_FIELDS,
+  EXPLORATION_FIELDS,
   normalizeDisplaySettings,
+  conversationStyles,
+  explorationDisplay,
   quickAskDisplayPage,
   ANSWER_RESERVE_TOKENS,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
@@ -351,8 +393,16 @@ function applyQuickAskPatch(target, patch) {
     target.webSearch = normalized.webSearch; applied++;
   }
   if (patch.display && typeof patch.display === "object") {
+    const changed = new Set(Object.keys(patch.display));
+    // Own exploration settings start from what the exploration looks like now.
+    if (normalized.display.explorationSeparate && !target.display.explorationSeparate) {
+      for (const [key, own] of Object.entries(EXPLORATION_FIELDS)) if (normalized.display[own] === null) {
+        normalized.display[own] = normalized.display[key];
+        changed.add(own);
+      }
+    }
     for (const field of Object.keys(normalized.display)) {
-      if (Object.hasOwn(patch.display, field) && target.display[field] !== normalized.display[field]) {
+      if (changed.has(field) && target.display[field] !== normalized.display[field]) {
         target.display[field] = normalized.display[field];
         applied += 1;
       }

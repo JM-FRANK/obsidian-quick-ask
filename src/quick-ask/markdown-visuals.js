@@ -1,6 +1,16 @@
 const { createSourceCopy } = require('./source-copy');
 const { createMathOverflow } = require('./math-overflow');
 
+// What a formula meets on one side: nothing, a paragraph whose margin
+// collapses with its own, or content that leaves the space to the formula.
+function mathNeighbor(node, side) {
+  let next = node[side];
+  while (next && (next.nodeType === 3 ? !next.textContent.trim() : next.nodeType !== 1 || next.tagName === 'BR')) next = next[side];
+  const parent = node.parentElement;
+  if (parent?.tagName === 'P') return next ? 'text' : mathNeighbor(parent, side) === 'edge' ? 'edge' : 'paragraph';
+  return !next ? 'edge' : ['P', 'UL', 'OL', 'BLOCKQUOTE'].includes(next.tagName) ? 'paragraph' : 'text';
+}
+
 // Decorate only this host's settled assistant Markdown. Capture source before
 // the native postprocessors replace math/code; keep native rendering and its
 // lifecycle, rather than guessing source from MathJax/SVG output.
@@ -33,6 +43,9 @@ function createMarkdownVisuals({ ui, translate, tableSources = () => [], onLayou
     original.before(wrapper);
     const rendered = ui.createEl(wrapper, 'span', { cls: 'scholar-quick-ask-visual-rendered' });
     rendered.appendChild(original);
+    if (kind === 'math' && !inline) {
+      wrapper.classList.add(`has-${mathNeighbor(wrapper, 'previousSibling')}-before`, `has-${mathNeighbor(wrapper, 'nextSibling')}-after`);
+    }
     // The host's Pele toolbar also contains SVG icons.
     const renderedDiagram = () => rendered.querySelector('.mermaid > svg');
     if (kind === 'math') mathOverflow.add(rendered, original);
@@ -180,4 +193,4 @@ function mermaidFence(source) {
   return `${fence}mermaid\n${source}\n${fence}`;
 }
 
-module.exports = { createMarkdownVisuals };
+module.exports = { mathNeighbor, createMarkdownVisuals };

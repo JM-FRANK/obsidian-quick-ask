@@ -14,6 +14,7 @@ const answer = (protocol, text = 'Answer') => {
   const message = { role: 'assistant', content: text };
   const data = protocol === 'responses' ? [
     ['response.created', { response: { id: 'response' } }],
+    ['response.output_text.delta', { delta: text }],
     ['response.completed', { response: { id: 'response', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } }],
   ] : [['message', { id: 'chat', choices: [{ index: 0, delta: message, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }]];
   const wire = protocol === 'responses' ? data.map(([event, value]) => `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`).join('')
@@ -807,7 +808,8 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.deepEqual(conversationFromRecords(replay.records), [
       { role: 'user', messageKey: 'one:user', text: 'Question', images: ['photo.png'] },
       // The reopened answer shows its own usage; the unknown record's 80 tokens stay out.
-      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer', usage: { attempts: 1, input: 0, output: 0, total: 12 } },
+      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer', usage: { attempts: 1, input: 0, output: 0, total: 12 },
+        startedAt: parsed.records.find(record => record.kind === 'turn/started').at, finishedAt: parsed.records.at(-1).at },
     ]);
     assert.deepEqual(projectConversationMessages(replay.records).map(row => row.text), ['Question', 'Answer']);
     assert.equal(runtime.snapshot(id).sessionUsage, 12);
@@ -844,6 +846,40 @@ test('a kept opaque item does not interrupt a real pair or impersonate a tool re
   const interrupted = [pair[0], { type: 'message', role: 'assistant', content: [] }, pair[1]];
   assert.throws(() => portableItems(interrupted, 'responses', undefined, () => true, undefined, true), /HISTORY_INCOMPATIBLE/);
   assert.deepEqual(portableItems([{ role: 'future', content: 'hidden' }], 'chat-completions'), []);
+});
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(`${protocol}: a switched session accepts a provider that repeats its call ids`, async () => {
+    const h = await searchSetup(protocol);
+    await h.ask(false);
+    assert.equal((await h.runtime.configure(h.id, { providerProfileId: 'second', baseUrl: h.second.baseUrl })).status, 'committed');
+    const script = [];
+    h.reply(() => script.shift()?.());
+    // Each question calls twice, and every response numbers its call 'search'.
+    for (let question = 0; question < 2; question++) {
+      script.push(() => webSearchCall(protocol), () => webSearchCall(protocol));
+      assert.equal((await h.ask(false)).length, 3);
+      await h.reload();
+    }
+    const { input, messages } = h.requests.at(-1).body;
+    const outputs = (input ?? messages).filter(item => item.type === 'function_call_output' || item.role === 'tool');
+    assert.equal(outputs.length, 4);
+    // Upgraded sessions are read-only in 1.1.x, so another switch is safe here.
+    assert.equal((await h.runtime.configure(h.id, { providerProfileId: 'first', baseUrl: h.first.baseUrl })).status, 'committed');
+    await h.ask(false);
+    h.reply(() => answer(protocol, 'Short summary'));
+    h.runtime.stateFor(h.id).officialUnsupported = true;
+    assert.equal((await h.runtime.compactNow(h.id)).status, 'committed');
+    await h.reload();
+    await h.ask(false);
+  });
+}
+
+test('a call id can repeat only after its result', () => {
+  const pair = [{ type: 'function_call', call_id: 'a' }, { type: 'function_call_output', call_id: 'a' }];
+  assert.equal(portableItems([...pair, ...pair], 'responses').length, 4);
+  assert.throws(() => portableItems([...pair, ...pair], 'responses', undefined, undefined, undefined, true), /HISTORY_INCOMPATIBLE/);
+  assert.throws(() => portableItems([pair[0], ...pair, pair[1]], 'responses'), /HISTORY_INCOMPATIBLE/);
 });
 
 function declare(h, ...records) {

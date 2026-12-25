@@ -4,6 +4,7 @@ const { createProcessView } = require("./process-view");
 const { createReasoningView } = require("./reasoning-view");
 const { formatTokens } = require("./tokens");
 const { createUsagePill, buildUsageDetail } = require("./usage-pill");
+const { createAnswerTimes } = require("./answer-time");
 const { createToolHistoryView } = require("./tool-history-view");
 const { processParts } = require("./turn-process");
 const { withRefusalExplanation, needsIncompleteNotice } = require("./conversation-messages");
@@ -33,7 +34,7 @@ function appendLucideIcon(parent, name, paths) {
 }
 
 function createConversationRenderer({
-  environment, translate, onLayout, onToggle, onRetry, onRetryFailed,
+  environment, translate, language, onLayout, onToggle, onRetry, onRetryFailed,
 }) {
   const ui = environment.ui;
   const toolHistoryViews = new Map();
@@ -47,6 +48,7 @@ function createConversationRenderer({
   // are not kept alive.
   const usagePanels = new Set();
   const imageCards = new Set();
+  const answerTimes = createAnswerTimes({ ui, scheduler: environment.scheduler, translate, language });
   let liveParts = null;
   let settlingReasoning = null;
 
@@ -115,10 +117,11 @@ function createConversationRenderer({
         }).then(() => {
           if (generation === historyGeneration) onLayout();
         }));
-        // Copy and the usage pill share one quiet row, as in the exploration popup.
+        // Copy, the usage pill and the finish time share one quiet row.
         if (text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
         if (text) renderCopyButton(actions, text);
         if (entry.usage?.total) renderUsagePill(bubble, actions, entry);
+        if (actions && entry.finishedAt) answerTimes.render(actions, entry);
       } else ui.setText(body, entry.kind === "interrupted" && entry.label ? translate(entry.label) : entry.text);
       if (entry.images?.length) for (const card of renderImages({ parent: body, paths: entry.images, environment, translate,
         slotAt: index => entry.imageSlots?.[index] })) imageCards.add(card);
@@ -416,6 +419,7 @@ function createConversationRenderer({
     toolHistoryViews.clear();
     usagePanels.clear();
     imageCards.clear();
+    answerTimes.reset();
     truncation?.disconnect();
     historyGeneration += 1;
   }

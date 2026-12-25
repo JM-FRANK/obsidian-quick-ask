@@ -10,7 +10,8 @@ const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state
 const { commandFromDraft } = require("./composer-commands");
 const { createScrollFollow, jumpVisible } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
-const { normalizeDisplaySettings, sessionContextWindow } = require("./settings");
+const { normalizeDisplaySettings, conversationStyles, sessionContextWindow } = require("./settings");
+const { resolveLanguage } = require("./i18n");
 const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, incompleteNotice, needsIncompleteNotice, imageSlots, omitImages, questionFromInput, questionAccepted, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
@@ -66,6 +67,7 @@ class QuickAskView {
     this.conversationRenderer = createConversationRenderer({
       environment,
       translate: (key, values) => this.t(this.getSettings(), key, values),
+      language: () => resolveLanguage(this.getSettings()),
       onLayout: () => this.historyLayoutChanged(),
       onToggle: () => {
         this.scrollFollow.pause();
@@ -437,12 +439,7 @@ class QuickAskView {
     const display = normalizeDisplaySettings(this.getSettings()?.quickAsk?.display);
     const root = this.roots.container;
     if (!root) return;
-    for (const [property, value] of Object.entries({
-      "--scholar-chat-font-size": `${display.fontSize}px`,
-      "--scholar-chat-line-height": String(display.lineHeight),
-      "--scholar-chat-paragraph-spacing": `${display.paragraphSpacing}em`,
-      "--scholar-chat-message-spacing": `${display.messageSpacing}px`,
-    })) root.style.setProperty(property, value);
+    for (const [property, value] of Object.entries(conversationStyles(display))) root.style.setProperty(property, value);
     for (const [property, field] of [["--scholar-user-bubble-tint", "userBubbleColor"], ["--scholar-assistant-bubble-tint", "assistantBubbleColor"]]) {
       if (display.customBubbleColors) root.style.setProperty(property, display[field]);
       else root.style.removeProperty(property);
@@ -1304,6 +1301,7 @@ class QuickAskView {
         ...(result.turnId ? { messageKey: messageKey(result.turnId, "assistant") } : {}),
         sources: result.sources ?? [], searchSuggestions: result.searchSuggestions ?? [], searchStatuses: result.searchStatuses ?? [], displayText: result.displayText,
         usage: this.usage ?? null, model: (this.getConfig?.(sessionId) ?? {}).model ?? null,
+        startedAt: result.startedAt, finishedAt: result.finishedAt,
       });
       if (notice && needsIncompleteNotice(notice, process?.steps)) this.messages.push(notice);
       this.streaming = null;

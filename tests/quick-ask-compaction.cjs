@@ -86,12 +86,27 @@ test('the selected older prefix is structurally balanced only with paired calls'
   assert.equal(isStructurallyBalanced([call('c1'), callOutput('c1')]), true);
   assert.equal(isStructurallyBalanced([call('c1')]), false, 'a call without its output is not balanced');
   assert.equal(isStructurallyBalanced([callOutput('c2')]), false, 'an orphaned output is not balanced');
+  const pair = [call('c1'), callOutput('c1')];
+  assert.equal(isStructurallyBalanced([...pair, ...pair]), true, 'an answered id can be used again');
+  assert.equal(isStructurallyBalanced([pair[0], ...pair]), false, 'an unanswered id cannot');
   // The newest turn (here its single trailing message) is always retained, so
   // the compactable prefix is the pair before it.
   const range = selectCompactionRange({ items: [call('c1'), callOutput('c1'), message('tail')], retained: [] });
   assert.equal(range.items.length, 2);
   assert.equal(range.retainedFrom, 2);
   assert.equal(range.balanced, true);
+});
+
+test('a cut inside a parallel tool batch moves before the whole batch', () => {
+  const pair = [call('c0'), callOutput('c0')];
+  const batch = [call('c1'), call('c2'), callOutput('c1'), callOutput('c2')];
+  const items = [...pair, ...batch, message('tail')];
+  for (const retained of [items.slice(4), items.slice(5)]) {
+    const range = selectCompactionRange({ items, retained });
+    assert.equal(range.balanced, true);
+    assert.deepEqual(range.items, pair);
+    assert.equal(range.retainedFrom, 2);
+  }
 });
 
 test('the shrink gate rejects a checkpoint that is not smaller', () => {

@@ -1,4 +1,4 @@
-const { ANSWER_RESERVE_TOKENS } = require("./settings");
+const { ANSWER_RESERVE_TOKENS, EXPLORATION_FIELDS } = require("./settings");
 
 // Split decimal K text into whole thousands and single tokens rather than
 // multiplying a binary float: 32.001 * 1000 is not an integer in JavaScript.
@@ -20,7 +20,11 @@ function validContextWindowControl(value) {
 function quickAskControlValue(values, key) {
   const field = key.slice("quickAsk.".length);
   if (field.startsWith("webSearch.")) return values.quickAsk.webSearch[field.slice("webSearch.".length)];
-  if (field.startsWith("display.")) return values.quickAsk.display[field.slice("display.".length)];
+  if (field.startsWith("display.")) {
+    const { display } = values.quickAsk, name = field.slice("display.".length);
+    // A hidden control still needs a number before the exploration has its own.
+    return display[name] ?? display[Object.keys(EXPLORATION_FIELDS).find(key => EXPLORATION_FIELDS[key] === name)];
+  }
   if (field === "preservedCopy.enabled") return values.quickAsk.preservedCopy.enabled;
   if (field === "preservedCopy.directory") return values.quickAsk.preservedCopy.directory;
   if (field === "contextWindowTokens") {

@@ -46,7 +46,7 @@ A conversation that starts on Anthropic Messages uses header version 5 and decla
 
 From 1.2.0 a conversation can switch between Responses, Chat Completions and Anthropic Messages ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). The first switch declares the feature `mixed-protocols-v1` in the same write as the new configuration. Like any first edit, it raises header version 1 to 3 or 2 to 4. The header configuration still describes only the initial connection. Existing conversations need no migration, and one that never switches protocol keeps its format.
 
-- Quick Ask 1.1.1, 1.1.2 and 1.2.0-beta.1 open a switched conversation read-only. They cannot open one that started on Anthropic Messages, switched or not.
+- Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open a switched conversation read-only. They cannot open one that started on Anthropic Messages, switched or not.
 - Quick Ask 1.0.x refuses a switched conversation.
 - Quick Ask 1.1.0 predates feature declarations and cannot protect a switched conversation. It sends only part of the history and may append records. Do not use it with one.
 - Switching back does not remove the declaration.
@@ -55,11 +55,21 @@ From 1.2.0 a conversation can switch between Responses, Chat Completions and Ant
 
 1.2.0 stores conversations as a provider-neutral event log ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)). New conversations use it from the start. An older conversation is read in memory and not rewritten when opened, though recovery may append records after an interruption. It upgrades the first time a new question in it passes the initial checks and is recorded. In the same write, before that question, 1.2.0 declares the feature `neutral-history-v1` with `minVersion` `1.2.0` in a `session/features` record. Renaming, switching the role or a model of the same protocol, withdrawing and manual compaction alone keep writing the old format and do not upgrade it. Switching to another protocol does upgrade it, in the write that records the switch.
 
-- 1.1.1 and 1.1.2 open upgraded conversations read-only and name 1.2.0 as the version to update to. They cannot display new-format questions and may show answers without their questions. Every write is refused. Deleting and exporting still work.
+- 1.1.1 to 1.1.3 open upgraded conversations read-only and name 1.2.0 as the version to update to. They cannot display new-format questions and may show answers without their questions. Every write is refused. Deleting and exporting still work.
 - Conversations never continued or switched to another protocol in 1.2.0 keep their 1.1 format and stay fully usable in 1.1.x.
-- Exports from 1.2.0 normally use the new format with the declaration, so 1.1.1 and 1.1.2 open those copies read-only. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Exporting does not change local conversations.
+- Exports from 1.2.0 normally use the new format with the declaration, so 1.1.1 to 1.1.3 open those copies read-only. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Exporting does not change local conversations.
 - 1.1.0 predates feature declarations, so it cannot protect upgraded conversations and may append records to them. 1.2.0 reads those records without damaging the conversation. A compaction that 1.1.0 makes after the upgrade is used only when its range maps safely onto the new history; otherwise 1.2.0 keeps the record but ignores it and continues from the full history.
 - The first request after a conversation upgrades may miss the provider's prompt cache once. Later requests on the same connection keep a stable prefix.
+
+### Going back from 1.1.3 to 1.1.2
+
+1.1.3 opens and continues some conversations that 1.1.2 cannot open. All of them had their model or connection switched, and their log contains one of these:
+
+- a tool call ID that was used again after its first call was answered
+- a tool call without a recorded result, usually written by 1.1.2 or earlier; 1.1.3 records an explicit result for calls it did not run
+- text between a Responses tool call and its result
+
+1.1.2 fails on the same logs whether or not 1.1.3 continued them. The log is unchanged, so installing 1.1.3 again opens the conversation. 1.1.3 still refuses to switch models in a conversation with such a log, so that it does not make more of them unreadable.
 
 ### Going back from 1.1.2 to 1.1.1
 

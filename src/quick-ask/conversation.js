@@ -891,6 +891,7 @@ function createConversation(options) {
       state.upgradeGuard = null;
       state.turn = turn;
       state.contextProjection.beginTurn(stagedAdditions, rendererVersion);
+      turn.startedAt = state.editableTurn?.at;
       // Read the current toggle here so a manual change made during preflight
       // cannot be overwritten by consuming this question's one-shot permission.
       if ((state.searchRevision ?? 0) === searchRevision) {
@@ -1388,7 +1389,7 @@ function createConversation(options) {
     if (!turn.accepted) trackerFor(state.sessionId).rejectTurn();
     const refusal = status === "incomplete" && turn.incompleteReason === "refusal"
       ? { incompleteReason: "refusal", refusalExplanation: turn.refusalExplanation } : {};
-    await sessionStore.append(state.sessionId, "turn/finished", {
+    const finished = await sessionStore.append(state.sessionId, "turn/finished", {
       turnId: turn.turnId,
       config: turn.config ?? state.config,
       state: status,
@@ -1409,7 +1410,7 @@ function createConversation(options) {
     const final = { status, turnId: turn.turnId, error, ...refusal, ...processProjection(turn) };
     if (refusal.incompleteReason) final.baseUrl = turn.config.baseUrl;
     pushProjection(state, { kind: "turn", answerText: text, ...final });
-    return { ...final, text, reasoning, sources: turn.searchSources ?? [], searchSuggestions: turn.searchSuggestions ?? [], searchStatuses: turn.searchStatuses ?? [], displayText: citedAnswer(text, output ?? []), accepted: turn.accepted === true, responseId: turn.responseId, retryable: Boolean(error) };
+    return { ...final, text, reasoning, startedAt: turn.startedAt, finishedAt: finished?.at, sources: turn.searchSources ?? [], searchSuggestions: turn.searchSuggestions ?? [], searchStatuses: turn.searchStatuses ?? [], displayText: citedAnswer(text, output ?? []), accepted: turn.accepted === true, responseId: turn.responseId, retryable: Boolean(error) };
   }
 
   // Stop aborts only the owning session's current turn and commits whatever
