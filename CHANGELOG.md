@@ -1,19 +1,34 @@
 # Changelog
 
-## 1.1.3
+## 1.1.3 — Conversation appearance, context windows and session fixes
 
 ### Added
 
 - GPT-6.3 Astra can use the model provider's web search. On the official OpenAI address, its menu no longer offers **Off**, which the model does not accept.
 - When you scroll up in a sidebar conversation, a round arrow button appears above the input. Click it to return to the latest message and follow new content again. A small dot on it means an answer is still arriving.
+- Each sidebar answer shows when it finished, at the right end of the row with its copy button. Hover over the time to see how long the answer took. Existing conversations show it too.
+- **Space around formula blocks** in **Conversation appearance** sets the gap between display formulas and the text around them, in the sidebar and in explorations. The default, 0.25 em, is tighter than before.
 - The sidebar and selection exploration model menus show each model's context window and mark the 200K default. A cleared window has no label.
 
 ### Changed
 
 - Changing a model's context window updates the sidebar ring immediately. Existing conversations on that connection use the new window from the next question. A question already in progress keeps its original window.
 - The context usage panel opened from the ring in the input area now closes when you click elsewhere or press Esc. Previously only the ring closed it.
+- Selection explorations now use the text size, line height and paragraph spacing from **Conversation appearance** instead of Obsidian's text size. They follow the sidebar's values unless you turn on **Adjust separately** there. The page is now divided into groups.
 - Refreshing the model list updates provider-supplied windows and preserves values you entered or cleared. Manually added models start at 200K instead of inheriting the previous model's window.
 - Quick Ask now prompts the model to use clickable wikilinks when mentioning notes or headings from your context in sidebar answers and explorations.
+
+### Fixed
+
+- After you switched models in a conversation, questions could fail and the conversation could stop opening if the provider or relay reused the same tool call IDs. Affected conversations open and continue again. They still cannot switch models, because Quick Ask 1.1.2 and earlier could not open them afterwards.
+- A tool call that never ran, for example because the answer was cut off, the model asked for an unknown tool or Obsidian closed at that moment, no longer stops a conversation in which you switched models from opening. Text written after a tool call no longer does either. Affected conversations open and continue again.
+- After you change a conversation's role or model, it keeps following its connection's search mode. Previously it stayed on the mode it had at the time of the change.
+- A formula followed by text on the next line no longer leaves an empty line between them.
+- Compaction no longer skips a conversation because an answer made several tool calls at once.
+- **Keep the cache when changing GPT-6 effort** now appears only on official OpenAI connections, where it works.
+- Preserved copies no longer try to create folders that already exist, and they report a folder that really cannot be created.
+- When selected exploration nodes include lighter ancestors, the hint below the tree now explains that only their questions are exported.
+- The model menu marks only one model as current when two connections share the same address, key and model.
 
 ## 1.1.2 — Exploration transfers and note links
 

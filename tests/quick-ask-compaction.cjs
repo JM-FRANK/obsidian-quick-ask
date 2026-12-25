@@ -86,12 +86,43 @@ test('the selected older prefix is structurally balanced only with paired calls'
   assert.equal(isStructurallyBalanced([call('c1'), callOutput('c1')]), true);
   assert.equal(isStructurallyBalanced([call('c1')]), false, 'a call without its output is not balanced');
   assert.equal(isStructurallyBalanced([callOutput('c2')]), false, 'an orphaned output is not balanced');
+  const pair = [call('c1'), callOutput('c1')];
+  assert.equal(isStructurallyBalanced([...pair, ...pair]), true, 'an answered id can be used again');
+  assert.equal(isStructurallyBalanced([pair[0], ...pair]), false, 'an unanswered id cannot');
   // The newest turn (here its single trailing message) is always retained, so
   // the compactable prefix is the pair before it.
   const range = selectCompactionRange({ items: [call('c1'), callOutput('c1'), message('tail')], retained: [] });
   assert.equal(range.items.length, 2);
   assert.equal(range.retainedFrom, 2);
   assert.equal(range.balanced, true);
+});
+
+test('a cut inside a parallel tool batch moves before the whole batch', () => {
+  const pair = [call('c0'), callOutput('c0')];
+  const batch = [call('c1'), call('c2'), callOutput('c1'), callOutput('c2')];
+  const items = [...pair, ...batch, message('tail')];
+  for (const retained of [items.slice(4), items.slice(5)]) {
+    const range = selectCompactionRange({ items, retained });
+    assert.equal(range.balanced, true);
+    assert.deepEqual(range.items, pair);
+    assert.equal(range.retainedFrom, 2);
+  }
+});
+
+test('a missing result can be compacted but a later batch reusing its id stays together across text', () => {
+  const old = [message('old'), call('same', 'lost.md'), message('later')];
+  const batch = [call('same', 'real.md'), call('other', 'second.md'), message('reading', 'assistant'),
+    callOutput('same', 'real contents'), callOutput('other', 'second contents')];
+  const items = [...old, ...batch, message('tail')];
+  for (const retained of [batch.slice(1), batch.slice(-1)]) {
+    assert.deepEqual(selectCompactionRange({ items, retained }).items, old);
+  }
+  assert.deepEqual(selectCompactionRange({ items, retained: items.slice(-1) }).items, [...old, ...batch]);
+
+  const partial = [call('missing', 'missing.md'), call('ready', 'ready.md'), callOutput('ready', 'ready contents')];
+  const history = [...old, ...partial, message('keep')];
+  assert.deepEqual(selectCompactionRange({ items: history, retained: history.slice(-2) }).items, old);
+  assert.deepEqual(selectCompactionRange({ items: history, retained: history.slice(-1) }).items, [...old, ...partial]);
 });
 
 test('the shrink gate rejects a checkpoint that is not smaller', () => {

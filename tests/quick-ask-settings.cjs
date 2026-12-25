@@ -14,6 +14,8 @@ const {
   sessionConfigSnapshot,
   redactQuickAskSettings,
   normalizeDisplaySettings,
+  conversationStyles,
+  explorationDisplay,
   quickAskDisplayPage,
   BUBBLE_COLOR_DEFAULTS,
 } = require('../src/quick-ask/settings');
@@ -27,8 +29,50 @@ test('display settings validate independently from frozen session configuration'
   assert.equal(normalizeDisplaySettings({ fontSize: 300, lineHeight: NaN }).fontSize, 14);
   assert.equal(normalizeDisplaySettings({ lineHeight: NaN }).lineHeight, 1.5);
   assert.equal(sessionConfigSnapshot({ display }).display, undefined);
-  assert.equal(quickAskDisplayPage({}).items.length, 9);
   assert.equal(redactQuickAskSettings({ display }).display.fontSize, 18);
+});
+
+test('explorations follow the sidebar until they are adjusted separately', async () => {
+  const { QuickAskSettings } = require('../release/quick-ask/settings-store');
+  let disk;
+  const settings = new QuickAskSettings({}, async value => { disk = structuredClone(value); });
+  const set = display => settings.update({ quickAsk: { display } });
+  const shown = () => {
+    const { fontSize, lineHeight, paragraphSpacing, mathSpacing } = explorationDisplay(settings.values().quickAsk.display);
+    return [fontSize, lineHeight, paragraphSpacing, mathSpacing];
+  };
+  const visible = () => quickAskDisplayPage(settings).items[1].items.filter(item => item.visible?.() ?? true).map(item => item.control.key.split('.').at(-1));
+  await set({ fontSize: 18, mathSpacing: 0.1 });
+  assert.deepEqual(shown(), [18, 1.5, 0.65, 0.1]);
+  assert.deepEqual(visible(), ['explorationSeparate']);
+  const { quickAskControlValue } = require('../src/quick-ask/settings-controls');
+  assert.equal(quickAskControlValue(settings.values(), 'quickAsk.display.explorationFontSize'), 18);
+  // Turning it on changes nothing by itself; from then on the two are independent.
+  await set({ explorationSeparate: true });
+  assert.deepEqual(shown(), [18, 1.5, 0.65, 0.1]);
+  assert.deepEqual(visible(), ['explorationSeparate', 'explorationFontSize', 'explorationLineHeight', 'explorationParagraphSpacing', 'explorationMathSpacing']);
+  await set({ explorationFontSize: 15 });
+  await set({ fontSize: 20, lineHeight: 1.8 });
+  assert.deepEqual(shown(), [15, 1.5, 0.65, 0.1]);
+  assert.equal(settings.values().quickAsk.display.fontSize, 20);
+  await set({ explorationSeparate: false });
+  assert.deepEqual(shown(), [20, 1.8, 0.65, 0.1]);
+  await set({ explorationSeparate: true });
+  assert.deepEqual(shown(), [15, 1.5, 0.65, 0.1], 'the earlier values come back');
+  assert.equal(new QuickAskSettings(disk, async () => {}).values().quickAsk.display.explorationFontSize, 15);
+});
+
+test('formula spacing defaults to a quarter em and goes below the paragraph margin', () => {
+  const styles = saved => {
+    const values = conversationStyles(normalizeDisplaySettings(saved));
+    return [values['--scholar-chat-math-spacing'], values['--scholar-chat-math-paragraph-margin']];
+  };
+  assert.deepEqual(styles({}), ['0.25em', '-0.4em']);
+  assert.deepEqual(styles({ mathSpacing: 0 }), ['0em', '-0.65em']);
+  // A larger margin wins on its own when it collapses with the paragraph's.
+  assert.deepEqual(styles({ mathSpacing: 1 }), ['1em', '1em']);
+  assert.deepEqual(styles({ mathSpacing: 0.25, paragraphSpacing: 0 }), ['0.25em', '0.25em']);
+  assert.equal(normalizeDisplaySettings({ mathSpacing: -1 }).mathSpacing, 0.25);
 });
 
 test('bubble colors normalize hex values while theme defaults remain the default mode', () => {
@@ -45,7 +89,7 @@ test('bubble colors normalize hex values while theme defaults remain the default
 
 test('bubble tint rows use the public native color control and follow the custom-color toggle', () => {
   const settings = { quickAsk: { display: { customBubbleColors: false } } };
-  const colors = quickAskDisplayPage(settings).items.filter(item => item.control.type === 'color');
+  const colors = quickAskDisplayPage(settings).items.flatMap(group => group.items).filter(item => item.control.type === 'color');
   assert.equal(colors.length, 2);
   assert.equal(colors[0].control.disabled(), true);
   settings.quickAsk.display.customBubbleColors = true;

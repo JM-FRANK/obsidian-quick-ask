@@ -132,6 +132,12 @@ button.scholar-quick-ask-effort-trigger {
   display: flex;
   flex-direction: column;
   gap: var(--scholar-chat-message-spacing, 12px);
+}
+/* The appearance settings also style an exploration's answer and thoughts,
+   while the popup's own controls keep UI sizes. */
+.scholar-quick-ask-conversation,
+.scholar-quick-ask-exploration-answer,
+.scholar-quick-ask-exploration-content > :where(.scholar-quick-ask-process) {
   font-size: var(--scholar-chat-font-size, 14px);
   --font-text-size: var(--scholar-chat-font-size, 14px);
   line-height: var(--scholar-chat-line-height, 1.5);
@@ -182,7 +188,7 @@ button.scholar-quick-ask-effort-trigger {
   cursor: pointer;
 }
 .scholar-quick-ask-view button.scholar-quick-ask-copy:hover { background: var(--background-modifier-hover); }
-/* An answer's copy button and usage pill share one row. */
+/* An answer's copy button, usage pill and finish time share one row. */
 .scholar-quick-ask-message-actions {
   display: flex;
   align-items: center;
@@ -201,6 +207,17 @@ button.scholar-quick-ask-effort-trigger {
   cursor: pointer;
 }
 .scholar-quick-ask-view .scholar-quick-ask-message-actions button.scholar-quick-ask-token-pill:hover { background: var(--background-modifier-hover); }
+.scholar-quick-ask-answer-time {
+  margin-inline-start: auto;
+  padding-inline-start: var(--size-4-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
 .scholar-quick-ask-message-usage {
   width: fit-content;
   margin-top: 4px;
@@ -313,6 +330,15 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-visual.is-math .MathJax { overflow: visible; }
 .scholar-quick-ask-visual.is-math .MathJax[display="true"] { margin: 0; }
 .scholar-quick-ask-visual.is-math:not(.is-source) { padding-bottom: 0; }
+/* The appearance setting is the space around a formula wherever it stands:
+   between paragraphs, inside one, or next to another formula. */
+.scholar-quick-ask-visual.is-block.is-math { margin-block: var(--scholar-chat-math-spacing, 0.25em); }
+.scholar-quick-ask-visual.is-block.is-math.has-paragraph-before { margin-top: var(--scholar-chat-math-paragraph-margin, -0.4em); }
+.scholar-quick-ask-visual.is-block.is-math.has-paragraph-after { margin-bottom: var(--scholar-chat-math-paragraph-margin, -0.4em); }
+.scholar-quick-ask-visual.is-block.is-math.has-edge-before { margin-top: 0; }
+.scholar-quick-ask-visual.is-block.is-math.has-edge-after { margin-bottom: 0; }
+/* A line break after a formula would add an empty line. */
+.scholar-quick-ask-visual.is-block.is-math + br { display: none; }
 .scholar-quick-ask-visual.is-math:not(.is-source) > .scholar-quick-ask-visual-toolbar > .scholar-quick-ask-visual-copy { display: none; }
 :is(.scholar-quick-ask-view, .scholar-quick-ask-exploration) .scholar-quick-ask-message-body .scholar-quick-ask-visual pre > button.copy-code-button { display: none; }
 .scholar-quick-ask-visual.is-code { border-radius: var(--radius-s); background: var(--code-background); }
@@ -2092,7 +2118,7 @@ button.scholar-quick-ask-effort-trigger {
   padding-inline-start: 10px;
   border-inline-start: 2px solid var(--interactive-accent);
   color: var(--text-normal);
-  font-size: var(--font-ui-medium);
+  font-size: calc(var(--scholar-chat-font-size, 14px) + 1px);
   font-weight: var(--font-semibold);
   white-space: pre-wrap;
   overflow-wrap: anywhere;

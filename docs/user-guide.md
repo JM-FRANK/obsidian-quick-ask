@@ -106,6 +106,7 @@ Click the reasoning-effort label at the lower right of the input to list saved m
 
 - In **Model connections**, open **Available reasoning levels** and check the levels to show in the menu; changes save to the current connection immediately. If the current level is hidden, the next question uses **High** when visible, otherwise the first visible level. Which levels work depends on the provider.
 - When the provider returns readable reasoning, an ordered list of thoughts and tool calls appears above the answer. It opens while the answer generates, with each entry collapsed. Click a thought to read or copy it in full; tool details keep their parameters, paths and result summaries. The list folds once the answer completes.
+- The time at the right end of the row below an answer is when it finished, in your device's time zone. Hover over it to see how long the answer took.
 
 #### Commands and compaction
 
@@ -154,7 +155,7 @@ Details:
 
 #### Appearance
 
-In **Appearance**, adjust user/assistant bubble colors, text size and paragraph spacing. Drag the top edge of the input to resize it. Quick Ask leaves room at the bottom when a status bar overlaps its pane, unless the theme already does.
+In **Conversation appearance**, adjust user/assistant bubble colors, text size, paragraph spacing and the space around formula blocks. Selection explorations follow the sidebar's text size and spacing. To give them their own values, turn on **Adjust separately** under **Selection explorations**. Drag the top edge of the input to resize it. Quick Ask leaves room at the bottom when a status bar overlaps its pane, unless the theme already does.
 
 #### Return to the latest message
 
@@ -260,7 +261,9 @@ When you upgrade to a new minor version (for example 1.1 → 1.2) or major versi
 
 #### Going back to an older version
 
-Patch versions, which change only the last number, can replace each other at any time, and your conversations keep working. Going back to 1.1.0, which predates these rules, has a few limits:
+Patch versions, which change only the last number, can replace each other at any time, and your conversations keep working. There is one exception: 1.1.2 and earlier may be unable to open a conversation in which you switched models and then continued in 1.1.3, if the provider reused a tool call ID, wrote text after a tool call, or an earlier tool call had no result. Nothing is lost; install 1.1.3 again to open it.
+
+Going back to 1.1.0, which predates these rules, has a few more limits:
 
 - Web search status notes and exploration branches moved into a conversation appear as ordinary questions in 1.1.0.
 - Retrying a failed or stopped 1.1.1 question is refused; send the question again instead.

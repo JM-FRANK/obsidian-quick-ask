@@ -26,6 +26,16 @@ From 1.1.1 on, older versions handle newer data as follows:
 
 Writers must declare an incompatible feature in `session/features` before writing any record that depends on it, and must never change the meaning of an existing field.
 
+### Going back from 1.1.3 to 1.1.2
+
+1.1.3 opens and continues some conversations that 1.1.2 cannot open. All of them had their model or connection switched, and their log contains one of these:
+
+- a tool call ID that was used again after its first call was answered
+- a tool call without a recorded result, usually written by 1.1.2 or earlier; 1.1.3 records an explicit result for calls it did not run
+- text between a Responses tool call and its result
+
+1.1.2 fails on the same logs whether or not 1.1.3 continued them. The log is unchanged, so installing 1.1.3 again opens the conversation. 1.1.3 still refuses to switch models in a conversation with such a log, so that it does not make more of them unreadable.
+
 ### Going back from 1.1.2 to 1.1.1
 
 1.1.1 opens 1.1.2 conversations normally. An exploration transfer with several branches appears there as a single thread, and question-only ancestors count as turns with empty answers. Resending uses the saved text, so the model still receives the branch structure, and note access and withdrawal still work.

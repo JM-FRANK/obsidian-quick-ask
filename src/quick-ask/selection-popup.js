@@ -9,6 +9,7 @@ const { createExportButton } = require("./selection-export-button");
 const { resolveExportScope, renderExplorationNote, blockIdSuffix, rootOffsetFor, turnTitle: exportTurnTitle } = require("./selection-note-export");
 const { labelWithHiddenText, hiddenHint } = require("./hidden-label");
 const { REASONING_LEVELS } = require("./reasoning");
+const { normalizeDisplaySettings, explorationDisplay, conversationStyles } = require("./settings");
 const { createUsagePill, buildUsageDetail, usageTotals } = require("./usage-pill");
 
 const EDGE = 12;
@@ -139,6 +140,11 @@ function createSelectionPopup({
   }
 
   const panel = create(container, "section", "scholar-quick-ask-exploration", null, { role: "dialog", tabindex: "-1" });
+  function applyAppearance() {
+    const styles = conversationStyles(explorationDisplay(normalizeDisplaySettings(settings().quickAsk?.display)));
+    for (const [property, value] of Object.entries(styles)) panel.style.setProperty(property, value);
+  }
+  applyAppearance();
   // Containers are named through hidden text: Obsidian shows an aria-label as
   // a tooltip, which would follow the pointer across the whole panel.
   labelWithHiddenText(ui, panel, translate("explore.title"));
@@ -867,6 +873,7 @@ function createSelectionPopup({
     followUp(quote) { followUp("selection", quote.text, quote); },
     draftQuote(quote) { current?.draftQuote(quote); },
     refresh() {
+      applyAppearance();
       repaint(history.active);
       paintTree();
     },

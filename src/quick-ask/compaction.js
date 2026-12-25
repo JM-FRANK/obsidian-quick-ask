@@ -1,4 +1,4 @@
-const { isUserMessage, callsFromItem, isToolOutput, toolOutputId } = require("./protocol");
+const { isUserMessage, callsFromItem, isToolOutput, toolOutputId, missingToolCalls } = require("./protocol");
 // Conversation compaction. The older canonical-item prefix is replaced by a
 // checkpoint at an explicit prefix discontinuity; the complete append-only
 // local history is never rewritten.
@@ -117,7 +117,7 @@ function chooseRetainedTail({ items = [], capacityTokens = 0 } = {}) {
       index -= isResponsesFunctionCall(call) ? 1 : 0;
       continue;
     }
-    if (isResponsesFunctionCall(item)) continue; // handled with its output
+    // Unpaired calls and calls with non-adjacent outputs still occupy space.
     if (used + size > budget && tail.length > 0) break;
     tail.unshift(item);
     used += size;
@@ -143,14 +143,18 @@ function selectCompactionRange({ items = [], retained = [] } = {}) {
   // stays retained, so it never enters the compacted prefix; a prefix the
   // budget already chose is never shrunk.
   split = split === 0 ? minimumRetained : Math.min(split, minimumRetained);
-  // A native Chat Completions assistant message may call several tools.
-  // Move the split before the whole batch rather than leave orphaned outputs.
-  if (items.some(item => item?.role === "tool")) {
-    while (split > 0 && !isStructurallyBalanced(items.slice(0, split))) split--;
-  }
+  // One response may call several tools before their outputs, in either
+  // protocol. Move the split before the whole batch rather than orphan outputs.
+  // Only a call missing its result in the entire history can be repaired
+  // inside the prefix. A real result in the tail must keep its call there.
+  const missing = missingToolCalls(items);
+  while (split > 0 && (
+    (isResponsesFunctionCall(items[split - 1]) && isResponsesFunctionCall(items[split])) ||
+    !isStructurallyBalanced(items.slice(0, split), missing)
+  )) split--;
   const older = items.slice(0, split);
   const range = { from: 0, to: older.length - 1, items: older, retainedFrom: split };
-  range.balanced = isStructurallyBalanced(older);
+  range.balanced = isStructurallyBalanced(older, missing);
   return range;
 }
 
@@ -164,13 +168,13 @@ function newestTurnStart(items) {
   return Math.max(0, items.length - 1);
 }
 
-// A range is balanced when every function call has its output and no output is
-// orphaned.
-function isStructurallyBalanced(items) {
+// Without the full history, a missing output might still follow the cut.
+function isStructurallyBalanced(items, missing = new Map()) {
   const calls = new Map();
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     for (const call of callsFromItem(item)) {
-      if (!call.callId || calls.has(call.callId)) return false;
+      if (missing.get(index)?.has(call.callId)) continue;
+      if (!call.callId || calls.get(call.callId) === false) return false;
       calls.set(call.callId, false);
     }
     if (isToolOutput(item)) {

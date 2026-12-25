@@ -112,7 +112,10 @@ function isPortableItem(item, protocol) {
     : !item.type && ['user', 'assistant', 'tool'].includes(item.role);
 }
 // `keep` marks items sent unchanged because they belong to the target connection.
-function portableItems(items, protocol, copy = () => {}, keep = () => false) {
+// A provider may number its calls from the same id in every response, so an
+// answered id can be used again. `unique` refuses that: 1.1.2 and earlier cannot
+// open a switched session that repeats one.
+function portableItems(items, protocol, copy = () => {}, keep = () => false, unique = false) {
   const projected = [];
   for (const [index, item] of items.entries()) {
     let next;
@@ -151,9 +154,11 @@ function portableItems(items, protocol, copy = () => {}, keep = () => false) {
     // An opaque item kept for its own connection cannot interrupt a pair.
     if (!isPortableItem(item, protocol)) continue;
     const calls = callsFromItem(item);
-    if (!isToolOutput(item) && pending.size && !calls.length) throw new Error('HISTORY_INCOMPATIBLE');
+    // Responses can emit text before a tool result. A new switch still has
+    // to pass the stricter adjacency check used by 1.1.2.
+    if ((unique || protocol !== 'responses') && !isToolOutput(item) && pending.size && !calls.length) throw new Error('HISTORY_INCOMPATIBLE');
     for (const call of calls) {
-      if (!call.callId || seen.has(call.callId)) throw new Error('HISTORY_INCOMPATIBLE');
+      if (!call.callId || pending.has(call.callId) || (unique && seen.has(call.callId))) throw new Error('HISTORY_INCOMPATIBLE');
       pending.add(call.callId); seen.add(call.callId);
     }
     if (isToolOutput(item) && !pending.delete(toolOutputId(item))) throw new Error('HISTORY_INCOMPATIBLE');

@@ -36,6 +36,14 @@ function turnUsage(records) {
   return usage.totals();
 }
 
+// When the turn started and finished, as recorded. Recovery closes an interrupted
+// turn at the next start, so that time says nothing about its answer.
+function attachTimes(assistant, startedAt, finished) {
+  if (!finished.at || finished.payload?.state === "interrupted") return;
+  assistant.finishedAt = finished.at;
+  if (startedAt) assistant.startedAt = startedAt;
+}
+
 // The reopened answer carries the same usage pill as when it finished.
 function attachUsage(assistant, records, config) {
   const usage = turnUsage(records);
@@ -110,7 +118,10 @@ function legacyConversationFromRecords(records, switches = null) {
       if (assistant && payload.sources?.length) assistant.sources = payload.sources;
       if (assistant && payload.searchSuggestions?.length) assistant.searchSuggestions = payload.searchSuggestions;
       if (assistant && payload.searchStatuses?.length) assistant.searchStatuses = payload.searchStatuses;
-      if (assistant) attachUsage(assistant, records.slice(turnStart, index + 1), payload.config ?? config);
+      if (assistant) {
+        attachUsage(assistant, records.slice(turnStart, index + 1), payload.config ?? config);
+        attachTimes(assistant, records[turnStart].kind === "turn/started" ? records[turnStart].at : null, record);
+      }
       if (payload.state === "interrupted") messages.push({ kind: "interrupted", text: payload.error?.message ?? "" });
     }
     if (record.kind === "compaction/checkpoint") messages.push({
@@ -187,6 +198,8 @@ function processConversation(records) {
     const assistant = { role: 'assistant', text: parts.answer, turnId: start.turnId,
       ...(start.turnId ? { messageKey: messageKey(start.turnId, "assistant") } : {}) };
     attachUsage(assistant, records, finished.config ?? start.config);
+    attachTimes(assistant, records.find(record => record.kind === 'turn/started').at,
+      records.findLast(record => record.kind === 'turn/finished'));
     result.push(assistant);
   }
   result.push(...base.filter(entry => entry.kind === 'interrupted'));

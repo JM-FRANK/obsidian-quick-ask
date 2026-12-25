@@ -14,6 +14,7 @@ const answer = (protocol, text = 'Answer') => {
   const message = { role: 'assistant', content: text };
   const data = protocol === 'responses' ? [
     ['response.created', { response: { id: 'response' } }],
+    ['response.output_text.delta', { delta: text }],
     ['response.completed', { response: { id: 'response', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }], usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } } }],
   ] : [['message', { id: 'chat', choices: [{ index: 0, delta: message, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 } }]];
   const wire = protocol === 'responses' ? data.map(([event, value]) => `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`).join('')
@@ -807,7 +808,8 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.deepEqual(conversationFromRecords(parsed.records), [
       { role: 'user', messageKey: 'one:user', text: 'Question', images: ['photo.png'] },
       // The reopened answer shows its own usage; the unknown record's 80 tokens stay out.
-      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer', usage: { attempts: 1, input: 0, output: 0, total: 12 } },
+      { role: 'assistant', messageKey: 'one:assistant', text: 'Answer', usage: { attempts: 1, input: 0, output: 0, total: 12 },
+        startedAt: parsed.records[0].at, finishedAt: parsed.records.at(-1).at },
     ]);
     assert.deepEqual(projectConversationMessages(parsed.records).map(row => row.text), ['Question', 'Answer']);
     assert.equal(runtime.snapshot(id).sessionUsage, 12);
@@ -842,6 +844,41 @@ test('a kept opaque item does not interrupt a real pair or impersonate a tool re
   assert.deepEqual(portableItems([{ role: 'future', content: 'hidden' }], 'chat-completions'), []);
 });
 
+for (const protocol of ['responses', 'chat-completions']) {
+  test(`${protocol}: a switched session accepts a provider that repeats its call ids`, async () => {
+    const h = await searchSetup(protocol);
+    await h.ask(false);
+    assert.equal((await h.runtime.configure(h.id, { providerProfileId: 'second', baseUrl: h.second.baseUrl })).status, 'committed');
+    const script = [];
+    h.reply(() => script.shift()?.());
+    // Each question calls twice, and every response numbers its call 'search'.
+    for (let question = 0; question < 2; question++) {
+      script.push(() => webSearchCall(protocol), () => webSearchCall(protocol));
+      assert.equal((await h.ask(false)).length, 3);
+      await h.reload();
+    }
+    const { input, messages } = h.requests.at(-1).body;
+    const outputs = (input ?? messages).filter(item => item.type === 'function_call_output' || item.role === 'tool');
+    assert.equal(outputs.length, 4);
+    const before = h.files.get(h.store.adapterPathFor(h.id));
+    const edit = await h.runtime.configure(h.id, { providerProfileId: 'first', baseUrl: h.first.baseUrl });
+    assert.equal(edit.error.code, 'HISTORY_INCOMPATIBLE', '1.1.2 could not open the session after another switch');
+    assert.equal(h.files.get(h.store.adapterPathFor(h.id)), before);
+    h.reply(() => answer(protocol, 'Short summary'));
+    h.runtime.stateFor(h.id).officialUnsupported = true;
+    assert.equal((await h.runtime.compactNow(h.id)).status, 'committed');
+    await h.reload();
+    await h.ask(false);
+  });
+}
+
+test('a call id can repeat only after its result', () => {
+  const pair = [{ type: 'function_call', call_id: 'a' }, { type: 'function_call_output', call_id: 'a' }];
+  assert.equal(portableItems([...pair, ...pair], 'responses').length, 4);
+  assert.throws(() => portableItems([...pair, ...pair], 'responses', undefined, undefined, true), /HISTORY_INCOMPATIBLE/);
+  assert.throws(() => portableItems([pair[0], ...pair, pair[1]], 'responses'), /HISTORY_INCOMPATIBLE/);
+});
+
 function declare(h, ...records) {
   const path = h.store.adapterPathFor(h.id);
   let seq = parseLog(h.files.get(path)).nextSeq;
@@ -849,6 +886,172 @@ function declare(h, ...records) {
     h.files.set(path, h.files.get(path) + JSON.stringify({ seq: seq++, kind, payload }) + '\n');
   }
 }
+
+const { protocolFor, isToolOutput, callsFromItem } = require('../src/quick-ask/protocol');
+const { estimateItems } = require('../src/quick-ask/tokens');
+const unexecuted = 'Tool call not executed because the response did not complete a tool request.';
+const fileCall = (id, path, name = 'get-full-file') => ({
+  type: 'function_call', id: 'fc_' + path, call_id: id, name, arguments: JSON.stringify({ path }),
+});
+const outputFor = (call, output) => ({ type: 'function_call_output', call_id: call.call_id, output });
+const toolItems = items => items.filter(item => callsFromItem(item).length || isToolOutput(item));
+const requestItems = h => h.requests.at(-1).body.input ?? h.requests.at(-1).body.messages;
+async function toolSession(protocol, switched) {
+  const h = await setup(protocol);
+  await h.runtime.send(h.id, 'First');
+  if (switched) assert.equal((await h.runtime.configure(h.id, { model: 'two' })).status, 'committed');
+  return h;
+}
+
+const known = fileCall('read', 'a.md'), unknown = fileCall('other', 'b.md', 'unknown');
+const between = protocolFor(config).assistantMessage('Reading the file');
+for (const [scenario, event, output, expected] of [
+  ['incomplete', 'response.incomplete', [known], [known, outputFor(known, unexecuted)]],
+  ['failed', 'response.failed', [known], [known, outputFor(known, unexecuted)]],
+  ['unknown', 'response.completed', [unknown], [unknown, outputFor(unknown, unexecuted)]],
+  ['mixed', 'response.completed', [known, unknown], [known, unknown, outputFor(unknown, unexecuted), outputFor(known, '1 | original')]],
+  ['trailing text', 'response.completed', [known, between], [known, between, outputFor(known, '1 | original')]],
+]) {
+  test(`Responses: ${scenario} tool output survives continuation and reload with and without a switch`, async () => {
+    for (const switched of [false, true]) {
+      const h = await toolSession('responses', switched);
+      const { runtime, id, store } = h;
+      const response = { id: 'batch', output, status: event.slice(9),
+        ...(event === 'response.failed' && { error: { code: 'server_error', message: 'failed' } }) };
+      const wire = 'event: response.created\ndata: {"response":{"id":"batch"}}\n\n' +
+        `event: ${event}\ndata: ${JSON.stringify({ response })}\n\n`;
+      h.reply(() => {
+        h.reply(null);
+        return { status: 200, body: (async function* () { yield new TextEncoder().encode(wire); })() };
+      });
+      // A snapshot can price a partial batch between two durable appends.
+      const append = store.append.bind(store);
+      store.append = async (...args) => {
+        if (args[2]?.item?.type === 'function_call') runtime.snapshot(id);
+        return append(...args);
+      };
+      const result = await runtime.send(id, 'Read', { additions: [{ kind: 'file', path: 'a.md', text: 'original' }] });
+      assert.equal(result.status, event === 'response.completed' ? 'complete' : response.status);
+      const { records } = await store.readLog(id);
+      const recorded = records.filter(r => r.kind === 'item/output').map(r => r.payload.item);
+      const start = recorded.findIndex(item => item.type === 'function_call');
+      assert.deepEqual(recorded.slice(start, start + expected.length), expected);
+      if (scenario !== 'trailing text') portableItems(recorded, 'responses', undefined, undefined, true);
+      if (scenario === 'mixed' || scenario === 'trailing text') {
+        assert.deepEqual(requestItems(h).slice(-expected.length), expected);
+        assert.deepEqual(runtime.stateFor(id).turn.toolContinuation.filter(isToolOutput), expected.filter(isToolOutput));
+      }
+      const live = runtime.snapshot(id);
+      assert.equal(live.price.components.history, estimateItems(live.items));
+      runtime.forget(id);
+      const { parsed } = await runtime.load(id);
+      if (event !== 'response.completed') {
+        const process = conversationFromRecords(parsed.records).find(row => row.kind === 'process');
+        assert.equal(process.steps.find(step => step.callId === known.call_id).call.status, 'cancelled');
+      }
+      assert.equal((await runtime.send(id, 'Next')).status, 'complete');
+      assert.deepEqual(toolItems(requestItems(h)), toolItems(expected));
+      if (scenario === 'trailing text') {
+        assert.equal((await runtime.configure(id, { model: 'three' })).error.code, 'HISTORY_INCOMPATIBLE');
+        const chat = [{ role: 'assistant', tool_calls: [{ id: 'read', function: { name: known.name, arguments: known.arguments } }] },
+          { role: 'assistant', content: 'Reading' }, { role: 'tool', tool_call_id: 'read', content: 'file contents' }];
+        assert.throws(() => portableItems(chat, 'chat-completions'), /HISTORY_INCOMPATIBLE/);
+      }
+    }
+  });
+}
+
+for (const protocol of ['responses', 'chat-completions']) {
+  const { userMessage, assistantMessage } = protocolFor({ protocol });
+  const calls = (...items) => protocol === 'responses' ? items : [{ role: 'assistant', content: null,
+    tool_calls: items.map(item => ({ id: item.call_id, type: 'function', function: { name: item.name, arguments: item.arguments } })) }];
+  const result = (call, text) => protocol === 'responses' ? outputFor(call, text) : { role: 'tool', tool_call_id: call.call_id, content: text };
+  const outputRecords = items => items.map(item => ['item/output', { item, tool: true }]);
+  const started = turnId => [['turn/started', { turnId, question: turnId }], ['item/input', { items: [userMessage(turnId)] }]];
+  const first = fileCall('first', 'first.md'), lost = fileCall('shared', 'lost.md'), later = fileCall('shared', 'later.md');
+  const real = result(first, 'first result'), missing = result(lost, unexecuted);
+  for (const switched of [false, true]) {
+    test(`${protocol}: recovery closes a partially written tool batch once (switched=${switched})`, async () => {
+      const h = await toolSession(protocol, switched);
+      const { runtime, id, store } = h;
+      const batch = [...calls(first, lost), real];
+      declare(h, ...started('crash'), ...outputRecords(batch));
+      runtime.forget(id);
+      assert.equal((await runtime.recover(id)).status, 'interrupted');
+      assert.deepEqual(toolItems(runtime.snapshot(id).items), [...batch, missing]);
+      assert.equal((await runtime.recover(id)).status, 'clean');
+      runtime.forget(id);
+      const { parsed } = await runtime.load(id);
+      assert.deepEqual(parsed.records.slice(-2).map(r => r.payload.item ?? r.payload.state), [missing, 'interrupted']);
+      const restored = runtime.snapshot(id).toolGroups.flatMap(group => group.calls);
+      assert.equal(restored.find(call => call.callId === lost.call_id).status, 'cancelled');
+      assert.equal(restored.find(call => call.callId === first.call_id).status, 'complete');
+      assert.equal((await runtime.send(id, 'Next')).status, 'complete');
+      assert.deepEqual(toolItems(requestItems(h)), [...batch, missing]);
+      assert.equal((await store.readLog(id)).records.filter(r => r.payload.state === 'interrupted').length, 1);
+    });
+
+    test(`${protocol}: replay and compaction repair only the earlier use of an id (switched=${switched})`, async () => {
+      const h = await toolSession(protocol, switched);
+      const { runtime, id, store, files } = h;
+      const path = store.adapterPathFor(id);
+      const next = [...calls(later), result(later, 'later result')];
+      declare(h, ...started('old'), ...outputRecords(calls(first, lost)), ...outputRecords([real]),
+        ['turn/finished', { turnId: 'old', state: 'failed' }], ...started('new'),
+        ...outputRecords([...next, assistantMessage('long answer '.repeat(300))]), ['turn/finished', { turnId: 'new', state: 'complete' }]);
+      const before = files.get(path);
+      runtime.forget(id);
+      await runtime.load(id);
+      const snapshot = runtime.snapshot(id);
+      assert.deepEqual(toolItems(snapshot.items), [...calls(first, lost), real, ...next]);
+      assert.equal(snapshot.price.components.history, estimateItems([...snapshot.items, missing]));
+      assert.equal((await runtime.configure(id, { model: 'three' })).error.code, 'HISTORY_INCOMPATIBLE');
+      assert.equal(files.get(path), before);
+      const projected = [...calls(first, lost), missing, real, ...next];
+      assert.equal((await runtime.send(id, 'Keep this turn')).status, 'complete');
+      assert.deepEqual(toolItems(requestItems(h)), projected);
+      runtime.stateFor(id).officialUnsupported = true;
+      assert.equal((await runtime.compactNow(id)).status, 'committed');
+      assert.deepEqual(toolItems(requestItems(h)), projected);
+      assert.ok(files.get(path).startsWith(before));
+      runtime.forget(id);
+      const { state } = await runtime.load(id);
+      assert.deepEqual(state.compactedItems, state.items.slice(snapshot.items.length));
+      assert.equal((await runtime.send(id, 'After compaction')).status, 'complete');
+      assert.deepEqual(toolItems(requestItems(h)), []);
+    });
+  }
+}
+
+test('recovery leaves a call followed by text alone on disk and repairs it only for replay', async () => {
+  const h = await toolSession('responses', true);
+  const { runtime, id, store } = h;
+  const last = fileCall('last', 'last.md');
+  declare(h, ['turn/started', { turnId: 'cut' }], ['item/output', { item: known }], ['item/output', { item: between }],
+    ['item/output', { item: last }]);
+  assert.equal((await runtime.recover(id)).status, 'interrupted');
+  assert.deepEqual((await store.readLog(id)).records.slice(-5).map(r => r.payload.item ?? r.payload.state),
+    [known, between, last, outputFor(last, unexecuted), 'interrupted']);
+  assert.equal((await runtime.send(id, 'Continue')).status, 'complete');
+  const items = requestItems(h);
+  const index = items.findIndex(item => item.type === 'function_call');
+  assert.deepEqual(items.slice(index, index + 5), [known, outputFor(known, unexecuted), between, last, outputFor(last, unexecuted)]);
+});
+
+test('recovery never appends a second result after another batch reused the missing id', async () => {
+  const h = await toolSession('responses', true);
+  const { runtime, id } = h;
+  const reused = fileCall('read', 'second.md'), sibling = fileCall('other', 'sibling.md');
+  const batch = [known, sibling, outputFor(sibling, 'sibling contents'), reused, outputFor(reused, 'second contents')];
+  declare(h, ['turn/started', { turnId: 'crash' }], ...batch.map(item => ['item/output', { item, tool: true }]));
+  assert.equal((await runtime.recover(id)).status, 'interrupted');
+  runtime.forget(id);
+  await runtime.load(id);
+  assert.deepEqual(toolItems(runtime.snapshot(id).items), batch);
+  assert.equal((await runtime.send(id, 'Continue')).status, 'complete');
+  assert.deepEqual(toolItems(requestItems(h)), [known, outputFor(known, unexecuted), ...batch.slice(1)]);
+});
+
 const features = ['session/features', { features: ['branch', 'tool-v2'], minVersion: '1.2.0' }];
 
 test('read-only storage rejects every log write before tail repair and still allows export, import and deletion', async () => {

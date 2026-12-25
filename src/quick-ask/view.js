@@ -1,4 +1,4 @@
-const { modelChoices, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft, hasQuestionHistory } = require("./session-editing");
+const { modelChoices, changedConnection, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft, hasQuestionHistory } = require("./session-editing");
 const { imageMime, imagePaths, imageError, IMAGE_MAX_COUNT } = require("./images");
 const { appendImageDraft, imageDraftPaths } = require("./image-drafts");
 const { renderImages } = require("./image-ui");
@@ -10,7 +10,8 @@ const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state
 const { commandFromDraft } = require("./composer-commands");
 const { createScrollFollow, jumpVisible } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
-const { normalizeDisplaySettings, sessionContextWindow } = require("./settings");
+const { normalizeDisplaySettings, conversationStyles, sessionContextWindow } = require("./settings");
+const { resolveLanguage } = require("./i18n");
 const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, questionFromInput, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
@@ -64,6 +65,7 @@ class QuickAskView {
     this.conversationRenderer = createConversationRenderer({
       environment,
       translate: (key, values) => this.t(this.getSettings(), key, values),
+      language: () => resolveLanguage(this.getSettings()),
       onLayout: () => this.historyLayoutChanged(),
       onToggle: () => {
         this.scrollFollow.pause();
@@ -434,12 +436,7 @@ class QuickAskView {
     const display = normalizeDisplaySettings(this.getSettings()?.quickAsk?.display);
     const root = this.roots.container;
     if (!root) return;
-    for (const [property, value] of Object.entries({
-      "--scholar-chat-font-size": `${display.fontSize}px`,
-      "--scholar-chat-line-height": String(display.lineHeight),
-      "--scholar-chat-paragraph-spacing": `${display.paragraphSpacing}em`,
-      "--scholar-chat-message-spacing": `${display.messageSpacing}px`,
-    })) root.style.setProperty(property, value);
+    for (const [property, value] of Object.entries(conversationStyles(display))) root.style.setProperty(property, value);
     for (const [property, field] of [["--scholar-user-bubble-tint", "userBubbleColor"], ["--scholar-assistant-bubble-tint", "assistantBubbleColor"]]) {
       if (display.customBubbleColors) root.style.setProperty(property, display[field]);
       else root.style.removeProperty(property);
@@ -1286,6 +1283,7 @@ class QuickAskView {
         ...(result.turnId ? { messageKey: messageKey(result.turnId, "assistant") } : {}),
         sources: result.sources ?? [], searchSuggestions: result.searchSuggestions ?? [], searchStatuses: result.searchStatuses ?? [], displayText: result.displayText,
         usage: this.usage ?? null, model: (this.getConfig?.(sessionId) ?? {}).model ?? null,
+        startedAt: result.startedAt, finishedAt: result.finishedAt,
       });
       this.streaming = null;
       this.stagedReferences = new Set(); this.stagedSelections = new Set();
@@ -1803,10 +1801,13 @@ class QuickAskView {
     const sessionId = this.activeSessionId, config = this.runtime.snapshot(sessionId).config;
     const settings = this.getSettings();
     const choices = modelChoices(settings?.quickAsk, config.protocol ?? "responses", this.t(settings, "providers.default"), settings?.language);
+    // Connections can share an endpoint, key and model; mark only one of them.
+    const matches = choices.filter(choice => !changedConnection(config, choice.config));
+    const selected = matches.find(choice => choice.profileId === config.providerProfileId) ?? matches[0];
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = this.ui.modelMenu(anchor, [
       { label: this.t(this.getSettings(), "providers.chooseModel"), entries: choices.map(choice => ({
-        label: choice.label, detail: choice.detail, current: choice.config.baseUrl === config.baseUrl && choice.model === config.model && choice.config.secretId === config.secretId,
+        label: choice.label, detail: choice.detail, current: choice === selected,
         choose: () => { if (sessionId === this.activeSessionId) void this.configureSession(choice.config); },
       })) },
       { label: this.t(this.getSettings(), "reasoning.effort"), entries: this.runtime.availableReasoningEfforts(sessionId).map(value => ({

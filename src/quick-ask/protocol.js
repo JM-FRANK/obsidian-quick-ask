@@ -12,8 +12,8 @@ const RESPONSE_PROTOCOL = Object.freeze({
   // A stored response can still be retrieved for a run interrupted before the
   // local replay model became the default.
   storedResponses: true,
-  // A finished turn does not have to spell out unexecuted tool calls: the next
-  // request replays the call items and their outputs as they stand.
+  // Only recognized tools enter the executor. Other calls get an explicit
+  // non-execution result when the generation is recorded.
   answersEveryToolCall: false,
   // An empty tools array is a valid request here.
   emptyToolsAreInvalid: false,
@@ -91,5 +91,43 @@ function callsFromItem(item) {
     : !item?.type && item?.role === "assistant" ? chat.functionCallsFrom([item]) : [];
 }
 function toolOutputId(item) { return item.tool_call_id ?? item.call_id ?? item.id; }
+
+// Match each output to the latest call with its id. Reusing an id leaves
+// any earlier unanswered occurrence at its own position in the history.
+function missingToolCalls(items) {
+  const missing = new Map(), pending = new Map();
+  for (const [index, item] of items.entries()) {
+    for (const call of callsFromItem(item)) {
+      if (!call.callId) continue;
+      if (!missing.has(index)) missing.set(index, new Map());
+      missing.get(index).set(call.callId, call);
+      pending.set(call.callId, index);
+    }
+    if (isToolOutput(item)) {
+      const id = toolOutputId(item), position = pending.get(id);
+      if (position === undefined) continue;
+      const batch = missing.get(position);
+      batch.delete(id);
+      if (!batch.size) missing.delete(position);
+      pending.delete(id);
+    }
+  }
+  return missing;
+}
+
+function withToolResults(items, config) {
+  const missing = missingToolCalls(items);
+  if (!missing.size) return items.slice();
+  const completed = [];
+  for (const [index, item] of items.entries()) {
+    completed.push(item);
+    if (!missing.has(index)) continue;
+    const calls = [...missing.get(index).values()];
+    completed.push(...protocolFor(config).toolContinuationItems({
+      calls, outputs: calls.map(() => "Tool call not executed because the response did not complete a tool request."),
+    }).filter(isToolOutput));
+  }
+  return completed;
+}
 function truncateOutput(item, truncate) { return item.role === "tool" ? { ...item, content: truncate(item.content) } : { ...item, output: truncate(item.output) }; }
-module.exports = { protocolFor, isMessage, messageText, messageReasoning, isUserMessage, isToolOutput, callsFromItem, toolOutputId, truncateOutput };
+module.exports = { protocolFor, isMessage, messageText, messageReasoning, isUserMessage, isToolOutput, callsFromItem, toolOutputId, missingToolCalls, withToolResults, truncateOutput };

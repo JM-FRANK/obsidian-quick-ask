@@ -4,6 +4,7 @@ const { createProcessView } = require("./process-view");
 const { createReasoningView } = require("./reasoning-view");
 const { formatTokens } = require("./tokens");
 const { createUsagePill, buildUsageDetail } = require("./usage-pill");
+const { createAnswerTimes } = require("./answer-time");
 const { createToolHistoryView } = require("./tool-history-view");
 const { processParts } = require("./turn-process");
 const { safeSourceUrl } = require("./web-search");
@@ -31,7 +32,7 @@ function appendLucideIcon(parent, name, paths) {
 }
 
 function createConversationRenderer({
-  environment, translate, onLayout, onToggle, onRetry, onRetryFailed,
+  environment, translate, language, onLayout, onToggle, onRetry, onRetryFailed,
 }) {
   const ui = environment.ui;
   const toolHistoryViews = new Map();
@@ -44,6 +45,7 @@ function createConversationRenderer({
   // Answers' usage panels, forgotten when history resets so discarded bubbles
   // are not kept alive.
   const usagePanels = new Set();
+  const answerTimes = createAnswerTimes({ ui, scheduler: environment.scheduler, translate, language });
   let liveParts = null;
   let settlingReasoning = null;
 
@@ -104,10 +106,11 @@ function createConversationRenderer({
         }).then(() => {
           if (generation === historyGeneration) onLayout();
         }));
-        // Copy and the usage pill share one quiet row, as in the exploration popup.
+        // Copy, the usage pill and the finish time share one quiet row.
         if (entry.text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
         if (entry.text) renderCopyButton(actions, entry.text);
         if (entry.usage?.total) renderUsagePill(bubble, actions, entry);
+        if (actions && entry.finishedAt) answerTimes.render(actions, entry);
       } else ui.setText(body, entry.text);
       if (entry.images?.length) renderImages({ parent: body, paths: entry.images, environment, translate });
       if (entry.retry) {
@@ -396,6 +399,7 @@ function createConversationRenderer({
     reasoningViews.clear();
     toolHistoryViews.clear();
     usagePanels.clear();
+    answerTimes.reset();
     truncation?.disconnect();
     historyGeneration += 1;
   }

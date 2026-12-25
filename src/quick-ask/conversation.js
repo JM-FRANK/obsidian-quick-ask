@@ -6,7 +6,7 @@ const { PROCESS_VERSION, createTurnProcess } = require("./turn-process");
 const { geminiSearchWire, buildGeminiSearchBody } = require("./gemini-search");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
-const { protocolFor, isMessage, messageText, isToolOutput, toolOutputId, callsFromItem } = require("./protocol");
+const { protocolFor, isMessage, messageText, isToolOutput, toolOutputId, callsFromItem, withToolResults } = require("./protocol");
 const { createImageToolResults } = require('./image-tool-results');
 const { calibratedOccupancy } = require('./occupancy');
 const { toolSummary, parameters: toolParameters, updateToolGroups, sourceSummary } = require('./tool-history');
@@ -321,10 +321,13 @@ function createConversation(options) {
   // Items from another connection lose their provider-specific parts; items
   // this connection produced are sent exactly as recorded.
   function modelItems(state, items) {
-    const projected = state.contextProjection.items(items);
-    const own = index => ownItem(state, items[index]);
-    if (items.every((_item, index) => own(index))) return projected;
-    return portableItems(projected, state.config.protocol, (_from, to, index) => state.imageToolResults.copy(items[index], to), (_item, index) => own(index));
+    // Keep original item identities for connection and image metadata. Only
+    // the request sees repairs, including while a live batch is being saved.
+    const complete = withToolResults(items, state.config);
+    const projected = state.contextProjection.items(complete);
+    const own = index => ownItem(state, complete[index]);
+    if (complete.every((_item, index) => own(index))) return projected;
+    return portableItems(projected, state.config.protocol, (_from, to, index) => state.imageToolResults.copy(complete[index], to), (_item, index) => own(index));
   }
 
   function usableCompaction(state) {
@@ -800,6 +803,7 @@ function createConversation(options) {
       state.turn = turn;
       state.contextProjection.beginTurn(stagedAdditions, rendererVersion);
       state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: turn.config, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion });
+      turn.startedAt = state.editableTurn?.at;
       // Read the current toggle here so a manual change made during preflight
       // cannot be overwritten by consuming this question's one-shot permission.
       if ((state.searchRevision ?? 0) === searchRevision) {
@@ -1033,7 +1037,7 @@ function createConversation(options) {
     const providerOutput = Array.isArray(result.output) ? result.output : [];
     const imageReferences = new Map(calls.map((call, index) => [call.callId, results[index]?.imagePaths]));
     const providerCallIds = new Set(providerOutput.filter(isResponsesFunctionCall).map(item => item.call_id));
-    const canonical = [...providerOutput, ...items.filter(item => !isResponsesFunctionCall(item) || !providerCallIds.has(item.call_id))];
+    const canonical = withToolResults([...providerOutput, ...items.filter(item => !isResponsesFunctionCall(item) || !providerCallIds.has(item.call_id))], state.config);
     for (const item of canonical) {
       const images = isToolOutput(item) ? imageReferences.get(toolOutputId(item)) : null;
       if (images?.length) {
@@ -1051,7 +1055,7 @@ function createConversation(options) {
     if (signal?.aborted) return await finishTurn(state, turn, "stopped", { text: turn.text });
     // The continuation request carries only the new tool items while server
     // state is supported, and the rebuilt history otherwise.
-    turn.toolContinuation = items;
+    turn.toolContinuation = canonical.filter(item => isResponsesFunctionCall(item) || isToolOutput(item));
     turn.toolRounds = (turn.toolRounds ?? 0) + 1;
     turn.continuation = true;
     return await runAttempt(state, turn, signal);
@@ -1206,22 +1210,10 @@ function createConversation(options) {
     const canonical = Array.isArray(output) && output.length > 0 ? output : text.length > 0 || reasoning.length > 0
       ? [protocolFor(state.config).assistantMessage(text)]
       : [];
-    if (protocolFor(state.config).answersEveryToolCall) {
-      // Keep every native call in the log, with an explicit non-execution result
-      // if the model did not finish a usable tool batch. This also keeps the
-      // next local replay valid after a length/content-filter termination.
-      const unfinishedCalls = canonical.flatMap(callsFromItem);
-      canonical.push(...protocolFor(state.config).toolContinuationItems({
-        calls: unfinishedCalls,
-        outputs: unfinishedCalls.map(() => "Tool call not executed because the response did not complete a tool request."),
-      }));
-    }
-    if (canonical.length > 0) {
-      for (const item of canonical) {
-        appendCanonicalItem(state, item);
-        await sessionStore.append(state.sessionId, "item/output", { item });
-        pushProjection(state, { kind: "output", item, turnId: turn.turnId });
-      }
+    for (const item of withToolResults(canonical, state.config)) {
+      appendCanonicalItem(state, item);
+      await sessionStore.append(state.sessionId, "item/output", { item });
+      pushProjection(state, { kind: "output", item, turnId: turn.turnId });
     }
     if (Array.isArray(usage)) {
       recordUsage(state, usage);
@@ -1230,7 +1222,7 @@ function createConversation(options) {
     state.sessionUsage.addTurn(turnTotals);
     pushProjection(state, { kind: "usage", turnId: turn.turnId, turn: turnTotals, session: state.sessionUsage.total() });
     if (!turn.accepted) trackerFor(state.sessionId).rejectTurn();
-    await sessionStore.append(state.sessionId, "turn/finished", {
+    const finished = await sessionStore.append(state.sessionId, "turn/finished", {
       turnId: turn.turnId,
       config: turn.config ?? state.config,
       state: status,
@@ -1248,7 +1240,7 @@ function createConversation(options) {
     turn.controller = null;
     turn.images = [];
     pushProjection(state, { kind: "turn", status, turnId: turn.turnId, answerText: text, error, ...processProjection(turn) });
-    return { status, text, reasoning, error, ...processProjection(turn), turnId: turn.turnId, sources: turn.searchSources ?? [], searchSuggestions: turn.searchSuggestions ?? [], searchStatuses: turn.searchStatuses ?? [], displayText: citedAnswer(text, output ?? []), accepted: turn.accepted === true, responseId: turn.responseId, retryable: Boolean(error) };
+    return { status, text, reasoning, error, startedAt: turn.startedAt, finishedAt: finished?.at, ...processProjection(turn), turnId: turn.turnId, sources: turn.searchSources ?? [], searchSuggestions: turn.searchSuggestions ?? [], searchStatuses: turn.searchStatuses ?? [], displayText: citedAnswer(text, output ?? []), accepted: turn.accepted === true, responseId: turn.responseId, retryable: Boolean(error) };
   }
 
   // Stop aborts only the owning session's current turn and commits whatever
@@ -1297,6 +1289,27 @@ function createConversation(options) {
       if (recovered?.status === "in_progress") {
         return { status: "resumable", responseId };
       }
+    }
+    // Only the last uninterrupted tool batch can still take appended results.
+    // Earlier gaps are repaired on the request surface alone.
+    const items = parsed.records.slice(parsed.records.indexOf(pending) + 1)
+      .filter(record => record.kind === "item/input" || record.kind === "item/output")
+      .flatMap(({ payload }) => payload.items ?? [payload.item]);
+    const seen = new Set();
+    const boundary = items.findLastIndex(item => {
+      if (isToolOutput(item)) return false;
+      const calls = callsFromItem(item);
+      // An appended result cannot address an earlier use of the same id.
+      if (!calls.length || calls.some(call => seen.has(call.callId))) return true;
+      for (const call of calls) seen.add(call.callId);
+      return false;
+    });
+    const tail = items.slice(boundary + 1);
+    const recorded = new Set(tail);
+    for (const item of withToolResults(tail, state.config)) {
+      if (recorded.has(item)) continue;
+      await sessionStore.append(sessionId, "item/output", { item, tool: true });
+      appendCanonicalItem(state, item);
     }
     // No recoverable remote state: mark interrupted and offer explicit retry.
     await sessionStore.append(sessionId, "turn/finished", {
@@ -1420,7 +1433,7 @@ function createConversation(options) {
       const config = { ...state.config, ...patch, configurationVersion: (state.config.configurationVersion ?? 0) + 1 };
       if (config.protocol !== state.config.protocol) throw new Error("HISTORY_INCOMPATIBLE");
       const portable = changedConnection(state.config, config);
-      if (portable) portableItems(state.contextProjection.items(state.items), config.protocol);
+      if (portable) portableItems(state.contextProjection.items(state.items), config.protocol, undefined, undefined, true);
       const validation = validateQuickAskSettings(normalizeQuickAskSettings(config));
       if (Object.hasOwn(patch, "model") && (!validation.valid || !environment.secrets.resolve(config.secretId))) throw new Error("Invalid connection");
       return { kind: "session/configured", payload: { config, portable } };
