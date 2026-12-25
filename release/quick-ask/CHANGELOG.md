@@ -1,6 +1,8 @@
 # Changelog
 
-## 1.2.0 — Provider-neutral conversation format
+## 1.2.0 — Anthropic Messages, protocol switching and a new conversation format
+
+**Includes everything in 1.1.3**, such as conversation appearance settings that also apply to explorations, answer finish times, a button back to the latest message, context windows that follow the model, and fixes for conversations that would not open after a model switch.
 
 ### Added
 

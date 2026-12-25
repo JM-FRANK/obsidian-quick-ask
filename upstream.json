@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "c549edecda0b777d4259049d24b3a20c9de5d684",
+  "upstreamCommit": "4458a4bf2e9af1d8694d1cbbf077f56ecbde240e",
   "preview": false,
-  "sourceTreeSha256": "c461290ca816da7e8a2372b595c39bc707bde5318230c444e3cd237630f691c3",
+  "sourceTreeSha256": "1fc3d789097212762e34e0f0776019b4ddce07e420cb489c30d911fcc1e14111",
   "files": {
-    "release/quick-ask/CHANGELOG.md": "cd4e4cfb8170178e038d5f1e52538b1ff88723721901fc0b779a87122d6f3375",
+    "release/quick-ask/CHANGELOG.md": "25b2fd73df0901288ade945fb034436db2fe3ed743ac02c6114f0483aa9e5ff6",
     "release/quick-ask/CONTRIBUTING.md": "cf2ded8bd41693c302e9fb9400f7edda8e99d4ac795bb0a091e8038a291a0c0b",
     "release/quick-ask/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "release/quick-ask/NOTICE": "c1d03dc9788c2a4ea2520864df10b8a858bcd799a71a28f4113e6b4459ceedb3",
@@ -218,7 +218,7 @@
     "README.md": "59dafb6e31c974b882a491060e2e0df57d2e7dc3499f8b2603773ce533b06b17",
     "README_zh.md": "135db00a365cbab580e58732d3f21dd89d00447724ed96a696782ca4931a0ca3",
     "ui-showcase.png": "e10450415c38511d58e6407d3618ea20d83c4605fd30ca4dc9615f6f8e8ed47b",
-    "CHANGELOG.md": "cd4e4cfb8170178e038d5f1e52538b1ff88723721901fc0b779a87122d6f3375",
+    "CHANGELOG.md": "25b2fd73df0901288ade945fb034436db2fe3ed743ac02c6114f0483aa9e5ff6",
     "CONTRIBUTING.md": "cf2ded8bd41693c302e9fb9400f7edda8e99d4ac795bb0a091e8038a291a0c0b",
     ".github/ISSUE_TEMPLATE/bug_report.yml": "ae39cf6e8753c5f106825b68a57fde28ee28b288bd1125d053b3dd2a4cef880c",
     ".github/ISSUE_TEMPLATE/feature_request.yml": "075749ef6089b9e8983ed7997a789358455a8f07563072fd93488d115204934b",
