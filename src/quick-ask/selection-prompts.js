@@ -117,7 +117,9 @@ function selectionPrompt(protocol, note, turn, ancestors, rootPosition) {
 
 // Fallback suggestion request: the turn's raw text and its answer only.
 function suggestionPrompt(protocol, turn) {
-  return [protocol.userMessage(turn.text), protocol.assistantMessage(turn.answer)];
+  const input = [protocol.userMessage(turn.text), protocol.assistantMessage(turn.answer)];
+  if (protocol.requiresFinalUser) input.push(protocol.userMessage("Suggest three follow-up questions."));
+  return input;
 }
 
 module.exports = {

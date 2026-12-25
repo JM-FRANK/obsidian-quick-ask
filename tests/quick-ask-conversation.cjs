@@ -196,6 +196,7 @@ for (const protocol of ['responses', 'chat-completions']) {
       () => imageToolResponse(protocol, 'get-image', path, 'direct'), answer] });
     f.tracker.allowlist = () => [sourcePath];
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, protocol });
+    await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
     assert.equal((await f.conversation.send(id, 'Read this document image')).status, 'complete');
     const activity = f.projections.filter(projection => projection.kind === 'tool-activity');
     assert.deepEqual(activity.map(projection => projection.group.calls[0].status), ['queued', 'running', 'complete']);
@@ -218,7 +219,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.match(f.network.requests[2].options.body, /data:image/);
     assert.equal((await f.conversation.send(id, 'Read the exact authorized path')).status, 'complete');
     assert.match(f.network.requests[4].options.body, /data:image/);
-    assert.ok(reads.length >= 4);
+    assert.equal(reads.length, 4, 'one read per new call or follow-up, none for continuation replay');
     assert.ok(reads.every(input => input === path));
   });
 
@@ -233,6 +234,7 @@ for (const protocol of ['responses', 'chat-completions']) {
       () => imageToolResponse(protocol, 'get-full-file', 'missing.md', 'file-1'), answer, answer, answer,
       () => imageToolResponse(protocol, 'get-image', 'fig.png', 'image-2'), answer] });
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, protocol });
+    await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
     assert.equal((await f.conversation.send(id, 'Look', { images: ['fig.png'] })).status, 'complete');
     const firstTools = JSON.parse(f.network.requests[0].options.body).tools.map(tool => tool.function ?? tool);
     assert.ok(firstTools.some(tool => tool.name === 'get-image'), 'provided by default before the first image is accepted');
@@ -268,7 +270,8 @@ for (const protocol of ['responses', 'chat-completions']) {
     f.conversation.forget(id);
     await f.conversation.load(id);
     assert.equal((await f.conversation.send(id, 'After reload')).status, 'complete');
-    assert.match(f.network.requests[5].options.body, new RegExp(Buffer.from(bytes).toString('base64')));
+    assert.doesNotMatch(f.network.requests[5].options.body, /data:image/);
+    assert.equal(f.network.requests[5].options.body.match(/has changed since it was sent/g).length, 2);
     const lastItem = f.conversation.stateFor(id).items.length - 1;
     await f.sessionStore.append(id, 'compaction/start', {});
     await f.sessionStore.append(id, 'compaction/checkpoint', { range: { from: 0, to: lastItem }, checkpoint: { framed: 'IMAGE_TOOL_SUMMARY' } });
@@ -1391,12 +1394,13 @@ test('profile switching changes new-session requests only in both protocols', as
 
 
 for (const protocol of ['responses', 'chat-completions']) {
-  test(`${protocol}: images are transient first-request inputs; logs/replay/compaction only retain paths`, async () => {
+  test(`${protocol}: image-only questions replay from retained references`, async () => {
     let bytes = Uint8Array.from([137,80,78,71,13,10,26,10,1,2,3]);
     const imageSource = { stat: async () => ({ size: bytes.length }), readBinary: async () => bytes };
     const script = protocol === 'responses' ? () => sseResponse(streamedTurn()) : () => chatResponse();
     const f = makeConversation({ settings: { protocol }, imageSource, script });
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, protocol });
+    await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
     assert.equal((await f.conversation.send(id, '', { images: ['papers/figure.png'] })).status, 'complete');
     const first = f.network.requests[0].options.body;
     assert.match(first, /data:image\/png;base64/);
@@ -1407,17 +1411,19 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.equal(user.content[0].type, protocol === 'responses' ? 'input_image' : 'image_url');
     const records = f.sessionStore.records.get(id);
     assert.deepEqual(f.conversation.stateFor(id).turn.images, [], 'settled turns release transient image bytes');
-    assert.equal(f.conversation.snapshot(id).occupancy.source, undefined, 'without a vision subtotal the one-shot image usage cannot calibrate image-free replay');
+    assert.equal(f.conversation.snapshot(id).occupancy.source, 'provider');
     assert.equal(JSON.stringify(records).includes('data:image'), false);
     assert.equal(JSON.stringify(records).includes('base64'), false);
     const { conversationFromRecords } = require('../src/quick-ask/conversation-messages');
     const turnId = records.find(record => record.kind === 'turn/started').payload.turnId;
-    assert.deepEqual(conversationFromRecords(records)[0], { role: 'user', messageKey: `${turnId}:user`, text: '', images: ['papers/figure.png'] });
+    const [ref] = records.find(record => record.payload?.retainedImages).payload.retainedImages;
+    assert.deepEqual(conversationFromRecords(records)[0], { role: 'user', messageKey: `${turnId}:user`, text: '', images: ['papers/figure.png'],
+      imageSlots: [{ target: JSON.stringify([turnId, null, 0]), ref }] });
     await f.conversation.send(id, 'Follow up');
-    assert.equal(f.network.requests.at(-1).options.body.includes('data:image'), false);
+    assert.equal(f.network.requests.at(-1).options.body.includes('data:image'), true);
     await f.conversation.load(id);
     await f.conversation.send(id, 'After reload');
-    assert.equal(f.network.requests.at(-1).options.body.includes('data:image'), false);
+    assert.equal(f.network.requests.at(-1).options.body.includes('data:image'), true);
     bytes = Uint8Array.from([...bytes, 4]);
     await f.conversation.send(id, '', { images: ['papers/figure.png'] });
     assert.notEqual(f.network.requests.at(-1).options.body, first);
@@ -1431,7 +1437,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.equal(JSON.stringify(records), before);
   });
 
-  test(`${protocol}: tool continuation cannot resend the image`, async () => {
+  test(`${protocol}: tool continuation resends the image`, async () => {
     const call = { type: 'function_call', id: 'fc', call_id: 'read', name: 'get-full-file', arguments: '{"path":"missing.md"}' };
     const toolResponse = protocol === 'responses' ? () => sseResponse([
       { type: 'response.created', data: { response: { id: 'with-tool' } } },
@@ -1443,7 +1449,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, protocol });
     assert.equal((await f.conversation.send(id, '', { images: ['figure.png'] })).status, 'complete');
     assert.match(f.network.requests[0].options.body, /data:image/);
-    assert.equal(f.network.requests[1].options.body.includes('data:image'), false);
+    assert.equal(f.network.requests[1].options.body.includes('data:image'), true);
     assert.equal(JSON.stringify(f.sessionStore.records.get(id)).includes('data:image'), false);
   });
 }
@@ -2046,16 +2052,18 @@ for (const protocol of ['responses', 'chat-completions']) {
       ]);
   }
 
-  test(`${protocol}: one-shot image requests discard calibration without persisting image subtotals`, async () => {
+  test(`${protocol}: attachment calibration survives replay without persisting image subtotals`, async () => {
     const f = makeConversation({ settings: { protocol }, imageSource, script: () => visionAnswer() });
     const id = await newSession(f.sessionStore, f.conversation, f.settings);
+    await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
     assert.equal((await f.conversation.send(id, 'Look', { images: ['fig.png'] })).status, 'complete');
     const live = f.conversation.snapshot(id);
-    assert.ok(live.occupancy.tokens < 3000, 'the current text estimate excludes discarded attachments');
-    assert.equal(live.occupancy.source, undefined);
+    assert.ok(live.occupancy.tokens >= 3000);
+    assert.equal(live.occupancy.source, 'provider');
     assert.equal(live.turnUsage.input, 3000, 'billing retains vision input exactly once');
     const anchor = f.conversation.stateFor(id).occupancyAnchor;
-    assert.equal(anchor.transientImages, 1);
+    assert.equal(anchor.transientImages, 0);
+    assert.match(anchor.imageKeys[0], /^[0-9a-f]{64}$/);
     assert.equal(Object.hasOwn(anchor, 'imageTokens'), false);
     const calls = f.network.requests.length;
     f.conversation.forget(id);
@@ -2073,12 +2081,13 @@ for (const protocol of ['responses', 'chat-completions']) {
       });
       f.tracker.allowlist = () => ['paper.md'];
       const id = await newSession(f.sessionStore, f.conversation, f.settings);
+      await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
       assert.equal((await f.conversation.send(id, 'Read the figure')).status, 'complete');
       const live = f.conversation.snapshot(id);
       assert.equal(live.occupancy.source, 'provider');
       assert.ok(live.occupancy.tokens > 2900, 'retained vision input stays in the provider total');
       assert.equal(Object.hasOwn(f.conversation.stateFor(id).occupancyAnchor, 'imageTokens'), false);
-      assert.deepEqual(f.conversation.stateFor(id).occupancyAnchor.imageKeys, ['fig.png']);
+      assert.match(f.conversation.stateFor(id).occupancyAnchor.imageKeys[0], /^[0-9a-f]{64}$/);
       occupancies.push(live.occupancy);
       const records = JSON.stringify(f.sessionStore.records.get(id));
       const calls = f.network.requests.length;
@@ -2165,4 +2174,45 @@ test('raw stream and terminal usage survive settlement while billing uses the te
   const samples = f.sessionStore.records.get(id).find(r => r.kind === 'turn/finished').payload.usageSamples;
   assert.deepEqual(samples.map(({ source, usage }) => [source, usage]), [['stream', stream], ['terminal', terminal]]);
   assert.deepEqual(f.conversation.snapshot(id).turnUsage, { attempts: 1, input: 12, output: 3, cachedInput: 5, total: 15 });
+});
+
+test('an oversized question fails before any endpoint or log write, including input counting', async () => {
+  const data = new Uint8Array(6_750_001);
+  data.set([137,80,78,71,13,10,26,10]);
+  let encodes = 0;
+  const f = makeConversation({ settings: { contextWindowTokens: 16400 }, imageSource: {
+    stat: async () => ({ size: data.length }), readBinary: async () => data,
+    encodeBase64: () => { encodes++; return 'encoded'; },
+  } });
+  const id = await newSession(f.sessionStore, f.conversation, f.settings);
+  const result = await f.conversation.send(id, 'Look', { images: ['a.png', 'b.png'] });
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error.code, 'IMAGE_TOTAL');
+  assert.equal(encodes, 0);
+  assert.equal(f.network.requests.length, 0);
+  assert.equal(f.sessionStore.records.get(id).length, 0);
+});
+
+test('a fresh get-image in the same turn sees new bytes while continuation replay keeps the attachment', async () => {
+  const original = Uint8Array.of(137,80,78,71,13,10,26,10,1);
+  const changed = Uint8Array.of(137,80,78,71,13,10,26,10,2);
+  let reads = 0;
+  const f = makeConversation({ imageSource: {
+    stat: async () => ({ size: original.length }), readBinary: async () => ++reads === 1 ? original : changed,
+  }, script: [() => imageToolResponse('responses', 'get-image', 'a.png', 'c'),
+    () => sseResponse(streamedTurn()), () => sseResponse(streamedTurn())] });
+  const id = await newSession(f.sessionStore, f.conversation, f.settings);
+  await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
+  await f.conversation.send(id, 'Look', { images: ['a.png'] });
+  assert.equal(reads, 2);
+  const body = f.network.requests[1].options.body;
+  for (const bytes of [original, changed]) assert.ok(body.includes(Buffer.from(bytes).toString('base64')));
+  f.conversation.forget(id);
+  await f.conversation.load(id);
+  await f.conversation.send(id, 'Follow up');
+  assert.equal(reads, 3);
+  const next = f.network.requests[2].options.body;
+  assert.match(next, /has changed since it was sent/);
+  assert.equal(next.match(/data:image/g).length, 1);
+  assert.ok(next.includes(Buffer.from(changed).toString('base64')));
 });

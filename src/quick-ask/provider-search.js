@@ -14,7 +14,7 @@ async function runProviderSearch(query, { environment, config, route, apiKey, si
     model: config.model,
     input: [protocol.userMessage(query.trim())],
     tools: server.tool ? [server.tool] : [],
-    toolChoice: config.protocol === 'chat-completions' ? 'auto' : 'required',
+    toolChoice: protocol.id === 'responses' ? 'required' : 'auto',
     parallelToolCalls: false,
     serverSearch: server,
     maxOutputTokens: 2048,
@@ -36,8 +36,11 @@ async function runProviderSearch(query, { environment, config, route, apiKey, si
     sources: [], usageSamples };
   // A child request can never execute a returned function, regardless of name.
   if (result.functionCalls?.length) return { ok: false, code: 'UNEXPECTED_TOOL', sources: [], usageSamples };
+  if (protocol.id === 'anthropic-messages' && !result.searchEvidence)
+    return { ok: false, code: 'SEARCH_FAILED', sources: [], usageSamples };
   const answer = String(result.text ?? '').trim().slice(0, 12000);
-  const sources = normalizeSources(responseSources(result.output ?? []), 5);
+  const sources = normalizeSources(result.searchEvidence?.sources ?? responseSources(result.output ?? []), 5);
+  if (!sources.length && result.searchEvidence?.error) return { ok: false, code: result.searchEvidence.error, sources, usageSamples };
   if (!answer && !sources.length) return { ok: false, code: 'EMPTY_RESPONSE', sources: [], usageSamples };
   return { ok: true, query: query.trim(), provider: route.provider, answer, sources, usageSamples };
 }

@@ -1,13 +1,14 @@
 // The disk format is independent of the request libraries. The replay view
 // reconstructs the source protocol before any connection or Context projection.
 const { isUserMessage, isMessage, messageText, isToolOutput, responsesCallId, callsFromItem, toolOutputId } = require('./protocol');
+const { imagePaths } = require('./images');
 const { effectiveRecords } = require('./session-editing');
 const { acceptedExplorations } = require('./selection-transfer');
 const { renderContextEnvelope } = require('./prompt-renderer');
 const { compactionCoordinates, isStructurallyBalanced } = require('./compaction');
 
 /**
- * @typedef {'responses'|'chat-completions'} Protocol
+ * @typedef {'responses'|'chat-completions'|'anthropic-messages'} Protocol
  * @typedef {'none'|'low'|'medium'|'high'|'xhigh'|'max'} Effort
  * @typedef {Record<string,unknown>} JsonObject
  * @typedef {{protocol?:Protocol,baseUrl?:string,model?:string,secretId?:string,
@@ -15,7 +16,7 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   systemProfileId?:string|null,systemProfileName?:string|null,systemPrompt?:string,
  *   contextWindowTokens?:number|null,language?:string,createdAt?:string|null,
  *   configurationVersion?:number,reasoningEffort?:Effort}} Config
- * @typedef {{kind:'header',schemaVersion?:1|2|3|4,sessionId:string,createdAt?:string,title?:string,config:Config}} Header
+ * @typedef {{kind:'header',schemaVersion?:1|2|3|4|5,sessionId:string,createdAt?:string,title?:string,config:Config}} Header
  * @typedef {{protocol:Protocol,baseUrl:string|null,model:string|null,secretId:string|null}} Origin
  * A physical seq counts every JSONL event after the header from zero. A
  * turnId owns a question, possibly several generations and tool batches.
@@ -51,7 +52,9 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   images?:string[],explorations?:Transfer[]},images:string[]}} Draft
  * @typedef {{systemPrompt:string,rendererVersion:number}} SystemPrompt
  * @typedef {{rendered:string,additions:Mutation[],rendererVersion:number}} ContextEnvelope
- * @typedef {{items?:JsonObject[],item?:JsonObject,tool?:boolean,images?:string[],imagePaths?:string[],
+ * @typedef {{path:string,sha256:string,size:number,storedPath?:string}} ImageRef
+ * @typedef {{target:string,ref?:ImageRef,placeholder?:string}} ImageChange
+ * @typedef {{retainedImages?:ImageRef[],items?:JsonObject[],item?:JsonObject,tool?:boolean,images?:string[],imagePaths?:string[],
  *   searchState?:{index:number,enabled:boolean},explorations?:TransferRef[]}} LegacyItems
  * @typedef {LegacyItems & {event:HistoryEvent,recovered?:true,turnId?:string}} ItemPayload
  * @typedef {{url:string,title:string,snippet?:string}} Source
@@ -64,6 +67,7 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   images?:string[],additions?:Mutation[],webSearch?:boolean,searchExecution?:'mixed'|'independent',
  *   nextSearchEnabled?:boolean,reasoningEffort?:Effort,reasoningAnchor?:Effort,rendererVersion?:number}} Started
  * @typedef {{turnId:string,config?:Config,state:string,text:string,reasoning?:string,error?:Failure|null,
+ *   incompleteReason?:'refusal',refusalExplanation?:string,
  *   usageSamples?:Sample[],occupancyAnchor?:Anchor|JsonObject|null,sources?:Source[],searchSuggestions?:string[],
  *   searchStatuses?:SearchStatus[],displayText?:string}} Finished
  * @typedef {{id:string,order:number}&({kind:'text'|'reasoning',text:string}|{kind:'tool',groupId:string,callId:string})} Step
@@ -110,6 +114,8 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   'compaction/start':Bracket & {startedAt:string},
  *   'compaction/checkpoint':Checkpoint,
  *   'compaction/end':BracketEnd,
+ *   'session/thinking-discarded':{origin:Origin},
+ *   'session/images':{changes:ImageChange[]},
  *   'session/renamed':{title:string},
  *   'session/search-state':{enabled:boolean},
  *   'session/features':{features:string[],minVersion?:string},
@@ -127,14 +133,47 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   sessions:{id:string,header:Header,records:(KnownRecord|UnknownRecord)[]}[]}} ExportData
  */
 
+const ANTHROPIC_MESSAGES = 'anthropic-messages-v1';
 const NEUTRAL_HISTORY = 'neutral-history-v1';
-function declaration(seq, at) {
+const MIXED_PROTOCOLS = 'mixed-protocols-v1';
+const RETAINED_IMAGES = 'retained-images-v1';
+
+function declaresImages(record) {
+  return record.kind === 'session/features' && Array.isArray(record.payload?.features)
+    && record.payload.features.includes(RETAINED_IMAGES);
+}
+
+// Turn and call ids survive export resequencing, projection and withdrawal.
+// The null call id identifies the question's own attachment list.
+// Providers can restart call ids in each batch. Count images across all
+// results for that id in log order, including results without retained refs.
+function imageTarget(turnId, callId, index, targets) {
+  let key = JSON.stringify([turnId, callId, index]);
+  while (callId != null && targets?.has(key)) key = JSON.stringify([turnId, callId, ++index]);
+  return key;
+}
+
+function imageRef({ path, sha256, size, storedPath }) {
+  return { path, sha256, size, ...(storedPath && { storedPath }) };
+}
+
+function checkImage(ref, path) {
+  check(ref?.path === path && typeof ref.sha256 === 'string' && /^[a-f0-9]{64}$/.test(ref.sha256)
+    && Number.isSafeInteger(ref.size) && ref.size > 0);
+  imagePaths([path, ref.storedPath ?? path]);
+}
+
+function declaration(seq, at, feature = NEUTRAL_HISTORY) {
   return { seq, ...(at && { at }), kind: 'session/features',
-    payload: { features: [NEUTRAL_HISTORY], minVersion: '1.2.0' } };
+    payload: { features: Array.isArray(feature) ? feature : [feature], minVersion: '1.2.0' } };
 }
 function declaresNeutral(record) {
   return record.kind === 'session/features' && Array.isArray(record.payload?.features)
     && record.payload.features.includes(NEUTRAL_HISTORY);
+}
+function declaresMixed(record) {
+  return record.kind === 'session/features' && Array.isArray(record.payload?.features)
+    && record.payload.features.includes(MIXED_PROTOCOLS);
 }
 function check(condition) {
   if (!condition) throw Object.assign(new Error('Invalid Quick Ask history'), { code: 'HISTORY_INCOMPATIBLE' });
@@ -154,8 +193,10 @@ function sessionConfig(config) {
   return Object.fromEntries(Object.entries(config).filter(([key, value]) =>
     CONFIG_FIELDS.has(key) && (value == null || ['string','number','boolean'].includes(typeof value))));
 }
+const CONFIG_RECORDS = new Set(['turn/started', 'turn/finished', 'session/configured']);
 function snapshotRecord(record) {
-  if (!['turn/started','turn/finished','session/configured'].includes(record.kind) || !record.payload?.config) return record;
+  if (!CONFIG_RECORDS.has(record.kind) || !record.payload?.config) return record;
+  check(record.payload.config.protocol == null || typeof record.payload.config.protocol === 'string');
   return { ...record, payload: { ...record.payload, config: sessionConfig(record.payload.config) } };
 }
 
@@ -241,6 +282,48 @@ function decodeParts(parts, source, assistant = false, scalar = false) {
   });
 }
 
+// A Messages generation is a single ordered message. The readable part
+// survives independently of the signature or opaque redaction it accompanies.
+function encodeAnthropicMessage(item, source) {
+  const parts = item.content.map(block => {
+    const { type, ...fields } = block;
+    if (type === 'tool_use') {
+      const { id, name, input, ...extra } = fields;
+      return bound({ kind: 'call', callId: id, name, args: input }, source, extra);
+    }
+    if (type === 'thinking') {
+      const { thinking, ...extra } = fields;
+      return bound({ kind: 'thinking', text: thinking }, source, extra);
+    }
+    if (type === 'redacted_thinking') return bound({ kind: 'thinking', text: '' }, source, fields);
+    check(type === 'text' && typeof fields.text === 'string');
+    return { kind: 'text', text: fields.text };
+  });
+  return { kind: 'message', role: item.role, parts };
+}
+
+function decodeAnthropicMessage(block, source) {
+  const { role, parts } = block;
+  check(['user', 'assistant'].includes(role) && Array.isArray(parts));
+  const content = parts.filter(knownPart).map(part => {
+    const fields = extras(part, source);
+    if (part.kind === 'call') {
+      check(role === 'assistant' && typeof part.callId === 'string' && typeof part.name === 'string' && object(part.args));
+      return extend({ type: 'tool_use', id: part.callId, name: part.name, input: part.args }, fields);
+    }
+    check(typeof part.text === 'string');
+    if (part.kind === 'thinking') {
+      check(role === 'assistant');
+      if (typeof fields.data === 'string') return extend({ type: 'redacted_thinking' }, fields);
+      check(typeof fields.signature === 'string' && fields.signature.length);
+      return extend({ type: 'thinking', thinking: part.text }, fields);
+    }
+    check(part.kind === 'text');
+    return extend({ type: 'text', text: part.text }, fields);
+  });
+  return { type: 'anthropic_message', role, content };
+}
+
 function encodeMessage(item, source) {
   const { type, role, content, tool_calls, refusal, reasoning_content, reasoning, ...fields } = item;
   const parts = [];
@@ -294,6 +377,11 @@ function encodeItem(item, config) {
   check(object(item));
   const source = origin(config);
   const chat = source.protocol === 'chat-completions';
+  if (source.protocol === 'anthropic-messages') {
+    if (item.type === 'anthropic_message') return encodeAnthropicMessage(item, source);
+    check(item.type === 'anthropic_tool_result' && typeof item.content === 'string');
+    return { kind: 'result', callId: item.tool_use_id, parts: encodeParts(item.content, source) };
+  }
   if (isMessage(item) || (!item.type && item.role === 'developer')) return encodeMessage(item, source);
   if (isToolOutput(item)) {
     const { type, role, call_id, tool_call_id, content, output, ...fields } = item;
@@ -330,11 +418,37 @@ function encodeItem(item, config) {
   return bound({ kind: 'opaque' }, source, { native: item });
 }
 
-function decodeItem(block, config) {
+function knownBlock(block) {
   check(object(block) && typeof block.kind === 'string');
-  if (!['message','result','call','reasoning','hostedSearch','effort','compaction','opaque'].includes(block.kind)) return null;
+  return ['message','result','call','reasoning','hostedSearch','effort','compaction','opaque'].includes(block.kind);
+}
+
+// Ordinary replay skips future blocks. A protocol switch cannot claim to
+// have converted them, so inspect the original events before committing it.
+function checkConversion(records, protocol) {
+  let turnId;
+  for (const { kind, payload } of effectiveRecords(records)) {
+    if (kind === 'turn/started') turnId = payload.turnId;
+    if (!['history/input','history/output','item/input','item/output'].includes(kind)) continue;
+    const event = payload?.event;
+    if (!['input','assistant','result'].includes(event?.kind) || event.origin.protocol === protocol) continue;
+    const blocks = event.kind === 'result' ? [event.result] : event.blocks;
+    if (blocks.some(block => !knownBlock(block) || block.parts?.some(part => !knownPart(part))))
+      throw Object.assign(new Error('HISTORY_INCOMPATIBLE'), { turnId });
+  }
+}
+
+function decodeItem(block, config) {
+  if (!knownBlock(block)) return null;
   const source = origin(config);
   const fields = extras(block, source);
+  if (source.protocol === 'anthropic-messages') {
+    if (block.kind === 'message') return extend(decodeAnthropicMessage(block, source), fields);
+    check(block.kind === 'result' && typeof block.callId === 'string' && Array.isArray(block.parts));
+    const content = decodeParts(block.parts.filter(knownPart), source, false, true);
+    check(typeof content === 'string');
+    return extend({ type: 'anthropic_tool_result', tool_use_id: block.callId, content }, fields);
+  }
   switch (block.kind) {
     case 'message': return decodeMessage(block, source, fields);
     case 'result': {
@@ -434,8 +548,10 @@ function decodeEvent(record, source) {
 }
 
 function sourceConfig(header, config) {
-  const protocol = header?.config?.protocol ?? 'responses';
-  check(config?.protocol == null || config.protocol === protocol);
+  // Before mixed sessions, snapshots could omit the header's protocol.
+  check(object(config));
+  const protocol = config?.protocol ?? header?.config?.protocol ?? 'responses';
+  check(['responses', 'chat-completions', 'anthropic-messages'].includes(protocol));
   return config?.protocol ? config : { ...config, protocol };
 }
 
@@ -557,7 +673,11 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
   const neutral = [], replay = [], full = [], positions = [{ event: 0, through: 0 }];
   const turnStarts = [0], mapped = new Set();
   const display = { items: [], ends: [0], prefix: 0, certain: true };
-  let config = sourceConfig(header, header?.config), turn, declared = false, portablePrefix = 0;
+  let config = sourceConfig(header, header?.config ?? {}), turn, declared = false, portablePrefix = 0;
+  const messages = config.protocol === 'anthropic-messages';
+  if (messages) check(records.length && declaresNeutral(records[0]) && records[0].payload.features.includes(ANTHROPIC_MESSAGES));
+  let imagesDeclared = false, mixed = false;
+  const imageSlots = new Map();
   let ordinal = 0, open = null, preservePhysical = false, lastTurnId;
   for (let i = 0; i < records.length; i++) {
     const record = records[i];
@@ -565,14 +685,46 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
     const active = live.has(record);
     const pending = record === writing;
     declared ||= declaresNeutral(record);
+    if (declaresMixed(record)) {
+      mixed = true;
+      portablePrefix = 0;
+    }
+    imagesDeclared ||= declaresImages(record);
+    if (kind === 'session/thinking-discarded')
+      check(config.protocol === 'anthropic-messages' && sameSource(payload.origin, origin(config)));
+    if (kind === 'session/images') {
+      check(imagesDeclared && Array.isArray(payload.changes) && payload.changes.length);
+      for (const { target, ref, placeholder } of payload.changes) {
+        const slot = imageSlots.get(target);
+        check(slot && !slot.omitted && Boolean(ref) !== Boolean(placeholder));
+        if (ref) {
+          check(!slot.pinned);
+          checkImage(ref, slot.path);
+          slot.pinned = true;
+        } else {
+          check(typeof placeholder === 'string');
+          slot.omitted = true;
+        }
+      }
+    }
+    let stored = record, decoded = [record];
+    // Legacy replay took its source from the start of the turn, never its finish.
+    const snapshot = CONFIG_RECORDS.has(kind) && (mixed || kind !== 'turn/finished') && payload.config
+      ? sourceConfig(header, payload.config) : null;
+    if (mixed && snapshot && snapshot !== payload.config && snapshot.protocol !== 'responses')
+      decoded = [{ ...record, payload: { ...payload, config: snapshot } }];
     if (kind === 'session/configured') {
-      if (payload.portable === true && config.protocol === 'responses') {
+      if (!mixed && payload.portable === true && config.protocol === 'responses') {
         portablePrefix = full.length;
         display.prefix = display.items.length;
       }
-      config = sourceConfig(header, payload.config);
+      check(snapshot && (snapshot.protocol === config.protocol || mixed));
+      config = snapshot;
       turn = null;
       if (open && !sameSource(origin(config), open.source)) open.changed = true;
+    } else if (snapshot) {
+      if (mixed) check(sameSource(origin(snapshot), origin(config)));
+      else check(snapshot.protocol === config.protocol);
     }
     if (kind === 'turn/started') {
       if (active) {
@@ -580,11 +732,10 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
         lastTurnId = payload.turnId;
       }
       turn = payload;
-      if (turn.config) sourceConfig(header, turn.config);
     }
-    let stored = record, decoded = [record];
     if (kind === 'item/input' || kind === 'item/output') {
-      const source = origin(turn?.config ? sourceConfig(header, turn.config) : config);
+      // Before a switch the turn could have its own model, address or key.
+      const source = origin(!mixed && turn?.config ? sourceConfig(header, turn.config) : config);
       if (pending && expectedConfig) check(sameSource(origin(expectedConfig), source));
       // The unreleased draft paired an explicit layout with its unit array.
       if (declared && !payload.event && Array.isArray(payload.units)) {
@@ -613,6 +764,23 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
         stored = encodeEvent(batch, source, turn);
       }
       decoded = decodeEvent(stored, source);
+      const input = kind === 'item/input';
+      const paths = input ? payload.images : payload.imagePaths ?? payload.images;
+      const refs = payload.retainedImages;
+      const item = decoded[0]?.payload.item;
+      const tool = !input && payload.tool === true && isToolOutput(item);
+      if (refs !== undefined) {
+        check(imagesDeclared && Array.isArray(refs) && refs.length && Array.isArray(paths) && refs.length === paths.length);
+        check(input ? decoded[0]?.payload.items.some(isUserMessage) : tool && decoded.length === 1);
+        refs.forEach((ref, index) => checkImage(ref, paths[index]));
+      }
+      if ((refs || tool) && Array.isArray(paths)) {
+        paths.forEach((path, index) => {
+          const target = imageTarget(payload.turnId ?? turn?.turnId, tool ? toolOutputId(item) : null, index, imageSlots);
+          if (refs) check(!imageSlots.has(target));
+          imageSlots.set(target, { path, pinned: Boolean(refs) });
+        });
+      }
       if (active && payload.event) {
         const visible = kind === 'item/input'
           ? Array.isArray(payload.items) && payload.items.length === payload.event.blocks.length &&
@@ -626,7 +794,7 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
         const batch = kind === 'item/input' ? decoded[0].payload.items : decoded.map(r => r.payload.item);
         const question = batch.findLastIndex(isUserMessage);
         for (const [index, item] of batch.entries()) {
-          if (kind === 'item/input' && index === question && payload.images?.length && !messageText(item)) continue;
+          if (kind === 'item/input' && index === question && payload.images?.length && !refs && !messageText(item)) continue;
           full.push(item);
           positions.push({ event: ordinal, through: index + 1 });
           if (display.certain && (!payload.event || kind === 'item/input' || index === batch.length - 1)) {
@@ -733,5 +901,5 @@ function encodeAppend(header, records, record, expectedConfig) {
   return { record: records.some(declaresNeutral) ? neutral[0] : record, replay };
 }
 
-module.exports = { NEUTRAL_HISTORY, declaration, declaresNeutral, sessionConfig, snapshotRecord,
-  encodeItem, decodeItem, canonicalItem, sessionViews, encodeAppend, sourceConfig };
+module.exports = { ANTHROPIC_MESSAGES, RETAINED_IMAGES, declaresImages, imageTarget, imageRef, NEUTRAL_HISTORY, declaration, declaresNeutral, MIXED_PROTOCOLS, declaresMixed, sessionConfig, snapshotRecord,
+  encodeItem, decodeItem, canonicalItem, sessionViews, encodeAppend, sourceConfig, checkConversion, origin };

@@ -1,4 +1,5 @@
 const { createSelectionExploration } = require("./selection-exploration");
+const { withRefusalExplanation } = require("./conversation-messages");
 const { captureExploration, explorationTitle } = require("./selection-transfer");
 const { createSelectionHistory, createByteMeter } = require("./selection-state");
 const { createProcessView } = require("./process-view");
@@ -375,7 +376,7 @@ function createSelectionPopup({
 
   async function send(turn) {
     if (closed || turn.status === "running") return;
-    Object.assign(turn, { status: "running", answer: "", reasoning: "", detail: "", error: null, suggestions: [] });
+    Object.assign(turn, { status: "running", answer: "", refusalExplanation: undefined, reasoning: "", detail: "", error: null, suggestions: [] });
     const stop = createAbortController(network);
     stops.set(turn.id, stop);
     current?.turn === turn ? current.paint() : branchChanged(turn);
@@ -405,7 +406,7 @@ function createSelectionPopup({
       Object.assign(turn, { status: "stopped", error: null, detail: "" });
     } else {
       Object.assign(turn, { status: result.status, answer: result.text ?? "", reasoning: result.reasoning ?? turn.reasoning,
-        detail: result.detail, error: result.error, suggestions: result.suggestions ?? [] });
+        refusalExplanation: result.refusalExplanation, detail: result.detail, error: result.error, suggestions: result.suggestions ?? [] });
     }
     addUsage(turn, result.usage);
     repaint(turn);
@@ -563,7 +564,7 @@ function createSelectionPopup({
     const answer = create(content, "div", "scholar-quick-ask-exploration-answer");
     const actions = create(content, "div", "scholar-quick-ask-exploration-actions");
     const copy = iconButton(actions, "copy", translate("explore.copy"), () => {
-      void ui.writeClipboard(turn.answer, copy).then(() => ui.notice(translate("composer.copied")))
+      void ui.writeClipboard(rendered, copy).then(() => ui.notice(translate("composer.copied")))
         .catch(() => ui.notice(translate("composer.copyFailed")));
     });
     const retry = iconButton(actions, "rotate-ccw", translate("common.retry"), () => {
@@ -735,7 +736,8 @@ function createSelectionPopup({
       const detail = turn.status === "failed" ? turn.detail ?? "" : "";
       if (statusDetail.textContent !== detail) statusDetail.textContent = detail;
       statusDetail.hidden = !detail;
-      copy.hidden = running || !turn.answer;
+      const shown = withRefusalExplanation(turn.answer, turn.refusalExplanation);
+      copy.hidden = running || !shown;
       retry.hidden = running || completed;
       const usage = usageTotals(turn.usageSamples);
       usageButton.hidden = running || !usage.total || settings().quickAsk?.display?.showUsage === false;
@@ -769,15 +771,19 @@ function createSelectionPopup({
           content.scrollTop = content.scrollHeight;
           follow.positioned(content.scrollTop);
         }
-      } else if (rendered !== turn.answer) {
-        rendered = turn.answer;
+      } else if (rendered !== shown) {
+        rendered = shown;
         bodyReady = false;
         ui.clear(answer);
         renderedRoot = null;
         if (rendered) {
           const root = create(answer, "div", "scholar-quick-ask-message-body");
           renderedRoot = root;
-          const markdown = rendered;
+          if (turn.refusalExplanation) {
+            if (turn.answer) create(answer, "span", null, "\n\n");
+            create(answer, "p", "scholar-quick-ask-stream-text", turn.refusalExplanation);
+          }
+          const markdown = turn.answer;
           void ui.renderMarkdown(root, markdown, path ?? "", { previewImages: true }).catch(() => {
             if (disposed || renderedRoot !== root) return;
             ui.clear(root);

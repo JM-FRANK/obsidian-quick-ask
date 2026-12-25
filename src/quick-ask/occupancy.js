@@ -19,8 +19,7 @@ function calibratedOccupancy(anchor, localTokens, imageKeys = [], transientImage
   // A source set change invalidates image calibration. We do not invent a
   // common pixels-to-token formula for arbitrary model names or proxy URLs.
   if (JSON.stringify(anchor.imageKeys) !== JSON.stringify(imageKeys)) return fallback();
-  // One-shot attachments are absent from later replay. Their old request total
-  // cannot calibrate that context; do not try to subtract image-specific usage.
+  // Legacy one-shot requests cannot calibrate a retained conversation.
   if (anchor.transientImages !== transientImages || transientImages) return fallback();
   const delta = localTokens - anchor.localTokens;
   const exact = delta === 0 && imageKeys.length === 0;

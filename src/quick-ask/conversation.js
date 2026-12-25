@@ -7,14 +7,15 @@ const { geminiSearchWire, buildGeminiSearchBody } = require("./gemini-search");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor, isMessage, messageText, isToolOutput, toolOutputId, callsFromItem, responsesCallId } = require("./protocol");
-const { createImageToolResults } = require('./image-tool-results');
+const { createImageTurn } = require('./image-selection');
+const { createImageHistory } = require('./image-tool-results');
 const { calibratedOccupancy } = require('./occupancy');
 const { toolSummary, parameters: toolParameters, updateToolGroups, sourceSummary } = require('./tool-history');
 const { WEB_SEARCH_TOOL, normalizeSearchSettings, searchRoute, responseSources, responseSuggestions, normalizeSources, citedAnswer } = require("./web-search");
 const { createSearchClient } = require("./search-client");
 const { createStore } = require("zustand/vanilla");
-const { missingToolResults, replayHistory, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor } = require("./history-replay");
-const { canonicalItem, declaresNeutral } = require("./session-format");
+const { missingToolResults, replayHistory, applyRecord, rememberImages, appendCanonicalItem, applyCompactedSurface, recordUsage, effortAnchorFor } = require("./history-replay");
+const { canonicalItem, checkConversion, declaresNeutral, imageRef, origin, sourceConfig } = require("./session-format");
 const { createProjectionPublisher } = require("./stream-presentation");
 const { deriveTitle, isSupportedSession, hasUnknownSchema, unknownFeatures, replayRecords } = require("./sessions");
 const {
@@ -48,6 +49,7 @@ const { ANSWER_RESERVE_TOKENS: RESERVE } = require("./settings");
 // when the endpoint supports server-side state.
 
 const MAX_CONCURRENT_TURNS = 3;
+const SESSION_RELOAD = Object.freeze({ code: "SESSION_RELOAD", message: "Reload this conversation before sending." });
 const STREAM_EVENT_KINDS = Object.freeze([
   "created", "text-delta", "reasoning-summary-delta", "reasoning-text-delta",
   "function-call-delta", "function-call", "usage", "diagnostic", "terminal",
@@ -87,8 +89,10 @@ function createConversation(options) {
     return tools;
   }
 
+  // The search mode is a live preference of the matching connection, also after
+  // session edits. The saved mode applies only without a unique match.
   function searchConfig(state) {
-    return { ...state.config, providerSearchMode: (state.config?.configurationVersion ? state.config.providerSearchMode : providerSearchMode(state.config, getSettings()?.quickAsk)) };
+    return { ...state.config, providerSearchMode: providerSearchMode(state.config, getSettings()?.quickAsk) };
   }
   // The route search would take if enabled, which decides the tool surface.
   function configuredSearchRoute(state) {
@@ -128,7 +132,7 @@ function createConversation(options) {
   // The request-level effort this connection last sent, if still available.
   function anchoredEffort(state) {
     const anchor = state.effortAnchor;
-    return anchor && anchor.model === (state.config?.model ?? null) && anchor.baseUrl === (state.config?.baseUrl ?? null)
+    return anchor && anchor.connection === connectionKey(state.config)
       && availableReasoningEfforts(state.sessionId).includes(anchor.effort) ? anchor.effort : null;
   }
 
@@ -200,7 +204,7 @@ function createConversation(options) {
         itemOrigins: new WeakMap(),
         searchStates: new WeakMap(),
         authorizedImagePaths: new Set(),
-        imageToolResults: createImageToolResults(),
+        imageHistory: createImageHistory(),
         toolGroups: [],
         lastResponseId: null,
         storedState: false,
@@ -283,7 +287,7 @@ function createConversation(options) {
     if (!state.toolRepair) committedPrice(state);
     state.upgradeGuard = await sessionStore.guardUpgrade?.(sessionId, raw);
     state.reloadRequired = false;
-    return { state, parsed };
+    return { state, parsed, ...(editing && { raw }) };
   }
 
   function renderTurnInput(state, staged) {
@@ -303,11 +307,11 @@ function createConversation(options) {
   }
 
   function requestInput(state, staged) {
-    let turn = staged.continuation
+    const turn = staged.continuation
       ? staged.continuation
       : (staged.question || staged.imagePaths?.length || staged.images?.length ? renderTurnInput(state, staged).items : []);
     if (!staged.continuation && !staged.accepted && staged.images?.length) {
-      turn[turn.length - 1] = protocolFor(state.config).imageMessage(staged.question, staged.images);
+      state.imageHistory.stage(turn.at(-1), staged.images);
     }
     if (state.storedState && state.lastResponseId && !staged.localReplay) {
       // Server state is preferred: send only the new input.
@@ -323,19 +327,27 @@ function createConversation(options) {
     return { input: modelItems(state, staged.continuation ? [...surface] : [...surface, ...turn]), previousResponseId: null };
   }
 
-  function ownItem(state, item) {
+  function ownItem(state, item, key = connectionKey(state.config)) {
     const origin = state.itemOrigins.get(item);
-    return origin === undefined || origin.connection === connectionKey(state.config);
+    return origin === undefined || origin.connection === key;
   }
   // Items from another connection lose their provider-specific parts; items
   // this connection produced are sent exactly as recorded.
-  function modelItems(state, items) {
+  function modelItems(state, items, target = state.config, legacy = false) {
     const projected = state.contextProjection.items(items);
-    const own = index => ownItem(state, items[index]);
-    if (items.every((_item, index) => own(index))) return projected;
-    return portableItems(projected, state.config.protocol,
-      (_from, to, index) => state.imageToolResults.copy(items[index], to), (_item, index) => own(index),
-      index => state.itemOrigins.get(items[index])?.turnId);
+    const key = connectionKey(target);
+    const origin = index => state.itemOrigins.get(items[index]);
+    const own = (_, index) => ownItem(state, items[index], key);
+    if (!legacy && items.every(own)) return projected;
+    return portableItems(projected, target.protocol,
+      (_from, to, index) => state.imageHistory.copy(items[index], to), own, origin, legacy);
+  }
+
+  // Messages groups and rewraps items on the wire. Mixed sessions measure that
+  // form. Other sessions keep the estimates their logs already hold.
+  function wireItems(state, items) {
+    const { historyMessages } = protocolFor(state.config);
+    return state.mixedProtocols && historyMessages ? historyMessages(items) : items;
   }
 
   function usableCompaction(state) {
@@ -406,20 +418,49 @@ function createConversation(options) {
     return searchRoute?.native ? buildGeminiSearchBody(body) : body;
   }
 
-  function materializeToolImages(state, items, { pendingImages = [], signal = null } = {}) {
-    return state.imageToolResults.materialize(items, { source: environment.images,
-      allowlist: state.authorizedImagePaths, protocol: protocolFor(state.config), pendingImages, signal });
+  async function materializeImages(state, items, { active = items, pendingImages = [], signal = state.activeController?.signal } = {}) {
+    return state.imageHistory.materialize(items, {
+      source: environment.images, turn: state.imageTurn, active,
+      allowlist: state.authorizedImagePaths, protocol: protocolFor(state.config), pendingImages, signal,
+      async commit(changes) {
+        try {
+          await sessionStore.append(state.sessionId, "session/images", { changes }, { upgradeGuard: state.upgradeGuard });
+        } catch {
+          // The log may already be durable even if its index update failed.
+          state.reloadRequired = true;
+          throw SESSION_RELOAD;
+        }
+        state.committedPriceCache = null;
+        pushProjection(state, { kind: "images", changes });
+      },
+    });
+  }
+
+  // A rejected signature is a durable change to replay, shared by questions,
+  // tool continuations and summaries. Never retry the replacement request.
+  async function streamHistory(state, options) {
+    const result = await streamAttempt(options);
+    if (result.accepted || result.ok || options.signal?.aborted) return result;
+    const body = options.protocol.retryWithoutThinking?.(result.error, options.body);
+    if (!body) return result;
+    const kind = "session/thinking-discarded";
+    const payload = { origin: origin(state.config) };
+    try {
+      await sessionStore.append(state.sessionId, kind, payload, { upgradeGuard: state.upgradeGuard });
+    } catch {
+      state.reloadRequired = true;
+      return { ...result, error: SESSION_RELOAD };
+    }
+    applyRecord(state, { kind, payload });
+    if (!options.summary) state.turn.requestMeasurement = priceLocalRequest(state, state.turn).measurement;
+    return streamAttempt({ ...options, body, nonStreaming: result.nonStreaming, policy: { decide: () => ({ retry: false }) } });
   }
 
   async function buildModelBody(state, staged, signal = null) {
     const request = requestInput(state, staged);
-    const projected = await materializeToolImages(state, request.input, {
-      pendingImages: !staged.continuation && !staged.accepted ? staged.images ?? [] : [], signal,
-    });
-    const local = priceLocalRequest(state, { ...staged, inputItems: state.storedState ? null : projected.items });
-    local.measurement.imageKeys = projected.imageKeys;
-    return { body: buildBody(state, staged, { ...request, input: projected.items }), hasImages: projected.hasImages,
-      measurement: local.measurement };
+    const input = await materializeImages(state, request.input, { signal });
+    const { measurement } = priceLocalRequest(state, { ...staged, inputItems: request.input });
+    return { body: buildBody(state, staged, { ...request, input }), measurement };
   }
 
   function resolveApiKey(state) {
@@ -454,24 +495,26 @@ function createConversation(options) {
     const settings = normalizeQuickAskSettings(state.config ?? getSettings()?.quickAsk);
     const budget = capacityBudget(settings.contextWindowTokens, { reserveTokens: RESERVE });
     const items = inputItems ?? requestInput(state, { question, additions, rendererVersion, ...staged, localReplay: true }).input;
-    const imageKeys = state.imageToolResults.keys(items);
+    const imageKeys = state.imageHistory.keys(items);
+    const protocol = protocolFor(state.config);
+    const history = state.imageHistory.estimateItems(state.contextProjection.items(items), protocol);
+    const route = state.mixedProtocols && !state.activeController ? nextSearchRoute(state.sessionId) : state.requestSearch;
     const price = priceProspectiveRequest({
       instructions: buildInstructions({ rendererVersion, customSystemPrompt: state.config?.systemPrompt ?? "" }),
-      tools: toolsFor(state, rendererVersion),
-      items: state.contextProjection.items(items),
+      tools: toolsFor(state, rendererVersion, route),
+      items: wireItems(state, history),
       reserveTokens: budget.configured ? RESERVE : 0,
     });
     const estimatedInput = price.total - price.components.reserve;
-    const transientImages = !staged.accepted && !staged.continuation ? staged.images?.length ?? 0 : 0;
-    const occupancy = calibratedOccupancy(state.occupancyAnchor, estimatedInput, imageKeys, transientImages);
+    const occupancy = calibratedOccupancy(state.occupancyAnchor, estimatedInput, imageKeys);
     return { settings, budget, price, occupancy, estimatedInput,
-      measurement: { localTokens: estimatedInput, imageKeys, transientImages } };
+      measurement: { localTokens: estimatedInput, imageKeys } };
   }
 
   function committedPrice(state) {
     if (state.readOnly || state.toolRepair) return { price: null, occupancy: null };
     const references = state.compactedSurface ? JSON.stringify(trackedFileReferences(state)) : null;
-    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references];
+    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references, state.searchRevision];
     if (!state.committedPriceCache || key.some((value, index) => value !== state.committedPriceCache.key[index])) {
       state.committedPriceCache = { key, value: priceLocalRequest(state, {}) };
     }
@@ -544,6 +587,7 @@ function createConversation(options) {
   async function compactNow(sessionId) {
     if (!isEnabled()) return { status: "disabled" };
     const state = stateFor(sessionId);
+    if (state.reloadRequired) return { status: "failed", error: SESSION_RELOAD };
     if (state.readOnly) return { status: "read-only" };
     if (state.editing || state.preparing || state.staging || state.turn?.status === "running" || runningTurns() >= MAX_CONCURRENT_TURNS) return { status: "busy" };
     const validation = validateForSend(state);
@@ -551,6 +595,7 @@ function createConversation(options) {
     const controller = createAbortController(environment.network);
     state.preparing = true;
     state.manualCompacting = true;
+    state.imageTurn = createImageTurn();
     state.requestEffort = reasoningEffort(sessionId);
     state.activeController = controller;
     state.task = (async () => {
@@ -562,6 +607,7 @@ function createConversation(options) {
     })();
     try { return await state.task; }
     finally {
+      state.imageTurn = undefined;
       state.preparing = false;
       state.manualCompacting = false;
       state.activeController = null;
@@ -594,8 +640,24 @@ function createConversation(options) {
     range.to = coordinates.toStored(Math.max(previousTo, selectedTo));
     const count = range.to - range.from + 1;
     const transaction = new CompactionTransaction({ sessionStore, sessionId: state.sessionId, config: state.config });
-    const estimatedBefore = measureItems(modelItems(state, range.items));
-    const mode = !fallbackOnly && officialSupported(state) ? "official" : "fallback";
+    const projected = modelItems(state, range.items);
+    const estimatedBefore = measureItems(wireItems(state, projected));
+    // A provider checkpoint can echo user messages. Summarize image-bearing
+    // prefixes directly, including inline parts in imported history.
+    const hasImages = state.imageHistory.keys(range.items).length || projected.some(item =>
+      [item.content, item.output].some(parts => Array.isArray(parts) && parts.some(part => part?.type === "input_image")));
+    const mode = !fallbackOnly && !hasImages && officialSupported(state) ? "official" : "fallback";
+    let input;
+    try {
+      const prefix = mode === "official"
+        ? projected.filter(item => item?.type !== "configuration_update")
+        : modelItems(state, [...(usableCompaction(state) ? trackedFileReferences(state) : []), ...range.items]);
+      input = await materializeImages(state, prefix, {
+        active: currentSurface(state), pendingImages: state.turn?.status === "running" ? state.turn.images : [],
+      });
+    } catch (error) {
+      return { status: "failed", error: imageFailure(error) };
+    }
     await transaction.start({
       turnId,
       range,
@@ -615,8 +677,7 @@ function createConversation(options) {
         apiKey: resolveApiKey(state),
         // The standalone endpoint rejects configuration updates. The next
         // request appends the latest effort again when it differs.
-        body: { model: state.config?.model, input: (await materializeToolImages(state,
-          modelItems(state, range.items).filter(item => item?.type !== "configuration_update"), { signal: state.activeController?.signal ?? state.turn?.controller?.signal })).items },
+        body: { model: state.config?.model, input },
         signal: state.activeController?.signal ?? state.turn?.controller?.signal,
       });
       if (result.supported === false) {
@@ -646,19 +707,20 @@ function createConversation(options) {
       return committed;
     }
 
-    const summary = await requestFallbackSummary(state, range);
+    const summary = await requestFallbackSummary(state, range, input);
     // A completed summary request is billed whether or not it is used.
     if (summary.usage) state.sessionUsage.addTurn(compactionUsage(summary.usage));
     if (!summary.ok) {
       await transaction.fail(summary.error ?? { code: "SERVER", message: "summarization failed" }, { usage: summary.usage ?? null });
-      pushProjection(state, { kind: "compaction", status: "failed", reason });
-      return { status: "failed", reason: "summary" };
+      pushProjection(state, { kind: "compaction", status: "failed", reason, error: summary.error });
+      return { status: "failed", reason: "summary", error: summary.error };
     }
     const committed = await transaction.commit({
       checkpoint: { framed: summary.framed },
-      // The shrink gate compares what the checkpoint replaces: the selected
-      // older prefix on one side, the framed checkpoint on the other.
-      estimatedAfter: measureText(summary.framed),
+      // Count the target's summary message in mixed sessions. Single-protocol
+      // logs keep their existing text-only estimate.
+      estimatedAfter: state.mixedProtocols
+        ? measureItems(wireItems(state, [protocolFor(state.config).userMessage(summary.framed)])) : measureText(summary.framed),
       usage: summary.usage ?? null,
       references: trackedPaths(state),
     });
@@ -678,7 +740,7 @@ function createConversation(options) {
   function officialSupported(state) {
     if (!protocolFor(state.config).remoteCompaction || state.officialUnsupported || !usesOfficialCompaction(state.config)) return false;
     const cached = state.officialCapability;
-    const key = `${state.config?.baseUrl ?? ""}|${state.config?.model ?? ""}`;
+    const key = connectionKey(state.config);
     if (cached && cached.key === key) return cached.supported;
     return true;
   }
@@ -686,20 +748,15 @@ function createConversation(options) {
   // The fallback summary request reproduces the session's byte-stable
   // instructions, tool definition, and leading items, then appends the
   // instruction as the final user item.
-  async function requestFallbackSummary(state, range) {
+  async function requestFallbackSummary(state, range, prefix) {
     const allowlist = typeof trackerFor(state.sessionId).allowlist === "function" ? trackerFor(state.sessionId).allowlist() : [];
     // An earlier fallback checkpoint in the selected range is consolidated.
     const hasEarlierCheckpoint = range.items.some((item) => isMessage(item) && messageText(item).includes("<compacted-summary>"));
     const instruction = buildSummaryInstruction({ hasEarlierCheckpoint });
     // The summary request repeats the main request's instructions, tools,
     // settings and leading items unchanged, so it reads the cached prefix.
-    const summaryItems = [
-      ...modelItems(state, [...(usableCompaction(state) ? trackedFileReferences(state) : []), ...range.items]),
-      protocolFor(state.config).userMessage(instruction),
-    ];
-    const { items: input } = await materializeToolImages(state, summaryItems,
-      { signal: state.activeController?.signal ?? state.turn?.controller?.signal });
-    const result = await streamAttempt({
+    const input = [...prefix, protocolFor(state.config).userMessage(instruction)];
+    const result = await streamHistory(state, {
       protocol: protocolFor(state.config),
       network: environment.network,
       scheduler: environment.scheduler,
@@ -721,6 +778,9 @@ function createConversation(options) {
     if (result.status !== "completed") return { ok: false, error: result.error };
     // Chat accumulates content separately from refusals in its assistant message.
     const answer = result.output?.findLast(isMessage);
+    // Text beside a tool call is a preamble, unless the provider marked it as the final answer.
+    if (answer?.phase !== "final_answer" && (result.functionCalls?.length || result.output?.some(item => callsFromItem(item).length)))
+      return { ok: false, usage: result.usage, error: { code: "PROTOCOL", message: "the summarizer requested a tool" } };
     const text = (answer?.refusal ? answer.content ?? "" : result.text).trim();
     const usage = result.usage ?? null;
     if (text.length === 0) return { ok: false, usage, error: { code: "EMPTY_RESPONSE", message: "the summarizer returned no text" } };
@@ -748,7 +808,7 @@ function createConversation(options) {
     }
     // All asynchronous phases resolve only their owning session's tracker.
     if (!isEnabled()) return { status: "disabled" };
-    if (state.reloadRequired) return { status: "failed", accepted: false, error: { code: "SESSION_RELOAD", message: "Reload this conversation before sending." } };
+    if (state.reloadRequired) return { status: "failed", accepted: false, error: SESSION_RELOAD };
     if (state.editing || state.preparing || (state.turn && state.turn.status === "running") || (state.staging && state.staging !== reservation)) {
       return { status: "busy", error: normalizeError({ kind: "protocol", message: "This session already has a running turn" }) };
     }
@@ -788,10 +848,12 @@ function createConversation(options) {
     state.activeController = controller;
     const prepareAndRun = async () => {
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
+      const turnId = `turn-${environment.scheduler.now?.() ?? Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       let paths, preparedImages;
       try {
         paths = normalizeImagePaths(images);
         preparedImages = paths.length ? await environment.images.readForSend(paths) : [];
+        state.imageTurn = createImageTurn(turnId, preparedImages);
       } catch (error) {
         if (controller.signal.aborted) return { status: "stopped", accepted: false };
         return { status: "failed", accepted: false, error: { code: error.code ?? "IMAGE_MISSING", path: error.path, message: error.message } };
@@ -811,7 +873,6 @@ function createConversation(options) {
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
       if (!isEnabled()) return { status: "disabled" };
       if (preflight.blocked) return preflight;
-      const turnId = `turn-${environment.scheduler.now?.() ?? Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const turn = { turnId, config: { ...state.config }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
       state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: { ...state.config }, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion }, { upgradeGuard: state.upgradeGuard });
       state.usage = createTurnUsage();
@@ -855,22 +916,35 @@ function createConversation(options) {
     try {
       return await state.task;
     } catch (error) {
+      if (error.code?.startsWith("IMAGE_")) {
+        if (state.turn?.controller === controller) return await finishTurn(state, state.turn, "failed", { error: imageFailure(error) });
+        return { status: "failed", accepted: false, error: imageFailure(error) };
+      }
       if (error.code === "SESSION_RELOAD") {
         state.reloadRequired = true;
-        return { status: "failed", accepted: false, error: { code: error.code, message: "Reload this conversation before sending." } };
+        return { status: "failed", accepted: false, error: SESSION_RELOAD };
       }
       if (controller.signal.aborted && state.turn?.controller !== controller) return { status: "stopped", accepted: false };
       throw error;
     } finally {
+      state.task = null;
+      if (state.turn?.toolQuestion) delete state.turn.toolQuestion.state.imageTurn;
+      state.imageTurn = undefined;
       state.preparing = false;
       state.activeController = null;
       externalSignal?.removeEventListener?.("abort", abort);
       if (state.turn?.controller === controller) {
         state.turn.controller = null;
+        state.turn.images = [];
         if (state.turn.status === "running") state.turn.status = "interrupted";
       }
       if (state.turn?.status === 'interrupted') await settleToolActivities(state, state.turn, 'interrupted');
     }
+  }
+
+  function imageFailure(error) {
+    if (error.code === "SESSION_RELOAD") return SESSION_RELOAD;
+    return error.code?.startsWith("IMAGE_") ? { code: error.code, path: error.path, message: error.message } : normalizeError(error);
   }
 
   async function runAttempt(state, turn, signal) {
@@ -880,16 +954,15 @@ function createConversation(options) {
       const projected = await buildModelBody(state, turn, signal);
       body = projected.body;
       turn.requestMeasurement = projected.measurement;
-      if (projected.hasImages) turn.hadToolImages = true;
     }
-    catch (error) { return await finishTurn(state, turn, "failed", { error: normalizeError(error) }); }
+    catch (error) { return await finishTurn(state, turn, signal?.aborted ? "stopped" : "failed", { error: imageFailure(error) }); }
     if (signal?.aborted || !isEnabled()) return await finishTurn(state, turn, 'stopped', { text: turn.text });
     // Capture before acceptance/output changes canonical history. A sample
     // from this attempt can only calibrate this exact request surface.
     const start = turn.process?.steps.length;
     const previousText = turn.text, previousReasoning = turn.reasoning;
     let recovery;
-    const result = await streamAttempt({
+    const result = await streamHistory(state, {
       protocol: state.requestSearch?.native ? geminiSearchWire : protocolFor(state.config),
       network: environment.network,
       scheduler: environment.scheduler,
@@ -902,6 +975,10 @@ function createConversation(options) {
       policy,
       nonStreaming: state.requestSearch?.native || state.nonStreaming,
       onEvent(event) {
+        if (event.type === "terminal") {
+          turn.incompleteReason = event.incompleteReason;
+          turn.refusalExplanation = event.refusalExplanation;
+        }
         if (event.recovery) recovery = event.recovery;
         else handleStreamEvent(state, turn, event);
       },
@@ -936,7 +1013,7 @@ function createConversation(options) {
     if (result.nonStreaming && !state.requestSearch?.native) {
       state.nonStreaming = true;
     }
-    if (turn.explorations?.length && turn.accepted) {
+    if ((turn.explorations?.length || turn.imagePaths?.length) && turn.accepted) {
       await acceptQueue;
       if (turn.transferCommitError) {
         turn.accepted = false;
@@ -1004,6 +1081,7 @@ function createConversation(options) {
       documentAllowlist: tracker.contentAllowlist?.(),
       imageAllowlist: [...state.authorizedImagePaths],
     }));
+    question.state.imageTurn = state.imageTurn;
     // The transport reports completed calls on the attempt result; each one
     // carries its raw argument JSON so the canonical item stays byte-faithful.
     const protocol = protocolFor(state.config);
@@ -1022,7 +1100,7 @@ function createConversation(options) {
     const activity = (call, index) => ({ turnId: turn.turnId, batchId,
       callId: call.callId ?? `${batchId}-${index}`, name: call.name, arguments: toolParameters(call.arguments),
       ...(call.name === 'web_search' ? { provider: state.requestSearch?.provider } : {}) });
-    const { items, results } = await ownToolLoop.runBatch(calls, question, {
+    const { items } = await ownToolLoop.runBatch(calls, question, {
       onCallQueued: (call, index) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index), status: 'queued' }) : undefined,
       onCallStart: (call, index) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index), status: 'running' }) : undefined,
       onCallEnd: (call, index, value) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index),
@@ -1052,10 +1130,10 @@ function createConversation(options) {
         return result;
       } : null,
     });
-    const imageReferences = new Map(calls.map((call, index) => [call.callId, results[index]?.imagePaths]));
+    const images = calls.map(call => state.imageTurn.bindResult(call));
     const canonical = [...providerOutput, ...items.filter(isToolOutput)];
     const batchStart = state.items.length;
-    await persistGeneration(state, turn, canonical, true, imageReferences);
+    await persistGeneration(state, turn, canonical, true, images);
     recordUsage(state, result.usageSamples);
     for (const status of question.statuses) {
       pushProjection(state, { kind: "tool-status", turnId: turn.turnId, status });
@@ -1171,51 +1249,57 @@ function createConversation(options) {
       // become canonical Context and tracking begins.
       trackerFor(state.sessionId).acceptTurn(state.pendingMutations ?? undefined);
       await sessionStore.append(state.sessionId, "turn/accepted", { turnId: turn.turnId });
+      const refs = (turn.images ?? []).map(imageRef);
+      const waitForCommit = explorations.length || refs.length;
       const appendInput = () => {
         for (const item of rendered) {
           const isQuestion = item === rendered[rendered.length - 1];
-          if (!isQuestion || turn.question || !turn.imagePaths?.length) appendCanonicalItem(state, item);
+          if (isQuestion && refs.length) state.imageHistory.remember(item, turn.imagePaths, turn.turnId, refs);
+          appendCanonicalItem(state, item);
         }
       };
       // Accepted input precedes every assistant output, including after a
       // restart. An ordinary turn keeps its input in memory even if the write
       // below fails, so its answer never appears without the question. A
-      // transfer waits until its input is on disk: a failed write fails the
+      // transfer or attachment waits for durable input. A failed write fails the
       // turn and keeps the pending label, so the transfer must not also stay
       // in memory, and its note is authorized only after the write.
-      if (!explorations.length) appendInput();
+      if (!waitForCommit) appendInput();
       const searchIndex = rendered.findIndex(item => state.searchStates.has(item));
       await sessionStore.append(state.sessionId, "item/input", { items: rendered,
         ...(searchIndex >= 0 ? { searchState: { index: searchIndex, enabled: state.searchStates.get(rendered[searchIndex]) } } : {}),
         ...(explorations.length ? { explorations } : {}),
-        ...(turn.imagePaths?.length ? { images: turn.imagePaths } : {}) }, { expectedConfig: turn.config });
-      if (explorations.length) appendInput();
+        ...(refs.length ? { images: turn.imagePaths, retainedImages: refs } : {}) }, { expectedConfig: turn.config });
+      if (waitForCommit) appendInput();
       for (const transfer of explorations) trackerFor(state.sessionId).authorizeExploration?.(transfer.path);
       rememberImages(state, turn.imagePaths);
       pushProjection(state, { kind: "accepted", turnId: turn.turnId,
-        ...(explorations.length ? { explorations: turn.explorations, question: turn.question, images: turn.imagePaths } : {}) });
+        ...(explorations.length ? { explorations: turn.explorations, question: turn.question, images: turn.imagePaths } : {}),
+        ...(refs.length ? { retainedImages: refs } : {}) });
     }).catch(error => {
-      if (explorations.length) turn.transferCommitError = normalizeError(error);
+      if (explorations.length || turn.imagePaths?.length) turn.transferCommitError = normalizeError(error);
     });
     return acceptQueue;
   }
 
   // Commit the assembled answer before its separate tool results. Retain
   // native object identity across the image, origin and context projections.
-  async function persistGeneration(state, turn, output, tool = false, imageReferences = null) {
+  async function persistGeneration(state, turn, output, tool = false, toolImages = []) {
     const config = turn.config ?? state.config;
     const start = state.items.length;
     const answer = output.filter(item => !isToolOutput(item));
     const results = output.filter(isToolOutput);
-    const commit = async (items, images, intermediate = tool) => {
+    const commit = async (items, image, intermediate = tool) => {
+      const images = image && [image.path];
+      const refs = image && [imageRef(image)];
       const payload = { ...(items.length === 1 ? { item: items[0] } : { items }),
-        ...(intermediate && { tool: true }), ...(images?.length && { imagePaths: images }) };
+        ...(intermediate && { tool: true }), ...(image && { imagePaths: images, retainedImages: refs }) };
       const saved = await sessionStore.append(state.sessionId, "item/output", payload,
         { expectedConfig: config, project: true, upgradeGuard: state.upgradeGuard });
       const projected = Array.isArray(saved) ? saved.map(r => r.payload.item) : items.map(item => canonicalItem(item, config));
       for (const item of projected) {
-        if (images?.length) {
-          state.imageToolResults.remember(item, images);
+        if (image) {
+          state.imageHistory.remember(item, images, turn.turnId, refs);
           rememberImages(state, images);
         }
         appendCanonicalItem(state, item, false, config);
@@ -1227,7 +1311,7 @@ function createConversation(options) {
     if (state.upgradeGuard) {
       for (const item of answer) await commit([item]);
     } else if (answer.length) await commit(answer);
-    for (const result of results) await commit([result], imageReferences?.get(toolOutputId(result)));
+    for (const [index, result] of results.entries()) await commit([result], toolImages[index]);
     // A Responses generation can end with filtered or unexecuted calls,
     // including alongside an executed batch. Pair them before continuing.
     if (!protocolFor(config).answersEveryToolCall && answer.some(isResponsesFunctionCall)) {
@@ -1267,20 +1351,23 @@ function createConversation(options) {
     await settleToolActivities(state, turn, status === 'stopped' ? 'cancelled' : 'interrupted');
     saveProcess(state, turn, true);
     await state.toolDisplayQueue;
-    const canonical = Array.isArray(output) && output.length > 0 ? output : text.length > 0 || reasoning.length > 0
-      ? [protocolFor(state.config).assistantMessage(text)]
-      : [];
-    if (protocolFor(state.config).answersEveryToolCall) {
+    const protocol = protocolFor(turn.config);
+    const canonical = Array.isArray(output) && output.length ? output : [];
+    // Display text can include an earlier tool round already in the log.
+    if (!canonical.length && !protocol.replayStreamOutputOnly && (text || reasoning)) {
+      canonical.push(protocol.assistantMessage(text));
+    }
+    if (protocol.answersEveryToolCall) {
       // Keep every native call in the log, with an explicit non-execution result
       // if the model did not finish a usable tool batch. This also keeps the
       // next local replay valid after a length/content-filter termination.
       const unfinishedCalls = canonical.flatMap(callsFromItem);
-      canonical.push(...protocolFor(state.config).toolContinuationItems({
+      canonical.push(...protocol.toolContinuationItems({
         calls: unfinishedCalls,
         outputs: unfinishedCalls.map(() => "Tool call not executed because the response did not complete a tool request."),
       }));
     }
-    await persistGeneration(state, turn, mergeConfirmedCalls(protocolFor(state.config), canonical, functionCalls));
+    await persistGeneration(state, turn, mergeConfirmedCalls(protocol, canonical, functionCalls));
     if (Array.isArray(usage)) {
       recordUsage(state, usage);
     }
@@ -1288,10 +1375,13 @@ function createConversation(options) {
     state.sessionUsage.addTurn(turnTotals);
     pushProjection(state, { kind: "usage", turnId: turn.turnId, turn: turnTotals, session: state.sessionUsage.total() });
     if (!turn.accepted) trackerFor(state.sessionId).rejectTurn();
+    const refusal = status === "incomplete" && turn.incompleteReason === "refusal"
+      ? { incompleteReason: "refusal", refusalExplanation: turn.refusalExplanation } : {};
     await sessionStore.append(state.sessionId, "turn/finished", {
       turnId: turn.turnId,
       config: turn.config ?? state.config,
       state: status,
+      ...refusal,
       usageSamples: state.usageSamples ?? [],
       occupancyAnchor: state.occupancyAnchor,
       text,
@@ -1305,8 +1395,10 @@ function createConversation(options) {
     turn.error = error;
     turn.controller = null;
     turn.images = [];
-    pushProjection(state, { kind: "turn", status, turnId: turn.turnId, answerText: text, error, ...processProjection(turn) });
-    return { status, text, reasoning, error, ...processProjection(turn), turnId: turn.turnId, sources: turn.searchSources ?? [], searchSuggestions: turn.searchSuggestions ?? [], searchStatuses: turn.searchStatuses ?? [], displayText: citedAnswer(text, output ?? []), accepted: turn.accepted === true, responseId: turn.responseId, retryable: Boolean(error) };
+    const final = { status, turnId: turn.turnId, error, ...refusal, ...processProjection(turn) };
+    if (refusal.incompleteReason) final.baseUrl = turn.config.baseUrl;
+    pushProjection(state, { kind: "turn", answerText: text, ...final });
+    return { ...final, text, reasoning, sources: turn.searchSources ?? [], searchSuggestions: turn.searchSuggestions ?? [], searchStatuses: turn.searchStatuses ?? [], displayText: citedAnswer(text, output ?? []), accepted: turn.accepted === true, responseId: turn.responseId, retryable: Boolean(error) };
   }
 
   // Stop aborts only the owning session's current turn and commits whatever
@@ -1359,8 +1451,9 @@ function createConversation(options) {
     const responseId = responseRecord?.responseId ?? null;
     // Older releases stored Responses remotely. Recovery of those historical
     // runs remains possible, independently of how new requests carry history.
-    if (protocolFor(state.config).storedResponses && responseRecord?.stored !== false && responseId && typeof retrieve === "function") {
-      const recovered = await retrieve(responseId);
+    const producer = sourceConfig(parsed.header, state.turn.config);
+    if (protocolFor(producer).storedResponses && responseRecord?.stored !== false && responseId && typeof retrieve === "function") {
+      const recovered = await retrieve(responseId, pending.payload.turnId);
       if (recovered?.status === "completed") {
         return await finishTurn(state, state.turn, "complete", { text: recovered.text ?? "", output: recovered.output });
       }
@@ -1469,12 +1562,13 @@ function createConversation(options) {
     if (state.readOnly) return { status: "read-only" };
     if (!canEdit(sessionId)) return { status: "busy" };
     state.editing = true;
-    let committed = false;
+    let committed = false, records;
     try {
-      const { parsed } = await load(sessionId, { editing: true });
+      const { parsed, raw } = await load(sessionId, { editing: true });
       if (state.readOnly) return { status: "read-only" };
       if (!isSupportedSession(parsed) || parsed.running) throw new Error("Session unavailable");
-      const action = operation(parsed, state);
+      records = parsed.records;
+      const action = operation(parsed, state, raw);
       await sessionStore.commitEdit(sessionId, action.kind, action.payload, { nextSeq: parsed.nextSeq, expectedText: parsed.validText });
       committed = true;
       await load(sessionId, { editing: true });
@@ -1482,20 +1576,26 @@ function createConversation(options) {
       return { status: "committed", draft: action.payload.draft ?? null };
     } catch (error) {
       if (committed) state.reloadRequired = true;
+      if (!committed && error.message === "HISTORY_INCOMPATIBLE" && error.turnId != null) {
+        const turnNumber = records.filter(r => r.kind === "turn/started").findIndex(r => r.payload.turnId === error.turnId) + 1;
+        return { status: "failed", error: { code: "HISTORY_INCOMPATIBLE", turnId: error.turnId, turnNumber } };
+      }
       return { status: "failed", error: { code: committed ? "SESSION_RELOAD" : error.message === "HISTORY_INCOMPATIBLE" ? "HISTORY_INCOMPATIBLE" : "SESSION_EDIT" } };
     } finally { state.editing = false; }
   }
 
-  async function configure(sessionId, patch) {
-    return editSession(sessionId, (parsed, state) => {
+  async function configure(sessionId, patch, { sameProtocol = false } = {}) {
+    return editSession(sessionId, (parsed, state, raw) => {
       const config = { ...state.config, ...patch, configurationVersion: (state.config.configurationVersion ?? 0) + 1 };
-      if (config.protocol !== state.config.protocol) throw new Error("HISTORY_INCOMPATIBLE");
+      // Check after reloading, so a stale menu or exploration cannot change protocol implicitly.
+      const switching = (config.protocol ?? "responses") !== (state.config.protocol ?? "responses");
+      if (sameProtocol && switching) throw new Error("HISTORY_INCOMPATIBLE");
       const portable = changedConnection(state.config, config);
       if (portable) {
-        // A switch leaves legacy logs writable by 1.1.x, which checks call IDs across the entire history.
-        const turnAt = parsed.records.some(declaresNeutral)
-          ? index => state.itemOrigins.get(state.items[index])?.turnId : undefined;
-        portableItems(state.contextProjection.items(state.items), config.protocol, undefined, undefined, turnAt);
+        // Only a same-protocol edit can leave a legacy log writable by 1.1.x,
+        // which checks call IDs across the entire history.
+        if (switching) checkConversion(raw.records, config.protocol);
+        modelItems(state, state.items, config, !switching && !parsed.records.some(declaresNeutral));
       }
       const validation = validateQuickAskSettings(normalizeQuickAskSettings(config));
       if (Object.hasOwn(patch, "model") && (!validation.valid || !environment.secrets.resolve(config.secretId))) throw new Error("Invalid connection");

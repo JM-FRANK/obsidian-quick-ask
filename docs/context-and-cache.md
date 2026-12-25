@@ -11,7 +11,7 @@ Read it if you want to understand your usage, or if you are changing code that a
 It helps to keep three things apart.
 
 - **The local log** holds everything that happened in a conversation: every question, answer, file text, tool result and withdrawn turn. It only grows. Nothing in it is deleted to save space.
-- **The next request** is built from that log each time you send. It holds only what still applies: no withdrawn turns, no history replaced by compaction, no image bytes from earlier questions, and nothing private to another connection.
+- **The next request** is built from that log each time you send. It holds only what still applies: no withdrawn turns, no history replaced by compaction, and nothing private to another connection.
 - **The provider's bill** depends on what each request sent and on how the provider priced it. Quick Ask reports the token counts the provider returns. It does not calculate prices.
 
 Quick Ask sends the full history it means to send with every request. It does not ask the provider to remember the conversation between requests ([ADR 0012](adr/0012-prefer-local-quick-ask-conversation-replay.md)). A long conversation therefore sends more input with each question. Prefix caching, where the provider supports it, makes that repeated input cheaper and faster.
@@ -29,7 +29,7 @@ Quick Ask sends the full history it means to send with every request. It does no
 
 Occupancy and input measure different things. Occupancy describes one request: the next one. Input adds up every request of a turn. A turn with three tool rounds can report input close to three times the occupancy, because each round resends the conversation.
 
-Quick Ask shows no cost and does not report cache writes separately. When a provider reports cache-creation tokens as a separate field, Quick Ask counts them as input. How cached input is priced, and whether writing to the cache costs extra, depends on the provider.
+Quick Ask shows no cost. When a provider reports cache-creation tokens as a separate field, Quick Ask counts them as input and also lists them as **Cache writes**, if every request in the turn reports them. How cached input is priced, and whether writing to the cache costs extra, depends on the provider.
 
 ## A conversation, step by step
 
@@ -75,13 +75,13 @@ If the model is unsure about the current text, it can call `get-full-file`. Quic
 
 You paste a screenshot and ask about it.
 
-**Sent:** the image bytes, in this question's first request only.
+**Sent:** the image with this question, and again with every later request that includes the question.
 
-**Stored:** the image's path, not its bytes ([ADR 0018](adr/0018-send-images-once-and-retain-only-paths.md)).
+**Stored:** the image's path, content hash and size, not its bytes ([ADR 0029](adr/0029-retain-sent-images-by-reference-and-hash.md)).
 
-Tool rounds, later questions and compaction send the question without the image. The request after the image is therefore no longer a pure extension of the one with it: the two differ at that question. A provider can still reuse the prefix up to that point.
+Before each request, Quick Ask checks that the file still has the content that was sent. If it does, the request repeats the image unchanged and extends the previous one. A result from `get-image` is kept in the same way.
 
-If the model needs a figure again, it can call `get-image`. The result keeps the image's path, and every later request that includes the result reads the current image again ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)).
+If the file was changed or deleted, a short text takes the place of the image. The oldest images are also replaced when a request would exceed 50 images or 18 MB of image data. Quick Ask then replaces about a quarter at once, so the next few images do not each cause another replacement. A replacement is permanent, so it interrupts the reusable prefix once. The model can call `get-image` to see the current version of a file ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)).
 
 ### 6. Compaction
 
@@ -89,8 +89,8 @@ As the conversation grows, occupancy rises. When the next request, including you
 
 Compaction replaces an older part of the history with a shorter checkpoint and keeps the most recent part as it is. It uses one of two methods:
 
-- **A written summary.** Quick Ask asks the model to summarize the older part. The summary request repeats the instructions, tools and leading history of a normal request, so it can read the cached prefix. Chat Completions sessions always use this method, and so do official endpoints where provider compaction would not help. OpenAI's compaction endpoint, for example, keeps user messages verbatim, while Quick Ask sends file text in user messages, so its checkpoint would barely shrink the history.
-- **Provider compaction.** Other Responses endpoints are first asked for a checkpoint from their compaction endpoint. The checkpoint is opaque, and only the same connection can use it. If the endpoint does not support compaction, or the checkpoint is not smaller than what it replaces, Quick Ask writes a summary instead.
+- **A written summary.** Quick Ask asks the model to summarize the older part. The summary request repeats the instructions, tools and leading history of a normal request, so it can read the cached prefix. Chat Completions and Anthropic Messages connections always use this method, and so do official endpoints where provider compaction would not help. OpenAI's compaction endpoint, for example, keeps user messages verbatim, while Quick Ask sends file text in user messages, so its checkpoint would barely shrink the history.
+- **Provider compaction.** If the older part contains images, Quick Ask requests a written summary directly. Otherwise, other Responses endpoints are first asked for a checkpoint from their compaction endpoint. The checkpoint is opaque, and only the same connection can use it. If the endpoint does not support compaction, or the checkpoint is not smaller than what it replaces, Quick Ask writes a summary instead.
 
 **Stored:** the checkpoint and the compaction's usage. The original history stays in the log.
 
@@ -112,21 +112,32 @@ These actions change the beginning of the request, so the next request reuses le
 
 - **Changing the role** changes the instructions.
 - **Updating Quick Ask** may change the instructions or tool descriptions if the new version uses a newer prompt renderer.
-- **Switching the model or connection.** A different model has its own cache. History is also converted for the new connection, which drops content private to the previous one ([ADR 0027](adr/0027-project-history-for-the-target-connection.md)).
+- **Switching the model or connection.** A different model has its own cache. History is also converted for the new connection, which drops content private to the previous one ([ADR 0027](adr/0027-project-history-for-the-target-connection.md)). This includes a switch to another protocol ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)).
 - **Changing the reasoning effort**, without the GPT-6 setting above.
 - **Turning provider search on or off in mixed mode** adds or removes the provider's search tool.
 - **Compaction** replaces the older history.
 - **Continuing a conversation from 1.1.x** upgrades its format. The first request afterwards may reuse less, because the rebuilt history can differ in insignificant fields ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)).
-- **Images** are left out of later requests, as described in step 5.
+- **Replacing an image** with text, as described in step 5, changes the history from that image onward.
 - **Withdrawing a turn** removes that turn. The part of the conversation before it is unchanged.
 
-Quick Ask sends one cache-specific parameter, and only to the official OpenAI endpoint: `prompt_cache_key`, set to the ID of the connection profile. It helps OpenAI route related requests to the same cache. It contains no note content and does not change what the request says. Whether a request is cached, for how long and at what price is up to the provider.
+Quick Ask sends two kinds of cache setting:
+
+- **To the official OpenAI endpoint**, `prompt_cache_key`, set to the ID of the connection profile. It helps OpenAI route related requests to the same cache and contains no note content.
+- **On Anthropic Messages**, `cache_control` marks. The Messages API caches nothing without them. Quick Ask puts one at the end of the instructions and one at the end of the conversation, with the provider's default lifetime of five minutes.
+
+Neither changes what the request says. Whether a request is cached, for how long and at what price is up to the provider.
+
+## Thinking on Anthropic Messages
+
+Claude returns its thinking in signed blocks. Quick Ask sends them back unchanged with later requests to the same connection. Newer models check that everything before a block is still the same. A role change, an image replaced by text or a compaction can break that.
+
+If the provider rejects the request for this reason, Quick Ask removes all earlier thinking of that connection from what it sends, notes this in the log and sends the request once more ([ADR 0030](adr/0030-speak-anthropic-messages-natively.md)). Answers, tool calls and results stay. This request may reuse less of the cache.
 
 ## How occupancy is estimated
 
 Quick Ask counts tokens locally with a model-independent estimator. After each request it compares the provider's reported input count with its own estimate for that exact request. Later estimates are corrected by that difference. The ring shows an exact number only when nothing has changed since the provider's count and no images are involved.
 
-Before a send, Quick Ask prices the whole request, including your draft and a reserve for the answer. Near the limit it may ask the provider for an exact input count, on endpoints that offer one. That count request sends the same content as the question would. If the request cannot fit even after compaction, Quick Ask refuses it before sending. Without a configured context window, Quick Ask neither checks the size nor compacts automatically. If the provider rejects a request as too long, Quick Ask shows its message and keeps your question. Run `/compact`, then retry.
+Before a send, Quick Ask prices the whole request, including your draft and a reserve for the answer. Near the limit it may ask the provider for an exact input count, on endpoints that offer one. That count request sends the same content as the question would. If the request cannot fit even after compaction, Quick Ask refuses it before sending. Without a configured context window, Quick Ask neither checks the token count nor compacts automatically. The image limit always applies. If the provider rejects a request as too long, Quick Ask shows its message and keeps your question. Run `/compact`, then retry.
 
 The context window is a setting for each model; the [user guide](user-guide.md#model-connections-and-settings) gives its default. Set it to your provider's actual capacity, so the ring and compaction reflect it.
 

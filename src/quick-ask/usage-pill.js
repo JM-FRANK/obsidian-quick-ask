@@ -21,6 +21,7 @@ function buildUsageDetail(ui, parent, translate, usage, model, extra = []) {
     ["token.model", model ?? translate("token.unknownModel")],
     ["token.input", usage.input],
     ["token.cachedInput", usage.cachedInput],
+    ["token.cacheWrite", usage.cacheWrite],
     ["token.output", usage.output],
     ["token.reasoning", usage.reasoning],
     ["token.total", usage.total],

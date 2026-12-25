@@ -1,7 +1,8 @@
-// Image bytes are transient request data. Only Vault paths belong in JSONL.
+// Image bytes are transient request data. Keep only references to the sent bytes in JSONL.
 const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
-const IMAGE_TOTAL_BYTES = 200 * 1024 * 1024;
 const IMAGE_MAX_COUNT = 20;
+const REQUEST_IMAGE_BYTES = 18_000_000;
+const encodedSize = image => 4 * Math.ceil(image.size / 3);
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
 
 function imageError(code, path = '') {
@@ -23,19 +24,16 @@ function imagePaths(paths = []) {
 
 function validateImageBatch(files) {
   if (files.length > IMAGE_MAX_COUNT) throw imageError('IMAGE_COUNT');
-  let total = 0;
   for (const file of files) {
     if (!Number.isSafeInteger(file.size) || file.size <= 0) throw imageError('IMAGE_MISSING', file.path);
     if (file.size > IMAGE_MAX_BYTES) throw imageError('IMAGE_SIZE', file.path);
-    total += file.size;
   }
-  if (total > IMAGE_TOTAL_BYTES) throw imageError('IMAGE_TOTAL');
 }
 
 function byteView(bytes) {
   if (ArrayBuffer.isView(bytes)) return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (Object.prototype.toString.call(bytes) === "[object ArrayBuffer]") return new Uint8Array(bytes);
-  throw imageError('IMAGE_MISSING');
+  throw imageError('IMAGE_READ');
 }
 
 function validateImage(bytes, path) {
@@ -67,71 +65,64 @@ function base64(bytes) {
   return chunks.join('');
 }
 
-async function prepareImages(paths, source) {
-  const references = imagePaths(paths);
-  if (!references.length) return [];
-  if (!source?.stat || !source?.readBinary) throw imageError('IMAGE_MISSING', references[0]);
-  const files = [];
-  for (const path of references) {
-    let stat;
-    try { stat = await source.stat(path); } catch { /* Missing/read failure is one user-facing condition. */ }
-    if (!stat) throw imageError('IMAGE_MISSING', path);
-    files.push({ path, size: stat.size });
-  }
-  validateImageBatch(files);
-  const images = [];
-  let actualTotal = 0;
-  for (const file of files) {
-    let bytes;
-    try { bytes = await source.readBinary(file.path); } catch { throw imageError('IMAGE_MISSING', file.path); }
-    const data = validateImage(bytes, file.path);
-    actualTotal += data.byteLength;
-    if (actualTotal > IMAGE_TOTAL_BYTES) throw imageError('IMAGE_TOTAL');
-    // A signature alone does not prove the image body is decodable. Hosts can
-    // validate with their native decoder before we encode or transmit bytes.
-    if (source.validate) {
-      try { await source.validate(data, file.path); }
-      catch { throw imageError('IMAGE_FORMAT', file.path); }
-    }
-    images.push({ path: file.path, size: data.byteLength, url: `data:${imageMime(file.path)};base64,${source.encodeBase64 ? source.encodeBase64(data) : base64(data)}` });
-  }
-  // Recheck actual bytes in case a source changed between stat and read.
-  validateImageBatch(images);
-  return images;
+async function imageHash(data) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function createImageCache({ adapter, directory, id = () => globalThis.crypto.randomUUID() }) {
-  return {
-    async add({ name, bytes }) {
-      const data = validateImage(bytes, name);
-      const extension = imageMime(name) === 'image/jpeg' ? 'jpg' : name.split('.').at(-1).toLowerCase();
-      let folder = '';
-      for (const part of directory.split('/')) {
-        folder = folder ? `${folder}/${part}` : part;
-        try { await adapter.mkdir(folder); } catch (error) { if (!await adapter.exists(folder)) throw error; }
+async function readImage(source, path) {
+  try {
+    const stat = await source.stat(path);
+    if (stat === null) throw imageError('IMAGE_MISSING', path);
+    if (!Number.isSafeInteger(stat?.size)) throw imageError('IMAGE_READ', path);
+    if (stat.size === 0) throw imageError('IMAGE_FORMAT', path);
+    validateImageBatch([{ path, size: stat.size }]);
+    const bytes = await source.readBinary(path);
+    if (bytes?.byteLength !== stat.size) throw imageError('IMAGE_READ', path);
+    return validateImage(bytes, path);
+  } catch (error) {
+    if (error.code?.startsWith('IMAGE_')) throw error;
+    throw imageError(error.code === 'ENOENT' ? 'IMAGE_MISSING' : 'IMAGE_READ', path);
+  }
+}
+
+async function preparedImage(path, data, source, storedPath) {
+  const sha256 = await imageHash(data);
+  // Projection reads the URL only after verification, limits and commit.
+  // Keep just one representation for later requests in this turn.
+  let url;
+  return { path, size: data.byteLength, sha256, ...(storedPath && storedPath !== path && { storedPath }),
+    get url() {
+      if (!url) {
+        const encoded = source.encodeBase64 ? source.encodeBase64(data) : base64(data);
+        url = `data:${imageMime(path)};base64,${encoded}`;
+        data = null;
       }
-      const path = `${directory}/${id()}.${extension}`;
-      await adapter.writeBinary(path, data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-      return path;
-    },
-    async clear() {
-      let listed;
-      try { listed = await adapter.list(directory); } catch { return; }
-      for (const path of listed.files ?? []) {
-        // Only immediate owned cache files, even with a surprising adapter result.
-        if (path.startsWith(`${directory}/`) && !path.slice(directory.length + 1).includes('/') && imageMime(path)) await adapter.remove(path);
-      }
+      return url;
     },
   };
 }
 
-// Store the promise, not just a marker: a replacement plugin runtime must
-// await the same cleanup before creating or reading images.
-function initializeImageCache(sessions, app, directory, initialize) {
-  let directories = sessions.get(app);
-  if (!directories) { directories = new Map(); sessions.set(app, directories); }
-  if (!directories.has(directory)) directories.set(directory, Promise.resolve().then(initialize));
-  return directories.get(directory);
+async function prepareImages(paths, source, { exact = false } = {}) {
+  const references = imagePaths(paths);
+  if (references.length > IMAGE_MAX_COUNT) throw imageError('IMAGE_COUNT');
+  const images = [];
+  let total = 0;
+  for (const path of references) {
+    const original = await readImage(source, path);
+    // Stored bytes were already decoded. Never re-encode them on replay.
+    let data = original;
+    if (!exact && source.validate) {
+      try { data = await source.validate(original, path) ?? original; }
+      catch { throw imageError('IMAGE_FORMAT', path); }
+    }
+    total += encodedSize({ size: data.byteLength });
+    if (!exact && total > REQUEST_IMAGE_BYTES) throw imageError('IMAGE_TOTAL');
+    const storedPath = data !== original ? await source.store(path, data) : null;
+    images.push(await preparedImage(path, data, source, storedPath));
+  }
+  return images;
 }
 
-module.exports = { imageMime, imagePaths, imageError, validateImageBatch, prepareImages, createImageCache, initializeImageCache, IMAGE_MAX_BYTES, IMAGE_TOTAL_BYTES, IMAGE_MAX_COUNT };
+module.exports = { imageMime, imagePaths, imageError, validateImage, validateImageBatch, prepareImages,
+  imageHash, preparedImage, readImage, IMAGE_MAX_BYTES, IMAGE_MAX_COUNT, encodedSize, REQUEST_IMAGE_BYTES };

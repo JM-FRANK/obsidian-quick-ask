@@ -1,6 +1,6 @@
 # ADR 0020 — Replayable path references for image tool results
 
-**Status:** Accepted · Extends [ADR 0018](0018-send-images-once-and-retain-only-paths.md)\
+**Status:** Accepted · Extends [ADR 0018](0018-send-images-once-and-retain-only-paths.md) · Re-reading and combined limits superseded by [ADR 0029](0029-retain-sent-images-by-reference-and-hash.md) from Quick Ask 1.2.0\
 **First recorded:** 2026-10-21\
 **Scope:** Explicit `get-image` calls and their results
 

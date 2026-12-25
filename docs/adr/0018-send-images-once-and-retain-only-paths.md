@@ -1,6 +1,6 @@
 # ADR 0018 — Image attachments in the first generation request
 
-**Status:** Accepted · Extended by [ADR 0020](0020-retrieve-sent-images-on-explicit-tool-calls.md) for image tool results\
+**Status:** Replay and cache cleanup superseded by [ADR 0029](0029-retain-sent-images-by-reference-and-hash.md) from Quick Ask 1.2.0 · Extended by [ADR 0020](0020-retrieve-sent-images-on-explicit-tool-calls.md) for image tool results\
 **First recorded:** 2026-10-05\
 **Scope:** Images attached to a question
 

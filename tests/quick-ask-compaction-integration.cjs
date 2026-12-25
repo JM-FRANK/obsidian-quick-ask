@@ -164,8 +164,8 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     await fixture.conversation.load(id);
     const before = JSON.stringify(fixture.sessionStore.records.get(id));
     assert.equal((await fixture.conversation.compactNow(id)).status, 'committed');
-    const body = mode === 'official' ? JSON.parse(fixture.compactRequests.at(-1).body)
-      : fixture.requests.map(request => JSON.parse(request.options.body)).find(request => isSummary(request));
+    assert.equal(fixture.compactRequests.length, 0);
+    const body = fixture.requests.map(request => JSON.parse(request.options.body)).find(request => isSummary(request));
     assert.match(JSON.stringify(body), /data:image/);
     assert.equal(JSON.stringify(fixture.sessionStore.records.get(id)).includes('data:image'), false);
     assert.equal(before.includes('data:image'), false);
@@ -926,12 +926,13 @@ test('compaction keeps file bodies already in the retained recent tail verbatim'
 
 
 for (const mode of ['official', 'fallback', 'chat-completions']) {
-  test(`${mode}: image inputs never reach compaction or post-checkpoint replay`, async () => {
+  test(`${mode}: image inputs reach compaction and leave post-checkpoint replay`, async () => {
     const bytes = Uint8Array.from([137,80,78,71,13,10,26,10,1]);
     const f = makeFixture({ settings: { protocol: mode === 'chat-completions' ? mode : 'responses' },
       official: mode === 'official' ? { output: [{ type: 'compaction', encrypted_content: 'encrypted-checkpoint' }] } : 'unsupported',
       imageSource: { stat: async () => ({ size: bytes.length }), readBinary: async () => bytes } });
     const id = await start(f);
+    await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
     assert.equal((await f.conversation.send(id, 'Inspect figure', { images: ['figure.png'] })).status, 'complete');
     assert.match(f.requests[0].options.body, /data:image/);
     for (let at = 0; at < 8; at++) {
@@ -940,7 +941,7 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     const compact = await f.conversation.compactNow(id);
     assert.equal(compact.status, 'committed');
     for (const request of [...f.requests.slice(1), ...f.compactRequests])
-      assert.equal(String(request.options?.body ?? request.body).includes('data:image'), false);
+      assert.match(String(request.options?.body ?? request.body), /data:image/);
     await f.conversation.load(id);
     await f.conversation.send(id, 'After compaction and reload');
     assert.equal(f.requests.at(-1).options.body.includes('data:image'), false);
@@ -1166,4 +1167,26 @@ for (const protocol of ['responses', 'chat-completions']) test(`${protocol}: a s
   assert.equal(effort(summary), 'low', 'the summary reads the cache the low turns wrote');
   await fixture.conversation.send(id, 'next');
   assert.equal(effort(JSON.parse(fixture.requests.at(-1).options.body)), 'high');
+});
+
+test('an image prefix goes directly to one summary with no provider compaction or persisted bytes', async () => {
+  const bytes = Uint8Array.of(137,80,78,71,13,10,26,10,1);
+  let reads = 0;
+  const f = makeFixture({ imageSource: { stat: async () => ({ size: bytes.length }), readBinary: async () => { reads++; return bytes; } } });
+  const id = await start(f);
+  await f.conversation.send(id, 'Inspect figure', { images: ['figure.png'] });
+  await f.conversation.send(id, 'long '.repeat(4000));
+  const before = reads;
+
+  const result = await f.conversation.compactNow(id);
+  assert.equal(result.status, 'committed');
+  assert.equal(result.checkpoint.mode, 'fallback');
+  assert.equal(f.compactRequests.length, 0);
+  assert.equal(f.requests.length, 3);
+  assert.equal(reads, before + 1);
+  assert.doesNotMatch(JSON.stringify(f.sessionStore.records.get(id)), /data:image/);
+  const summary = JSON.parse(f.requests.at(-1).options.body);
+  assert.ok(isSummary(summary));
+  const first = JSON.parse(f.requests[0].options.body).input;
+  assert.deepEqual(summary.input.slice(0, first.length), first);
 });

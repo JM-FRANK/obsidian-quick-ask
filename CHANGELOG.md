@@ -2,11 +2,21 @@
 
 ## 1.2.0 — Provider-neutral conversation format
 
+### Added
+
+- **Anthropic Messages** is a third request protocol, for Claude models on Anthropic's API or a relay that offers the same protocol. It streams reasoning, keeps file and image tools and uses prompt caching. A refusal without any text says that the model declined. There is a new **Anthropic** address preset.
+- **Switch protocols within a conversation.** The model menu lists the models of all your connections, and an idle conversation can move between Responses, Chat Completions and Anthropic Messages and back. The new model keeps your questions, answers, images, tool results and readable summaries. Reasoning and provider search records stay with the connection that produced them. If an earlier question cannot be carried over, the switch is refused and nothing changes.
+- With web search set to the model provider's search, Claude models on this protocol search in a separate request.
+- If the provider rejects earlier Claude reasoning after the conversation changed, Quick Ask drops that reasoning and sends the request once more.
+- Token usage lists **Cache writes** when the provider reports them.
+
 ### Changed
 
-- Conversations are saved in a new format that does not depend on the provider or request protocol. New conversations use it from the start. Older conversations are not rewritten when you open them, though Quick Ask may append recovery records after an interruption. A conversation upgrades when you send its first new question in 1.2, once the question passes the initial checks and is recorded, even if the provider then rejects it. Renaming, switching the model or role, withdrawing a question and manual compaction alone do not upgrade it.
+- New attachments and `get-image` results stay in the conversation for follow-ups. Requests allow up to 50 images and 18 MB of base64 image data. Changed, missing or excess older images leave permanent text notes, and their thumbnails show why.
+- Removed **Keep cached images**. If you had it off, restarting Obsidian now keeps your images. Deleting or clearing conversations removes unused cached images and preserves draft images.
+- Conversations are saved in a new format that does not depend on the provider or request protocol. New conversations use it from the start. Older conversations are not rewritten when you open them, though Quick Ask may append recovery records after an interruption. A conversation upgrades when you send its first new question in 1.2, once the question passes the initial checks and is recorded, even if the provider then rejects it. Renaming, switching the role or a model of the same protocol, withdrawing a question and manual compaction alone do not upgrade it. Switching to another protocol does.
 - Exporting Quick Ask data normally writes conversations in the new format without changing your local conversations. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Import accepts the old format, the new format and conversations that mix both.
-- Responses and Chat Completions conversation requests always use streaming (SSE). When Quick Ask falls back to Obsidian's network service, it now asks for a streamed answer there too and shows the answer once the whole stream has arrived. Stop ends the wait, but the service may still finish the request. Native Gemini search still runs without streaming.
+- Conversation requests always use streaming (SSE). When Quick Ask falls back to Obsidian's network service, it now asks for a streamed answer there too and shows the answer once the whole stream has arrived. Stop ends the wait, but the service may still finish the request. Native Gemini search still runs without streaming.
 - When the provider rejects a question because the context is too long, Quick Ask shows the provider’s message and keeps your question and Context for manual retry. Leaving the context window blank disables automatic compaction. Compact the context manually before retrying.
 - Token usage recognizes cache hits and cache reads reported by more providers and relays, including Gemini. Quick Ask keeps usage figures as reported for Responses and Chat Completions. Native Gemini search converts its usage fields to the Chat Completions format.
 - Generation requests to the official OpenAI API now share a prompt cache routing key per connection when its profile ID is available.
@@ -14,13 +24,18 @@
 ### Fixed
 
 - On Responses connections, a tool call that the model finished but that never ran, for example because you stopped the answer, the request failed or was cut off, or the model asked for a tool Quick Ask does not offer, is now kept with its outcome marked as unknown, so the model can call it again. If the tool has a step in the conversation, it shows as interrupted. Previously Responses could drop these calls or leave them without a matching result. Chat Completions already kept them.
+- An answer the model did not finish, for example because it reached the output limit, now says so below the text or in its process status.
+- Compaction no longer accepts a summary from a reply that asks to use a tool. It reports a failure and leaves the history as it was.
 - Quick Ask recognizes common token rate limit wording such as “TPM”, “per minute” and “in the last minute” to avoid unnecessary compaction. An explicit context overflow code takes priority over this wording.
 - On Responses connections, reasoning, answers and refusals that a provider sends only in the final stream event are now kept, as long as the stream identifies the output they belong to.
 
 ### Compatibility
 
+- 1.2.0-beta.1 opens conversations with retained images read-only.
+- Quick Ask 1.1.x and 1.2.0-beta.1 cannot open or continue conversations that started on Anthropic Messages.
+- Quick Ask 1.1.1, 1.1.2 and 1.2.0-beta.1 open a conversation that has switched protocols read-only. Do not use 1.1.0 with one.
 - Requires desktop Obsidian 1.13.7 or later.
-- Once you continue a conversation in 1.2, Quick Ask 1.1.1 and 1.1.2 open it read-only. They may show only part of the conversation. Deleting and exporting still work. Conversations you have not continued in 1.2 keep working normally in 1.1.x.
+- Once you continue a conversation in 1.2, Quick Ask 1.1.1 and 1.1.2 open it read-only. They may show only part of the conversation. Deleting and exporting still work. Conversations you have neither continued nor switched to another protocol in 1.2 keep working normally in 1.1.x.
 - Quick Ask 1.1.1 and 1.1.2 open conversations exported in the new format read-only.
 - Quick Ask 1.1.0 cannot protect upgraded conversations and can still add to them. 1.2 reads what 1.1.0 adds without damage, but may ignore a compaction that 1.1.0 made there and use the full history instead. Avoid using 1.1.0 with upgraded conversations.
 - The first request after a conversation upgrades may not reuse the provider's prompt cache.

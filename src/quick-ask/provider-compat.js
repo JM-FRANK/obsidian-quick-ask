@@ -1,6 +1,8 @@
 // Endpoint policy is separate from model-family search routing. A relay can
 // expose hosted tools without inheriting the official model's effort limits.
-const { BASE_URL_PRESETS } = require('./provider-profiles');
+const BASE_URL_PRESETS = Object.freeze({
+  OpenAI: 'https://api.openai.com/v1', DeepSeek: 'https://api.deepseek.com', Anthropic: 'https://api.anthropic.com/v1',
+});
 
 const webSearch = Object.freeze({ type: 'web_search' });
 const providers = {
@@ -12,6 +14,11 @@ const providers = {
     summaryOnly: true,
     searchModel: /^(?:openai\/)?(gpt-(4\.1|4o|5)(?:[.-]|$)|gpt-6(?:-astra|\.1-sol|\.2-(?:sol|astra))(?:$|-)|o[34](?:-|$))/,
     tool: webSearch,
+  },
+  anthropic: {
+    urls: [BASE_URL_PRESETS.Anthropic],
+    searchModel: /^(?:anthropic\/)?claude-/i,
+    tool: Object.freeze({ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }),
   },
   deepseek: {
     urls: [BASE_URL_PRESETS.DeepSeek, BASE_URL_PRESETS.DeepSeek + '/v1'],
@@ -49,7 +56,43 @@ function officialProvider(config) {
   return Object.values(providers).find(entry => entry.urls?.includes(url));
 }
 
+function isOfficialAnthropic(baseUrl) {
+  return baseUrl?.trim().replace(/\/+$/, '') === BASE_URL_PRESETS.Anthropic;
+}
+
+// Relays get the same wire parameters, but only the official endpoint
+// restricts the list in the effort picker.
+function anthropicModel(model = '') {
+  const id = String(model ?? '').replace(/^anthropic\//, '').replace(/-\d{8}$/, '');
+  const legacy = /^claude-(opus|sonnet|haiku)-4-5/.test(id);
+  const extended = /^claude-((fable|mythos)-5(-[12])?|opus-(5(-[56])?|4-[678])|sonnet-(5(-[56])?|4-6)|haiku-5-5)$/.test(id);
+  const required = /^claude-((opus|sonnet)-5-[56]$|(fable|mythos)-)/.test(id);
+  const noXhigh = /^claude-(opus|sonnet)-4-6$/.test(id);
+  return { legacy, required, noXhigh, maxTokens: legacy ? 64000 : extended ? 128000 : 32000 };
+}
+
+function anthropicParameters(model, effort, cap) {
+  const { maxTokens, legacy } = anthropicModel(model);
+  // Messages counts thinking against max_tokens. Only a fixed budget
+  // leaves a predictable amount of room for a capped answer.
+  const room = Number.isInteger(cap) && cap > 0 ? Math.min(cap, maxTokens) : maxTokens;
+  if (!effort) return { max_tokens: legacy ? room : maxTokens };
+  // The chosen level is sent as it is. A model that rejects it reports that,
+  // because replacing it would silently change the user's choice.
+  if (effort === 'none') return { max_tokens: room, thinking: { type: 'disabled' } };
+  if (legacy) {
+    const budget_tokens = { low: 1024, medium: 4096, high: 8192, xhigh: 16384, max: 32768 }[effort];
+    return { max_tokens: Math.min(maxTokens, budget_tokens + room), thinking: { type: 'enabled', budget_tokens } };
+  }
+  return { max_tokens: maxTokens, thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort } };
+}
+
 function knownModel(config) {
+  if (config?.protocol === 'anthropic-messages' && isOfficialAnthropic(config.baseUrl)) {
+    const { required, noXhigh } = anthropicModel(config.model);
+    return { efforts: ['none', 'low', 'medium', 'high', 'xhigh', 'max'].filter(level =>
+      !(required && level === 'none' || noXhigh && level === 'xhigh')) };
+  }
   const provider = officialProvider(config);
   const model = config?.model?.replace(/-\d{4}-\d{2}-\d{2}$/, '');
   return provider?.models?.includes(model) ? provider : null;
@@ -59,7 +102,8 @@ function isOfficialOpenAI(baseUrl) {
   return officialProvider({ baseUrl }) === providers.openai;
 }
 
-function generationBody({ body, baseUrl, providerProfileId }) {
+function generationBody({ body, baseUrl, providerProfileId, protocol }) {
+  if (protocol?.id === 'anthropic-messages') return body;
   if (typeof providerProfileId !== 'string' || !providerProfileId.trim() || !isOfficialOpenAI(baseUrl)) return body;
   return { ...body, prompt_cache_key: Array.from(providerProfileId).slice(0, 64).join('') };
 }
@@ -77,13 +121,17 @@ function serverSearch(config = {}) {
   const base = String(config.baseUrl ?? '').replace(/\/+$/, '');
   const model = String(config.model ?? '');
   const protocol = config.protocol ?? 'responses';
+  if (protocol === 'anthropic-messages') {
+    return providers.anthropic.searchModel.test(model)
+      ? { provider: 'anthropic', independent: true, tool: providers.anthropic.tool } : null;
+  }
   if (!['responses', 'chat-completions'].includes(protocol)) return null;
   // This exact base takes precedence even for third-party models. Unlike
   // official capability checks, search historically preserves URL case.
   if (protocol === 'responses' && base === providers.openrouter.searchBase)
     return { provider: 'openrouter', tool: providers.openrouter.tool };
   for (const [provider, entry] of Object.entries(providers)) {
-    if (!entry.searchModel?.test(model)) continue;
+    if (entry === providers.anthropic || !entry.searchModel?.test(model)) continue;
     if (entry.searchApi) return { ...entry.searchApi, provider, secretId: config.secretId ?? '', baseUrl: base };
     if (protocol === 'responses') return { provider, tool: entry.tool };
     if (entry.chatRoute) return { provider, ...entry.chatRoute(base) };
@@ -147,6 +195,8 @@ function inputUsage(usage) {
   return count(usage.promptTokenCount);
 }
 
+const cacheWriteUsage = usage => usage.cache_creation_input_tokens;
+
 function cachedInputTokens(usage) {
   return usage?.prompt_tokens_details?.cached_tokens
     ?? usage?.input_tokens_details?.cached_tokens
@@ -170,6 +220,7 @@ function outputUsage(usage) {
 function reasoningUsage(usage) {
   return usage.completion_tokens_details?.reasoning_tokens
     ?? usage.output_tokens_details?.reasoning_tokens
+    ?? usage.output_tokens_details?.thinking_tokens
     ?? usage.reasoning_tokens
     ?? usage.thoughtsTokenCount;
 }
@@ -188,7 +239,7 @@ function geminiChatUsage(usage) {
 }
 
 module.exports = {
-  knownModel, isOfficialOpenAI, generationBody, supportsEffortUpdates, usesOfficialCompaction, serverSearch, cachedInputTokens,
+  BASE_URL_PRESETS, anthropicParameters, isOfficialAnthropic, knownModel, isOfficialOpenAI, generationBody, supportsEffortUpdates, usesOfficialCompaction, serverSearch, cachedInputTokens, cacheWriteUsage,
   inputUsage, outputUsage, reasoningUsage, totalUsage, geminiChatUsage,
   chatCompat, responsesCompat, chatHistoryItem, chatSearchFields, geminiThinkingConfig: providers.google.thinkingConfig,
 };

@@ -1,10 +1,14 @@
+const { isOfficialAnthropic } = require('./provider-compat');
+const { requestHeaders } = require('./anthropic-messages');
 const { baseUrlError } = require('./settings');
 const { activeProvider, applyProviderAction } = require('./provider-profiles');
 
 async function discoverModels({ profile, apiKey, network, signal }) {
   if (baseUrlError(profile.baseUrl) || !apiKey?.trim()) throw new Error('providers.discoveryConfig');
-  const response = await network.request({ url: `${profile.baseUrl}/models`, method: 'GET',
-    headers: { Authorization: `Bearer ${apiKey}` }, signal });
+  const anthropic = isOfficialAnthropic(profile.baseUrl);
+  const url = profile.baseUrl.replace(/\/+$/, '') + (anthropic ? '/models?limit=1000' : '/models');
+  const headers = anthropic ? requestHeaders(apiKey) : { Authorization: `Bearer ${apiKey}` };
+  const response = await network.request({ url, method: 'GET', headers, signal });
   if (response.status < 200 || response.status >= 300) throw new Error('providers.discoveryFailed');
   let body;
   try { body = typeof response.json === 'function' ? await response.json() : response.json; }
@@ -16,7 +20,9 @@ async function discoverModels({ profile, apiKey, network, signal }) {
     const id = item.id.trim(); ids.add(id);
     const model = { id };
     // Only explicit metadata is used. A model ID never proves protocol support.
-    if (Number.isSafeInteger(item.context_window) && item.context_window > 16384) model.contextWindowTokens = item.context_window;
+    if (anthropic) model.protocol = 'anthropic-messages';
+    const capacity = anthropic ? item.max_input_tokens : item.context_window;
+    if (Number.isSafeInteger(capacity) && capacity > 16384) model.contextWindowTokens = capacity;
     models.push(model);
   }
   return models.sort((a, b) => a.id.localeCompare(b.id));

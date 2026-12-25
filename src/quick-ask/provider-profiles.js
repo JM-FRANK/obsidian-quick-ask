@@ -1,9 +1,10 @@
 // Connection profiles are separate from system-prompt profiles. This module is
 // pure data; credentials are represented exclusively by SecretStorage names.
 const { REASONING_LEVELS, normalizeHiddenReasoningEfforts } = require('./reasoning');
-const BASE_URL_PRESETS = Object.freeze({ OpenAI: 'https://api.openai.com/v1', DeepSeek: 'https://api.deepseek.com' });
+const { BASE_URL_PRESETS, isOfficialAnthropic } = require('./provider-compat');
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 200000;
 const DEFAULT_PROVIDER_ID = 'default';
+const PROTOCOL_NAMES = { responses: 'Responses', 'chat-completions': 'Chat Completions', 'anthropic-messages': 'Anthropic Messages' };
 const normalizeSearchMode = value => value === 'independent' ? 'independent' : 'mixed';
 const CONNECTION_FIELDS = ['baseUrl', 'secretId', 'protocol', 'model', 'contextWindowTokens'];
 const cleanUrl = value => typeof value === 'string' ? value.trim().replace(/\/+$/, '') : '';
@@ -62,6 +63,7 @@ function applyProviderAction(saved, action) {
   const catalog = normalizeProviderProfiles(saved);
   const profiles = catalog.providerProfiles;
   const profile = profiles.find(item => item.id === action.id);
+  const wasAnthropic = isOfficialAnthropic(profile?.baseUrl);
   if (action.type === 'add' || action.type === 'rename') {
     const name = String(action.name ?? '').trim();
     if (!name || profiles.some(item => item.id !== (action.type === 'rename' ? action.id : null)
@@ -123,6 +125,11 @@ function applyProviderAction(saved, action) {
       }
     } else throw new Error('providers.missing');
   }
+  if (['connection', 'base-url-preset', 'discovered', 'model-delete'].includes(action.type)) {
+    const unnamed = profile.models.find(model => !model.id);
+    if (unnamed && isOfficialAnthropic(profile.baseUrl)) unnamed.protocol = 'anthropic-messages';
+    else if (wasAnthropic && unnamed?.protocol === 'anthropic-messages') unnamed.protocol = modelConfig().protocol;
+  }
   return providerValues(catalog);
 }
 
@@ -163,4 +170,4 @@ function providerSearchMode(config, saved) {
   return providerForConnection(config, saved)?.searchMode ?? normalizeSearchMode(config?.providerSearchMode);
 }
 
-module.exports = { BASE_URL_PRESETS, normalizeSearchMode, providerForConnection, providerSearchMode, DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_PROVIDER_ID, CONNECTION_FIELDS, normalizeProviderProfiles, activeProvider, selectedModel, providerValues, applyProviderAction, providerPatch };
+module.exports = { PROTOCOL_NAMES, BASE_URL_PRESETS, normalizeSearchMode, providerForConnection, providerSearchMode, DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_PROVIDER_ID, CONNECTION_FIELDS, normalizeProviderProfiles, activeProvider, selectedModel, providerValues, applyProviderAction, providerPatch };

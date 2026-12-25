@@ -7,7 +7,7 @@
 
 const { estimateTokenCount } = require("tokenx");
 const { inputUsage, withoutImageBytes } = require('./occupancy');
-const { cachedInputTokens, outputUsage, totalUsage, reasoningUsage } = require("./provider-compat");
+const { cachedInputTokens, cacheWriteUsage, outputUsage, totalUsage, reasoningUsage } = require("./provider-compat");
 
 const STRUCTURAL_OVERHEAD_TOKENS = 4;
 const ROLE_OVERHEAD_TOKENS = 4;
@@ -23,7 +23,8 @@ function estimateText(text) {
 function estimateItem(item) {
   if (!item || typeof item !== "object") return 0;
   item = withoutImageBytes(item);
-  if ((typeof item.role === "string" && !item.type) || item.function) {
+  if ((typeof item.role === "string" && !item.type) || item.function || item.input_schema
+      || item.type === "anthropic_message" || item.type === "anthropic_tool_result") {
     return STRUCTURAL_OVERHEAD_TOKENS + ROLE_OVERHEAD_TOKENS + estimateText(JSON.stringify(item));
   }
   let tokens = STRUCTURAL_OVERHEAD_TOKENS + ROLE_OVERHEAD_TOKENS;
@@ -152,6 +153,7 @@ function createTurnUsage() {
       // A nested detail counts as reported only when every attempt carries it,
       // and cached input is a detail of input rather than an extra input.
       if (reports(cachedInputTokens)) totals.cachedInput = sum(cachedInputTokens);
+      if (reports(cacheWriteUsage)) totals.cacheWrite = sum(cacheWriteUsage);
       if (reports(reasoningUsage)) totals.reasoning = sum(reasoningUsage);
       return totals;
     },

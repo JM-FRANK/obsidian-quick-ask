@@ -116,8 +116,8 @@ function responsesUserMessage(text) {
   return responsesInputMessage("user", text);
 }
 
-function responsesAssistantMessage(text) {
-  return { type: "message", role: "assistant", content: [{ type: "output_text", text }] };
+function responsesAssistantMessage(text, phase) {
+  return { type: "message", role: "assistant", ...(phase && { phase }), content: [{ type: "output_text", text }] };
 }
 
 function responsesFunctionCallItem({ id, callId, name, arguments: args } = {}) {
@@ -1075,6 +1075,7 @@ function attemptResultFrom(state, { status, error, attempts, nonStreaming }) {
     output: state.terminalOutput ?? state.wire?.partialOutput?.(state) ?? null,
     usage: state.terminalUsage ?? state.usage,
     usageSamples: state.usageSamples,
+    ...(state.searchEvidence && { searchEvidence: state.searchEvidence }),
     ...(state.reasoningRemovals && { reasoningRemovals: state.reasoningRemovals }),
     accepted: state.accepted,
     attempts,
@@ -1359,6 +1360,7 @@ function waitForDelay(scheduler, signal, milliseconds) {
 // terminal event has been folded, so an interrupted attempt yields none.
 const RESPONSES_WIRE = Object.freeze({
   id: "responses",
+  historyCalls: (calls, messages) => [...messages, ...calls.map(responsesFunctionCallItem)],
   createUrl: responsesCreateUrl,
   streamBodyExtras: Object.freeze({}),
   handleFrame,

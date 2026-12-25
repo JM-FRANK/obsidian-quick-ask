@@ -44,7 +44,7 @@
 
 ### 自己的模型，自己的问法
 
-保存多组连接，支持 Responses 和 Chat Completions 两种协议。选择**文献阅读**、**学习出题**或自定义提示词作为角色，之后还能在会话顶部切换角色、模型和思考程度。
+保存多组连接，支持 Responses、Chat Completions 和 Anthropic Messages 三种协议。选择**文献阅读**、**学习出题**或自定义提示词作为角色，之后还能在会话顶部切换角色、模型和思考程度。
 
 <p align="center">
   <img src="assets/model-and-role.png" width="720" alt="会话顶部用于选择角色、模型和思考程度的菜单。" />

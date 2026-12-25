@@ -3,7 +3,9 @@ const { createProfileManager, normalizeProfiles, activeProfile, profileName } = 
 const { REASONING_LEVELS } = require("./reasoning");
 const { createQuickAskEnvironment } = require("./environment");
 const { normalizeQuickAskSettings, sessionContextWindow } = require("./settings");
-const { QuickAskSessionStore, parseLog, replayRecords, portableLog, isSupportedSession, hasUnknownSchema } = require("./sessions");
+const { QuickAskSessionStore, parseLog, replayRecords, portableLog, isSupportedSession, isWritableSession, hasUnknownSchema } = require("./sessions");
+const { protocolFor } = require("./protocol");
+const { sourceConfig } = require("./session-format");
 const { Plugin, ItemView, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
 const { createConversation } = require("./conversation");
@@ -14,6 +16,7 @@ const { createQuickAskDragExtension, createCaptureHolder } = require("./drag-sou
 const { registerSelectionExploration } = require("./selection-entry");
 const { addExploration, createPendingContext, derivePendingView, removeExplorations } = require("./pending-context");
 const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, prepareExploration } = require("./selection-transfer");
+const { imageMime } = require("./images");
 const { t } = require("./i18n");
 const { createSessionActionQueue } = require("./session-navigation");
 const { createProviderManager } = require('./model-discovery');
@@ -40,6 +43,28 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+// Remote IDs are local to their issuing connection. Include withdrawn turns
+// for deletion, but never trust the preview of an unsupported log.
+function storedResponses(log) {
+  const trusted = isWritableSession(log);
+  const turns = new Map(), responses = [];
+  let current = log.header?.config, skipped = 0;
+  for (const { kind, payload } of log.records ?? []) {
+    if (trusted && kind === "session/configured") current = payload.config;
+    if (trusted && kind === "turn/started") turns.set(payload.turnId, payload.config ?? current);
+    if (kind !== "turn/response-created" || payload?.stored === false || typeof payload?.responseId !== "string" || !payload.responseId) continue;
+    if (!trusted) { skipped++; continue; }
+    // The oldest logs can contain a response before any turn or edit.
+    const producer = !turns.size && current === log.header.config ? current : turns.get(payload.turnId);
+    if (!producer) { skipped++; continue; }
+    const config = sourceConfig(log.header, producer);
+    if (!protocolFor(config).storedResponses) continue;
+    if (!config.baseUrl) { skipped++; continue; }
+    responses.push({ config, responseId: payload.responseId, turnId: payload.turnId });
+  }
+  return { responses, skipped };
+}
+
 function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowDocuments, moduleVersions = {}, composerFactory = null }) {
   const settings = () => getSettings() ?? {};
   const viewType = quickAskViewType(plugin.manifest?.id);
@@ -47,7 +72,6 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   const environment = createQuickAskEnvironment(plugin, {
     getLanguage: () => settings().language ?? "en",
     viewType,
-    getKeepCachedImages: () => normalizeQuickAskSettings(settings().quickAsk).keepCachedImages,
     canNetwork: () => registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() }),
   });
   let displayedProfile = JSON.stringify(activeProfile(settings().quickAsk));
@@ -106,6 +130,16 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   const drafts = new Map();
   const sessionActions = createSessionActionQueue();
 
+  function cleanupImages(deleted, deletedDraft) {
+    const views = () => [...require("./view").openViews].filter(view => view.getSettings === settings);
+    return require("./image-cleanup").cleanupImages({
+      store: sessionStore, deleted, deletedDraft, drafts,
+      busy: () => conversation.runningTurns() > 0 || views().some(view => view.imageImports || view.sendReservations?.size),
+      openDrafts: () => views().flatMap(view => deleted && view.activeSessionId === deleted.header.sessionId
+        ? [] : [view.captureDraft(), ...view.messages.filter(entry => entry.retry).map(entry => entry.retry)]),
+    });
+  }
+
   function openSessionId() {
     return plugin.app.workspace.getLeavesOfType(viewType).length ? sessionStore.index?.activeSessionId ?? null : null;
   }
@@ -126,7 +160,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
           try { records = replayRecords(parsed); } catch { return null; }
           const plan = explorationSessionPlan({ records }, selection, settings().quickAsk);
           if (plan.adopt) {
-            const outcome = adoptionFallback(await conversation.configure(sessionId, plan.patch));
+            const outcome = adoptionFallback(await conversation.configure(sessionId, plan.patch, { sameProtocol: true }));
             if (outcome === "failed") return null;
             if (outcome === "new-session") sessionId = null;
             else if (outcome === "adopted") conversation.setReasoningEffort(sessionId, plan.patch.reasoningEffort);
@@ -190,6 +224,13 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   // callback performs no network work and no Vault search.
   function registerVaultTracking(owner) {
     const on = (name, listener) => owner.registerEvent(plugin.app.vault.on(name, listener));
+    // Sent images in open conversations follow their files.
+    const refreshImages = (file, oldPath) => {
+      if (!imageMime(file?.path) && !imageMime(oldPath)) return;
+      const { openViews } = require("./view");
+      for (const view of openViews) if (view.getSettings === settings) view.refreshImages({ path: file?.path, oldPath, size: file?.stat?.size });
+    };
+    for (const name of ["create", "modify", "rename", "delete"]) on(name, refreshImages);
     on("modify", (file) => {
       const path = file?.path;
       if (typeof path !== "string") return;
@@ -261,7 +302,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       sessionActions,
       captureHolder,
       explorationDrag,
-      retrieveResponse: (sessionId, responseId) => integration.retrieveResponse(sessionId, responseId),
+      retrieveResponse: (sessionId, responseId, turnId) => integration.retrieveResponse(sessionId, responseId, turnId),
       deleteSessionData: (sessionId) => integration.deleteSession(sessionId),
       onSessionShown: () => selectionExploration?.sessionsChanged(),
       // The ring and panels read the active session's own snapshot, never the
@@ -513,37 +554,35 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       await conversation.stop(sessionId);
       await conversation.waitForTurn(sessionId);
       const parsed = await sessionStore.readLog(sessionId);
-      const responseIds = (parsed.records ?? [])
-        .filter((record) => record.kind === "turn/response-created" && record.payload?.stored !== false && typeof record.payload?.responseId === "string")
-        .map((record) => record.payload.responseId);
-      const config = parsed.header?.config ?? {};
-      let remoteFailures = 0;
-      if ((config.protocol ?? "responses") === "responses" && responseIds.length > 0 && config.baseUrl) {
-        for (const responseId of responseIds) {
-          const result = await requestResponseDeletion({
-            network: environment.network,
-            baseUrl: config.baseUrl,
-            apiKey: environment.secrets.resolve(config.secretId),
-            responseId,
-          });
-          if (!result.ok) remoteFailures += 1;
-        }
+      const { responses, skipped } = storedResponses(parsed);
+      let remoteFailures = skipped;
+      for (const { config, responseId } of responses) {
+        const result = await requestResponseDeletion({
+          network: environment.network,
+          baseUrl: config.baseUrl,
+          apiKey: environment.secrets.resolve(config.secretId),
+          responseId,
+        });
+        if (!result.ok) remoteFailures += 1;
       }
       await sessionStore.delete(sessionId);
       selectionExploration?.forgetSession(sessionId);
       trackers.delete(sessionId);
+      const deletedDraft = drafts.get(sessionId);
       drafts.delete(sessionId);
       conversation.forget(sessionId);
+      await cleanupImages(parsed, deletedDraft);
       // A remote failure never blocks local deletion, but the user is told that
       // provider-retained data may remain.
       if (remoteFailures > 0) environment.ui.notice(t(settings(), "sidebar.remoteDeleteFailed"));
       return { status: "deleted", remoteFailures };
     },
     // Restart recovery retrieves a stored pending Response for its session.
-    retrieveResponse: async (sessionId, responseId) => {
+    retrieveResponse: async (sessionId, responseId, turnId) => {
       const parsed = await sessionStore.readLog(sessionId);
-      const config = parsed.header?.config ?? {};
-      if (!config.baseUrl || (config.protocol ?? "responses") !== "responses") return null;
+      const matches = storedResponses(parsed).responses.filter(r => r.responseId === responseId && (turnId == null || turnId === r.turnId));
+      if (matches.length !== 1) return null;
+      const { config } = matches[0];
       return requestResponseRetrieval({
         network: environment.network,
         baseUrl: config.baseUrl,
@@ -562,6 +601,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       // Drop the in-memory index so the next access rebuilds from an empty
       // sessions directory instead of returning deleted sessions.
       sessionStore.index = null;
+      await cleanupImages();
       return { status: "cleared", ...result };
     },
     // The clipboard is a ui capability, never read from a global.

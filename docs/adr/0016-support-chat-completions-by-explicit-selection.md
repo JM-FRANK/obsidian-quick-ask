@@ -1,8 +1,8 @@
-# ADR 0016 — A fixed request protocol for each session
+# ADR 0016 — Explicit selection of the request protocol
 
-**Status:** Accepted · [ADR 0024](0024-edit-session-history-and-request-configuration.md) later allowed role and model changes within the same protocol\
+**Status:** Accepted · [ADR 0024](0024-edit-session-history-and-request-configuration.md) later allowed role and model changes. [ADR 0030](0030-speak-anthropic-messages-natively.md) added Anthropic Messages. [ADR 0031](0031-switch-protocols-within-a-session.md) replaced the fixed session protocol; explicit selection remains\
 **First recorded:** 2026-09-13\
-**Scope:** Responses and Chat Completions sessions with protocol-native history
+**Scope:** Responses and Chat Completions requests
 
 ## Context
 
@@ -15,9 +15,11 @@ Trying both can incur a second charge.
 ## Decision
 
 Default to Responses and use Chat Completions only when explicitly
-selected. Save the protocol at session creation and keep it through
-retries, export, import and changes to global settings. Never probe for
-a protocol or switch after an error.
+selected. Save the protocol with the session's configuration and keep it
+through retries, export, import and changes to global settings. It changes
+only when the user selects a connection that uses another protocol
+([ADR 0031](0031-switch-protocols-within-a-session.md)). Never probe for a
+protocol or switch after an error.
 
 Store conversation items in the form produced by their protocol. Share
 retry, idle timeout, cancellation, stream framing and failure handling.
@@ -33,10 +35,11 @@ history. No conversion is required when an existing session opens.
 
 Chat Completions uses local replay and structured summaries. Quick Ask
 does not opt into remote Chat storage or use Responses endpoints for
-counting, compaction or recovery in a Chat session. Switching protocols
-requires a separate session.
+counting, compaction or recovery on a Chat connection. A session can
+switch protocols while idle
+([ADR 0031](0031-switch-protocols-within-a-session.md)).
 
-A session's protocol determines how to replay its history. An individual
+The protocol in use determines how history is sent. An individual
 operation can still use a provider-specific endpoint. When Chat gained
 provider search on 2026-10-18, for example, the Gemini adapter could send
 a native search request while preserving the Chat message and its native

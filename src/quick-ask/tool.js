@@ -104,6 +104,8 @@ function createToolExecutor({
         const prepared = await images.readForSend([path]);
         if (signal?.aborted) return failure('Image read cancelled.', path);
         if (prepared?.length !== 1 || prepared[0]?.path !== path) return failure(imageReadFailure({ code: 'IMAGE_MISSING' }), path);
+        if (question.imageTurn && !question.imageTurn.accept(call, prepared[0]))
+          return failure('Image read failed. This question would exceed 50 images or 18 MB of base64 image data.', path);
         question.imageAllowlist.add(path);
         return { ok: true, image: true, path, imagePaths: [path], output: `Image read: ${path}.` };
       } catch (error) {

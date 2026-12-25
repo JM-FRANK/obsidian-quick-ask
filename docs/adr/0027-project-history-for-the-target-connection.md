@@ -1,8 +1,8 @@
 # ADR 0027 — Connection-specific history at request time
 
-**Status:** Accepted · Revises the timing of history conversion in [ADR 0024](0024-edit-session-history-and-request-configuration.md)\
+**Status:** Accepted · Revises the timing of history conversion in [ADR 0024](0024-edit-session-history-and-request-configuration.md). [ADR 0031](0031-switch-protocols-within-a-session.md) extends it across protocols\
 **First recorded:** 2026-12-09\
-**Scope:** Same-protocol connection changes from Quick Ask 1.1.1 onward
+**Scope:** Connection changes from Quick Ask 1.1.1 onward, across protocols from 1.2.0
 
 ## Context
 
@@ -20,8 +20,8 @@ The original log still held those items.
 ## Decision
 
 Keep the recorded items in memory with the connection that produced
-each one. Within the session's fixed protocol, a change to the model,
-base URL or named credential reference changes the connection.
+each one. A change to the protocol, model, base URL or named credential
+reference changes the connection.
 
 At selection time, validate the full effective history, including any
 prefix hidden by compaction. Reject malformed message structures and

@@ -211,3 +211,57 @@ test('an empty or malformed successful compact response never becomes a replacem
     assert.equal(result.error.code, 'PROTOCOL');
   }
 });
+
+test('compaction accepts a new call once that id is answered, including historical result orders', () => {
+  const pair = [call('a'), callOutput('a')];
+  assert.equal(isStructurallyBalanced([...pair, ...pair]), true);
+  assert.equal(isStructurallyBalanced([...pair, callOutput('a')]), true);
+  assert.equal(isStructurallyBalanced([call('a'), call('a'), callOutput('a')]), false);
+  assert.equal(isStructurallyBalanced([call('a'), call('b'), callOutput('a'), ...pair, callOutput('b')]), true);
+  const batch = [call('a'), call('b'), callOutput('a'), message('between', 'assistant'), callOutput('b')];
+  assert.equal(isStructurallyBalanced(batch), true);
+  assert.equal(isStructurallyBalanced(batch.slice(0, -1)), false);
+  const items = [message('old'), ...batch, message('new')];
+  assert.equal(selectCompactionRange({ items, retained: items.slice(-2) }).to, 0);
+});
+
+test('parallel Responses calls, trailing commentary and results stay on one side of the cut', () => {
+  const batch = [call('a'), call('b'), message('progress', 'assistant'), callOutput('a'), callOutput('b')];
+  const items = [message('old'), ...batch, message('new')];
+  const tail = chooseRetainedTail({ items, capacityTokens: 100000 });
+  assert.deepEqual(tail.items, items);
+  assert.equal(tail.tokens, measureItems(items));
+  for (let i = 2; i <= batch.length; i++) {
+    const range = selectCompactionRange({ items, retained: items.slice(i) });
+    assert.equal(range.balanced, true);
+    assert.deepEqual(range.items, items.slice(0, 1));
+  }
+});
+
+// Inclusive range ends measured with f3578a9 for the same four turns.
+// One call per turn, no parallel calls or over-budget Chat tails.
+for (const [protocol, ends] of [
+  ['responses',          [6, 4, 0, 11, 11]],
+  ['chat-completions',   [8, 6, 4, 11, 11]],
+  ['anthropic-messages', [8, 7, 4,  0, 11]],
+]) test(protocol + ' retains the single-protocol serial compaction ranges', () => {
+  const wire = require('../src/quick-ask/protocol').protocolFor({ protocol });
+  const items = [];
+  for (let i = 1; i <= 4; i++) {
+    const id = 'c' + i, name = 'read';
+    items.push(wire.userMessage('question '.repeat(i * 60)));
+    if (protocol === 'chat-completions') items.push({ role: 'assistant', content: null,
+      tool_calls: [{ id, type: 'function', function: { name, arguments: '{}' } }] });
+    if (protocol === 'anthropic-messages') items.push({ type: 'anthropic_message', role: 'assistant',
+      content: [{ type: 'tool_use', id, name, input: {} }] });
+    items.push(...wire.toolContinuationItems({ calls: [{ callId: id, name, arguments: '{}' }],
+      outputs: ['fact '.repeat(i * 30)] }), wire.assistantMessage('answer '.repeat(i * 25)));
+  }
+  for (const [i, capacityTokens] of [6000, 7000, 8000, 10000, 24000].entries()) {
+    const tail = chooseRetainedTail({ items, capacityTokens });
+    const range = selectCompactionRange({ items, retained: tail.items });
+    assert.equal(range.balanced, true);
+    assert.deepEqual(range.items, items.slice(0, ends[i] + 1));
+    assert.equal(range.to, ends[i]);
+  }
+});

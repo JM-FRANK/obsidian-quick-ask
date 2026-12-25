@@ -1,4 +1,4 @@
-const { BASE_URL_PRESETS, activeProvider, selectedModel } = require('./provider-profiles');
+const { PROTOCOL_NAMES, BASE_URL_PRESETS, activeProvider, selectedModel } = require('./provider-profiles');
 const { REASONING_LEVELS, visibleReasoningEfforts } = require('./reasoning');
 const { contextWindowControlTokens, validContextWindowControl, quickAskControlValue } = require('./settings-controls');
 const { baseUrlError, normalizeBaseUrl } = require('./settings');
@@ -266,7 +266,7 @@ function providerSettings(host, SecretComponent) {
       let input;
       setting.addDropdown(control => {
         input = control;
-        control.addOption('responses', 'Responses').addOption('chat-completions', 'Chat Completions');
+        for (const [value, label] of Object.entries(PROTOCOL_NAMES)) control.addOption(value, label);
         control.onChange(protocol => { void run({ type: 'model-edit', id: profile().id, modelId: profile().selectedModelId, patch: { protocol } }); });
       });
       watch(setting, () => input.setValue(selectedModel(profile()).protocol));

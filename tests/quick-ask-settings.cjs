@@ -170,7 +170,7 @@ test('settings that leave the machine carry the secret reference only, never a v
   }
   assert.equal(JSON.stringify(redacted).includes('sk-live-secret-value'), false);
   assert.deepEqual(Object.keys(redacted).sort(), [
-    'activeProviderProfileId', 'activeSystemProfileId', 'baseUrl', 'contextWindowTokens', 'display', 'enable', 'initialProfilesVersion', 'keepCachedImages', 'model', 'preservedCopy', 'protocol', 'providerProfiles', 'secretId', 'selectionAskButton', 'selectionCloseReturnsToNote', 'systemProfiles', 'systemPrompt', 'toolConcurrency', 'webSearch',
+    'activeProviderProfileId', 'activeSystemProfileId', 'baseUrl', 'contextWindowTokens', 'display', 'enable', 'initialProfilesVersion', 'model', 'preservedCopy', 'protocol', 'providerProfiles', 'secretId', 'selectionAskButton', 'selectionCloseReturnsToNote', 'systemProfiles', 'systemPrompt', 'toolConcurrency', 'webSearch',
   ]);
 });
 
@@ -227,13 +227,13 @@ test('context capacity uses decimal K controls without migrating session snapsho
 });
 
 
-test('image cache retention is global, defaults on, and accepts a false patch', () => {
+test('the retired image cache toggle no longer affects settings or exports', () => {
   const { applyQuickAskPatch } = require('../src/quick-ask/settings');
   const values = normalizeQuickAskSettings({});
-  assert.equal(values.keepCachedImages, true);
+  assert.equal(values.keepCachedImages, undefined);
   applyQuickAskPatch(values, { keepCachedImages: false });
-  assert.equal(values.keepCachedImages, false);
-  assert.equal(normalizeQuickAskSettings(values).keepCachedImages, false);
+  assert.equal(values.keepCachedImages, undefined);
+  assert.equal(normalizeQuickAskSettings({ keepCachedImages: false }).keepCachedImages, undefined);
   assert.equal(sessionConfigSnapshot(values).keepCachedImages, undefined);
 });
 

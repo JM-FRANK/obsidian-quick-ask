@@ -1,7 +1,6 @@
 const { imagePaths } = require('./images');
-const { isToolOutput, toolOutputId } = require('./protocol');
+const { isToolOutput, toolOutputId, callsFromItem } = require('./protocol');
 const { responsesFunctionCallsFrom } = require('./transport');
-const { functionCallsFrom } = require('./chat-completions');
 const { normalizeSources } = require('./web-search');
 
 // Model-facing recovery result. The UI uses its existing interrupted label.
@@ -109,7 +108,7 @@ function toolHistory(records = [], { runningTurnIds = new Set() } = {}) {
     }
     if (record.kind === 'item/output') {
       const item = payload.item;
-      const calls = !item?.type && item?.role === 'assistant' ? functionCallsFrom([item]) : responsesFunctionCallsFrom([item]);
+      const calls = item?.type === 'function_call' ? responsesFunctionCallsFrom([item]) : callsFromItem(item);
       for (const call of calls) {
         if (TOOL_NAMES.has(call.name)) callFor(call, 'legacy-local', index);
       }

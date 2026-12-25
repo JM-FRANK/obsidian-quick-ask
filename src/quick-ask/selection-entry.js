@@ -129,8 +129,9 @@ function registerSelectionExploration(owner, {
   function sidebarMessage(doc, selection) {
     if (!sidebar) return null;
     const { range } = selection;
-    const body = asElement(range.startContainer)?.closest(".scholar-quick-ask-message-body");
-    if (!body?.contains(range.endContainer)) return null;
+    const message = asElement(range.startContainer)?.closest(".scholar-quick-ask-message-body");
+    const body = message?.querySelector(":scope > .scholar-quick-ask-answer-text") ?? message;
+    if (!body?.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
     const messageKey = body.closest("[data-quick-ask-message-key]")?.getAttribute("data-quick-ask-message-key");
     const view = messageKey && sidebarViews(doc).find(candidate => candidate.containerEl.contains(body));
     const sessionId = view && shownSession(view);

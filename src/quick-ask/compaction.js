@@ -11,7 +11,6 @@ const { isUserMessage, callsFromItem, isToolOutput, toolOutputId } = require("./
 const { estimateItems, estimateText } = require("./tokens");
 const {
   responsesCompactUrl, responsesInputTokensUrl, responsesResponseUrl,
-  isResponsesFunctionCall, isResponsesFunctionCallOutput,
   isResponsesMessage, responsesMessageText, responsesInputTokenCount,
 } = require("./transport");
 
@@ -100,29 +99,22 @@ function chooseRetainedTail({ items = [], capacityTokens = 0 } = {}) {
   // summary, and the reintroduced file references, so none of
   // those is subtracted here.
   const budget = Math.max(0, Math.floor(capacityTokens * RETAIN_RATIO));
-  const tail = [];
-  let used = 0;
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    const size = estimateItems([item]);
-    // A function call is never separated from its output: take the pair, or
-    // neither.
-    if (isResponsesFunctionCallOutput(item)) {
-      const call = items[index - 1];
-      const pairSize = size + (isResponsesFunctionCall(call) ? estimateItems([call]) : 0);
-      if (used + pairSize > budget && tail.length > 0) break;
-      tail.unshift(item);
-      if (isResponsesFunctionCall(call)) tail.unshift(call);
-      used += pairSize;
-      index -= isResponsesFunctionCall(call) ? 1 : 0;
-      continue;
+  let start = items.length, used = 0;
+  while (start > 0) {
+    let from = start - 1;
+    // A parallel batch can span several call items and trailing commentary.
+    // Measure it in source order, before converting to another protocol.
+    if (isToolOutput(items[from])) {
+      while (from > 0 && isToolOutput(items[from - 1])) from--;
+      let remaining = start - from;
+      while (remaining > 0 && from > 0) remaining -= callsFromItem(items[--from]).length;
     }
-    if (isResponsesFunctionCall(item)) continue; // handled with its output
-    if (used + size > budget && tail.length > 0) break;
-    tail.unshift(item);
+    const size = estimateItems(items.slice(from, start));
+    if (used + size > budget && start < items.length) break;
     used += size;
+    start = from;
   }
-  return { items: tail, tokens: used, budget };
+  return { items: items.slice(start), tokens: used, budget };
 }
 
 // Select the compactable older prefix: everything before the retained tail.
@@ -143,15 +135,10 @@ function selectCompactionRange({ items = [], retained = [] } = {}) {
   // stays retained, so it never enters the compacted prefix; a prefix the
   // budget already chose is never shrunk.
   split = split === 0 ? minimumRetained : Math.min(split, minimumRetained);
-  // A native Chat Completions assistant message may call several tools.
-  // Move the split before the whole batch rather than leave orphaned outputs.
-  if (items.some(item => item?.role === "tool")) {
-    while (split > 0 && !isStructurallyBalanced(items.slice(0, split))) split--;
-  }
+  const end = balancedPrefix(items, split);
+  if (end >= 0) split = end;
   const older = items.slice(0, split);
-  const range = { from: 0, to: older.length - 1, items: older, retainedFrom: split };
-  range.balanced = isStructurallyBalanced(older);
-  return range;
+  return { from: 0, to: split - 1, items: older, retainedFrom: split, balanced: end >= 0 };
 }
 
 // The index where the newest complete user turn begins: its user message plus
@@ -164,22 +151,30 @@ function newestTurnStart(items) {
   return Math.max(0, items.length - 1);
 }
 
-// A range is balanced when every function call has its output and no output is
-// orphaned.
-function isStructurallyBalanced(items) {
-  const calls = new Map();
-  for (const item of items) {
-    for (const call of callsFromItem(item)) {
-      if (!call.callId || calls.has(call.callId)) return false;
-      calls.set(call.callId, false);
+// Older checkpoints can include interleaved calls, commentary and repeated
+// results. Only unanswered calls prevent a cut.
+function balancedPrefix(items, limit) {
+  const seen = new Set(), pending = new Set();
+  let end = 0;
+  for (let i = 0; i < limit; i++) {
+    const item = items[i];
+    for (const { callId } of callsFromItem(item)) {
+      if (pending.has(callId)) return -1;
+      seen.add(callId);
+      pending.add(callId);
     }
     if (isToolOutput(item)) {
-      const key = toolOutputId(item);
-      if (!calls.has(key)) return false;
-      calls.set(key, true);
+      const id = toolOutputId(item);
+      if (!seen.has(id)) return -1;
+      pending.delete(id);
     }
+    if (!pending.size) end = i + 1;
   }
-  return [...calls.values()].every(Boolean);
+  return end;
+}
+
+function isStructurallyBalanced(items) {
+  return balancedPrefix(items, items.length) === items.length;
 }
 
 // The shrink gate: a replacement is rejected when it would not actually be

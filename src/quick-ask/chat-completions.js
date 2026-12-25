@@ -27,6 +27,13 @@ function functionCallsFrom(output) {
 function toolContinuationItems({ calls, outputs }) {
   return calls.map((call, index) => ({ role: "tool", tool_call_id: call.callId, content: outputs[index] ?? "" }));
 }
+function historyCalls(calls, messages) {
+  if (calls.some(call => !/^[a-zA-Z0-9_-]{1,64}$/.test(call.name))) throw new Error("HISTORY_INCOMPATIBLE");
+  const content = messages.map(message => message.content).join("\n\n") || null;
+  return [{ role: "assistant", content, tool_calls: calls.map(call => ({
+    id: call.callId, type: "function", function: { name: call.name, arguments: call.arguments },
+  })) }];
+}
 function protocolError(message) { throw { kind: "protocol", message }; }
 function accept(state, payload, emit) {
   if (state.chatCreated) return;
@@ -148,6 +155,7 @@ const CHAT_STREAM_BODY_EXTRAS = Object.freeze({
 });
 const chatWire = Object.freeze({
   id: "chat-completions",
+  historyCalls,
   createUrl: baseUrl => `${baseUrl}${CHAT_COMPLETIONS_PATH}`,
   streamBodyExtras: CHAT_STREAM_BODY_EXTRAS,
   handleFrame,

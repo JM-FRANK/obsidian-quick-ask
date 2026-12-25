@@ -74,7 +74,6 @@ function stripTrailingSlashes(value) {
 function defaultQuickAskSettings() {
   return {
     enable: true,
-    keepCachedImages: true,
     selectionAskButton: false,
     selectionCloseReturnsToNote: false,
     selectionExportOrder: "chronological",
@@ -143,7 +142,6 @@ function normalizeQuickAskSettings(saved) {
   const defaults = defaultQuickAskSettings();
   if (saved == null || typeof saved !== "object") return defaults;
   const values = {
-    keepCachedImages: typeof saved.keepCachedImages === "boolean" ? saved.keepCachedImages : true,
     enable: typeof saved.enable === "boolean" ? saved.enable : defaults.enable,
     selectionAskButton: saved.selectionAskButton === true,
     selectionCloseReturnsToNote: saved.selectionCloseReturnsToNote === true,
@@ -177,7 +175,7 @@ function normalizeQuickAskSettings(saved) {
 
 // Deliberately dependency-free: the plugin bundle runs in a host context that
 // does not guarantee a URL constructor, and this only needs to reject a wrong
-// scheme and the /responses suffix.
+// scheme and protocol endpoint suffixes.
 const ABSOLUTE_URL = /^(https?):\/\/([^\s/?#]+)([^\s?#]*)$/i;
 
 function baseUrlError(baseUrl) {
@@ -187,7 +185,7 @@ function baseUrlError(baseUrl) {
   const scheme = match[1].toLowerCase();
   if (scheme !== "http" && scheme !== "https") return "baseUrlScheme";
   const path = match[3] ?? "";
-  if (/\/(?:responses|chat\/completions)\/?$/i.test(path)) return "baseUrlResponses";
+  if (/\/(?:responses|chat\/completions|messages)\/?$/i.test(path)) return "baseUrlResponses";
   return null;
 }
 
@@ -197,7 +195,7 @@ function baseUrlError(baseUrl) {
 function validateQuickAskSettings(settings) {
   const values = normalizeQuickAskSettings(settings);
   const errors = {};
-  if (!["responses", "chat-completions"].includes(values.protocol)) errors.protocol = "protocol";
+  if (!["responses", "chat-completions", "anthropic-messages"].includes(values.protocol)) errors.protocol = "protocol";
   const urlError = baseUrlError(values.baseUrl);
   if (urlError) errors.baseUrl = urlError;
   if (values.model.length === 0) errors.model = "model";
@@ -253,7 +251,6 @@ function redactQuickAskSettings(settings) {
     ...(typeof settings?.systemProfileId === "string" ? { systemProfileId: settings.systemProfileId, systemProfileName: settings.systemProfileName ?? null } : {}),
     ...(Object.hasOwn(settings ?? {}, "providerProfileName") ? { providerProfileName: settings.providerProfileName } : {}),
     enable: values.enable,
-    keepCachedImages: values.keepCachedImages,
     selectionAskButton: values.selectionAskButton,
     selectionCloseReturnsToNote: values.selectionCloseReturnsToNote,
     ...(Object.hasOwn(settings ?? {}, "selectionExportOrder") ? { selectionExportOrder: values.selectionExportOrder } : {}),
@@ -324,7 +321,7 @@ function applyQuickAskPatch(target, patch) {
     Object.assign(target, catalog, { systemPrompt: current.prompt });
     applied++;
   }
-  for (const field of ["enable", "keepCachedImages", "selectionAskButton", "selectionCloseReturnsToNote", "selectionExportOrder", "protocol", "baseUrl", "secretId", "model", "contextWindowTokens", "toolConcurrency"]) {
+  for (const field of ["enable", "selectionAskButton", "selectionCloseReturnsToNote", "selectionExportOrder", "protocol", "baseUrl", "secretId", "model", "contextWindowTokens", "toolConcurrency"]) {
     if (Object.hasOwn(patch, field) && target[field] !== normalized[field]) {
       target[field] = normalized[field];
       applied += 1;

@@ -26,9 +26,10 @@ function searchRoute(enabled, settings = {}, config = {}) {
   if (SEARCH_PROVIDERS.includes(values.provider)) return { kind: 'independent', provider: values.provider, secretId: values.secretId };
   if (values.provider === 'server') {
     const server = serverSearch(config);
-    return server ? config.providerSearchMode === 'independent' && server.kind !== 'provider-api'
-      ? { kind: 'provider-search', provider: server.provider, server }
-      : { kind: 'server', ...server } : { kind: 'invalid', provider: 'server', error: 'searchServer' };
+    if (!server) return { kind: 'invalid', provider: 'server', error: 'searchServer' };
+    if (server.independent || (config.providerSearchMode === 'independent' && server.kind !== 'provider-api'))
+      return { kind: 'provider-search', provider: server.provider, server };
+    return { kind: 'server', ...server };
   }
   return { kind: 'invalid', provider: values.provider, error: 'searchProvider' };
 }

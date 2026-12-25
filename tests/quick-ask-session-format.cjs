@@ -26,7 +26,7 @@ const copy = value => JSON.parse(JSON.stringify(value));
 const scheduler = { now: () => 123, delay: (ms, f) => setTimeout(f,ms), cancelDelay:clearTimeout,
   frame: f => setTimeout(f,0), cancelFrame:clearTimeout };
 
-function fixture(text, respond = null) {
+function fixture(text, respond = null, images = null) {
   const files = new Map(), requests = [], commits = [];
   const adapter = {
     exists: async key => files.has(key), mkdir: async () => {}, read: async key => files.get(key),
@@ -41,7 +41,7 @@ function fixture(text, respond = null) {
   const vault = { normalizePath: p => p, resolveRole: () => 'markdown' };
   const tracker = createContextTracker({ vault });
   const runtime = createConversation({ sessionStore:store, tracker, getSettings:()=>({ quickAsk:config }),
-    environment:{ vault,scheduler,images:{ readForSend:async paths=>paths.map(path=>({ path, size:3, url:'data:image/png;base64,YWJj' })) },secrets:{resolve:()=> 'fixture'}, network:{
+    environment:{ vault,scheduler,images: images ?? { readForSend:async paths=>paths.map(path=>({ path, sha256:'a'.repeat(64), size:3, url:'data:image/png;base64,YWJj' })) },secrets:{resolve:()=> 'fixture'}, network:{
       async fetch(_, {body}) {
         requests.push(body);
         if (respond) return respond(requests.length, JSON.parse(body));
@@ -191,6 +191,17 @@ for (const protocol of ['responses','chat-completions']) {
     }
   });
 }
+
+test('an opaque Responses tool_result reopens and replays unchanged', async () => {
+  const f = fixture();
+  await f.store.createSession({ id, config });
+  await f.store.append(id, 'item/output', { item: { type: 'vendor_item', data: 'opaque' } });
+  const old = fixture(f.text().replace('"vendor_item"', '"tool_result"'));
+  await old.runtime.load(id);
+  assert.equal((await old.runtime.send(id, 'next')).status, 'complete');
+  assert.deepEqual(JSON.parse(old.requests[0]).input.find(item => item.type === 'tool_result'),
+    { type: 'tool_result', data: 'opaque' });
+});
 
 test('only non-reconstructible items carry replay, and contradictions block requests', async () => {
   const message = protocolFor(config).assistantMessage('answer');
@@ -1368,3 +1379,282 @@ for (const level of ['record','event','block','part','checkpoint']) {
     assert.doesNotMatch(reader.requests[0],/not in history|fake|TOOL_OUTCOME_UNKNOWN/);
   });
 }
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(protocol + ' retained images survive restart, export, switches and edits with permanent per-occurrence decisions', async () => {
+    const { prepareImages } = require('../src/quick-ask/images');
+    const cfg = { ...config, protocol };
+    const source = new Map();
+    const path = 'figures/a.png';
+    const bytes = n => Uint8Array.of(137,80,78,71,13,10,26,10,n);
+    const sent = [], reads = [];
+    function open(f) {
+      return createConversation({ sessionStore: f.store, tracker: f.tracker, getSettings: () => ({ quickAsk: cfg }),
+        environment: { scheduler, secrets: { resolve: () => 'fixture' },
+          images: { readForSend: (paths, options) => prepareImages(paths, {
+            stat: async key => source.has(key) ? { size: 9 } : null,
+            readBinary: async key => { reads.push(key); if (source.get(key) === 'error') throw Error('temporary'); return source.get(key); },
+          }, options) },
+          network: { async fetch(_, { body }) {
+            sent.push({ body, log: parseLog(f.text()) });
+            const response = protocol === 'responses'
+              ? 'event: response.created\ndata: {"response":{"id":"ok"}}\n\nevent: response.completed\ndata: {"response":{"id":"ok","output":[]}}\n\n'
+              : 'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
+            return { status: 200, body: [response] };
+          } },
+        } });
+    }
+    const f = fixture();
+    await f.store.createSession({ id, config: cfg });
+    const runtime = open(f);
+    await runtime.load(id);
+    source.set(path, bytes(1));
+    const options = { images: [path], editDraft: { ...draft, composer: '', images: [path] } };
+    assert.equal((await runtime.send(id, '', options)).status, 'complete');
+    const saved = parseLog(f.text());
+    const at = saved.records.findIndex(r => r.kind === 'history/input');
+    assert.deepEqual(saved.records[at-1].payload, { features: ['retained-images-v1'], minVersion: '1.2.0' });
+    const retained = saved.records[at].payload.retainedImages;
+    assert.equal(retained[0].size, 9);
+    assert.equal(retained[0].path, path);
+    assert.match(retained[0].sha256, /^[a-f0-9]{64}$/);
+    assert.equal(isWritableSession({ ...saved, records: saved.records.filter((_, index) => index !== at-1) }), false);
+    const fresh = fixture(f.text()), reopened = open(fresh);
+    const { state } = await reopened.load(id);
+    assert.deepEqual(state.items, runtime.stateFor(id).items);
+    assert.equal((await runtime.send(id, 'Next', { editDraft: draft })).status, 'complete');
+    assert.equal((await reopened.send(id, 'Next', { editDraft: draft })).status, 'complete');
+    assert.equal(sent.at(-1).body, sent.at(-2).body);
+    assert.match(sent.at(-1).body, /data:image/);
+    assert.equal((await runtime.withdraw(id)).status, 'committed');
+    assert.equal((await runtime.configure(id, { model: 'second' })).status, 'committed');
+    assert.equal((await runtime.send(id, 'Edited', { editDraft: draft })).status, 'complete');
+    assert.match(sent.at(-1).body, /data:image/);
+    const count = sent.length;
+    source.set(path, 'error');
+    const failed = await runtime.send(id, 'Retry');
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.error.code, 'IMAGE_READ');
+    assert.equal(sent.length, count);
+    assert.ok(!f.text().includes('session/images'));
+    source.set(path, bytes(2));
+    assert.equal((await runtime.send(id, 'Retry', options)).status, 'complete');
+    const changed = '[Image omitted: "figures/a.png" has changed since it was sent. Call get-image to view the current version.]';
+    const revisions = log => log.records.filter(r => r.kind === 'session/images').flatMap(r => r.payload.changes);
+    assert.equal(revisions(sent.at(-1).log)[0].placeholder, changed, 'already durable when fetch begins');
+    assert.equal(sent.at(-1).body.match(/data:image/g).length, 1, 'new occurrence survives');
+    assert.equal((await runtime.withdraw(id)).status, 'committed');
+    assert.equal((await runtime.configure(id, { systemPrompt: 'another role' })).status, 'committed');
+    source.set(path, bytes(1));
+    const previous = reads.length;
+    await runtime.send(id, 'Keep the decision');
+    assert.equal(reads.length, previous);
+    assert.match(sent.at(-1).body, /has changed since it was sent/);
+    assert.doesNotMatch(sent.at(-1).body, /data:image/);
+    assert.equal(revisions(parseLog(f.text())).length, 1);
+    assert.equal(parseLog(f.text()).records.filter(r => r.payload?.features?.includes('retained-images-v1')).length, 1);
+
+    const exported = buildExport({ sessions: [{ id, ...saved }] });
+    assert.doesNotMatch(JSON.stringify(exported), /data:image/);
+    const imported = fixture(), next = open(imported);
+    await imported.store.importSession(exported.sessions[0]);
+    await next.load(id);
+    source.clear();
+    await next.send(id, 'Where?');
+    const missing = '[Image omitted: "figures/a.png" could not be found.]';
+    assert.equal(revisions(sent.at(-1).log)[0].placeholder, missing);
+    source.set(path, bytes(1));
+    await next.load(id);
+    await next.send(id, 'Still missing');
+    assert.equal(revisions(sent.at(-1).log).length, 1);
+    assert.doesNotMatch(sent.at(-1).body, /data:image/);
+    assert.match(sent.at(-1).body, /could not be found/);
+  });
+}
+
+test('an old image-only question stays absent while an old tool is pinned just once', async () => {
+  const wire = protocolFor(config);
+  const [call, result] = wire.toolContinuationItems({ calls: [{ callId: 'c', name: 'get-image', arguments: '{}' }], outputs: ['Image read.'] });
+  const text = legacy() + jsonl([
+    line(0, 'turn/started', { turnId: 'old', question: '' }),
+    line(1, 'item/input', { items: [wire.userMessage('')], images: ['old.png'] }),
+    line(2, 'item/output', { tool: true, item: call }),
+    line(3, 'item/output', { tool: true, item: result, imagePaths: ['fig.png'] }),
+    line(4, 'turn/finished', { turnId: 'old', state: 'complete' }),
+  ]);
+  const f = fixture(text);
+  assert.equal((await f.runtime.load(id)).state.items.length, 2);
+  assert.equal(f.text(), text);
+  await f.runtime.send(id, 'continue');
+  assert.equal(f.requests[0].match(/data:image/g).length, 1);
+  const changes = () => parseLog(f.text()).records.filter(r => r.kind === 'session/images').flatMap(r => r.payload.changes);
+  assert.deepEqual(changes()[0].ref, { path: 'fig.png', sha256: 'a'.repeat(64), size: 3 });
+  await f.runtime.load(id);
+  await f.runtime.send(id, 'again');
+  assert.equal(changes().length, 1);
+  assert.equal(f.requests[1].match(/data:image/g).length, 1);
+});
+
+test('image-only questions count in new checkpoint coordinates and withdrawal removes their checkpoint', async () => {
+  const f = fixture();
+  await f.store.createSession({ id, config });
+  await f.runtime.load(id);
+  await f.runtime.send(id, '', { images: ['a.png'], editDraft: { ...draft, images: ['a.png'] } });
+  const live = f.runtime.stateFor(id);
+  const last = live.items.length - 1;
+  const range = { from: 0, to: last };
+  const turnId = live.turn.turnId;
+  await f.store.append(id, 'compaction/start', { turnId, range });
+  await f.store.append(id, 'compaction/checkpoint', { turnId, range, checkpoint: { framed: 'Summary' } });
+  await f.store.append(id, 'compaction/end', { turnId, range, ok: true });
+  const { state } = await f.runtime.load(id);
+  assert.equal(state.items.length, last + 1);
+  assert.equal(state.compactedItems.length, 0);
+  assert.ok(state.authorizedImagePaths.has('a.png'));
+  assert.equal((await f.runtime.withdraw(id)).status, 'committed');
+  assert.equal(state.items.length, 0);
+  assert.equal(state.compactedSurface, null);
+  assert.equal(state.authorizedImagePaths.size, 0);
+});
+
+function oldImageResults(...batches) {
+  const [call, result] = protocolFor(config).toolContinuationItems({
+    calls: [{ callId: 'call_0', name: 'get-image', arguments: '{}' }], outputs: ['Image read.'] });
+  return legacy() + jsonl([
+    line(0, 'turn/started', { turnId: 'old', question: 'inspect' }),
+    line(1, 'item/input', { items: [protocolFor(config).userMessage('inspect')] }),
+    ...batches.flatMap((imagePaths, i) => [
+      line(2*i + 2, 'item/output', { tool: true, item: call }),
+      line(2*i + 3, 'item/output', { tool: true, item: result, imagePaths }),
+    ]),
+    line(2*batches.length + 2, 'turn/finished', { turnId: 'old', state: 'complete' }),
+  ]);
+}
+
+const imageChanges = f => parseLog(f.text()).records.filter(r => r.kind === 'session/images').flatMap(r => r.payload.changes);
+
+test('repeated tool ids in legacy history pin every image in result order and reopen', async () => {
+  const f = fixture(oldImageResults(['a.png', 'b.png'], ['c.png']));
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'continue')).status, 'complete');
+  assert.deepEqual(imageChanges(f).map(c => [JSON.parse(c.target), c.ref.path]),
+    ['a.png', 'b.png', 'c.png'].map((path, i) => [['old', 'call_0', i], path]));
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'again')).status, 'complete');
+  assert.equal(imageChanges(f).length, 3);
+  assert.equal(f.requests[1].match(/data:image/g).length, 3);
+});
+
+test('two live tool rounds keep the provider id and their own bytes, including on replay', async () => {
+  let reads = 0;
+  const f = fixture(legacy(), n => response(n <= 2 ? [{ type: 'function_call', call_id: 'call_0',
+    id: 'fc' + n, name: 'get-image', arguments: '{"path":"a.png"}' }] : []), {
+    readForSend: async ([path]) => {
+      const version = Math.min(++reads, 3);
+      return [{ path, size: 3, sha256: String(version).repeat(64), url: 'data:image/png;base64,AAA' + version }];
+    },
+  });
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'inspect', { images: ['a.png'] })).status, 'complete');
+  const tools = body => JSON.parse(body).input.filter(item => item.type === 'function_call_output');
+  assert.deepEqual(tools(f.requests[2]).map(item => [item.call_id, item.output[1].image_url]),
+    [2, 3].map(n => ['call_0', 'data:image/png;base64,AAA' + n]));
+  assert.equal(reads, 3);
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'again')).status, 'complete');
+  const [first, second] = tools(f.requests[3]);
+  assert.match(first.output[1].text, /has changed/);
+  assert.match(second.output[1].image_url, /AAA3$/);
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'once more')).status, 'complete');
+  assert.deepEqual(tools(f.requests[4]), [first, second]);
+});
+
+test('invalid, oversized and empty legacy results are changed, while I/O failures are retryable', async () => {
+  const { prepareImages, IMAGE_MAX_BYTES } = require('../src/quick-ask/images');
+  let failed = true;
+  const f = fixture(oldImageResults(['bad.png', 'big.png', 'empty.png']), null, {
+    readForSend: (paths, options) => prepareImages(paths, {
+      stat: async path => ({ size: path === 'big.png' ? IMAGE_MAX_BYTES + 1 : path === 'empty.png' ? 0 : 1 }),
+      readBinary: async () => { if (failed) throw Error('I/O'); return Uint8Array.of(1); },
+    }, options),
+  });
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'inspect')).error.code, 'IMAGE_READ');
+  assert.deepEqual(imageChanges(f), []);
+  failed = false;
+  assert.equal((await f.runtime.send(id, 'retry')).status, 'complete');
+  assert.equal(f.requests[0].match(/has changed/g).length, 3);
+  assert.equal(imageChanges(f).length, 3);
+});
+
+test('inaccessible imported references recover by content or become permanently missing without a read', async () => {
+  const { createImageFiles } = require('../src/quick-ask/image-files');
+  const { imageHash } = require('../src/quick-ask/images');
+  const bytes = Uint8Array.of(137,80,78,71,13,10,26,10,1);
+  const paths = ['a', 'b'].map(name => '.old/plugins/quick-ask/quick-ask/image-cache/' + name + '.png');
+  const original = fixture(legacy(), null, { readForSend: async () => Promise.all(paths.map(async (path, i) =>
+    ({ path, size: bytes.length, sha256: i ? 'b'.repeat(64) : await imageHash(bytes), url: 'data:image/png;base64,AAAA' }))) });
+  await original.runtime.load(id);
+  await original.runtime.send(id, 'inspect', { images: paths });
+  const reads = [];
+  const f = fixture(original.text(), null, createImageFiles({
+    readable: path => path === 'moved.png', files: () => [{ path: 'moved.png', stat: { size: bytes.length } }],
+    adapter: { stat: async path => { reads.push(path); return { size: bytes.length }; }, readBinary: async () => bytes },
+  }));
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'continue')).status, 'complete');
+  assert.deepEqual([...new Set(reads)], ['moved.png']);
+  assert.match(f.requests[0], /data:image/);
+  assert.equal(imageChanges(f).length, 1);
+  assert.ok(imageChanges(f)[0].placeholder.includes(paths[1] + '" could not be found'));
+});
+
+for (const failure of ['log', 'index']) test('a failed image ' + failure + ' commit requires replay before retry', async () => {
+  let missing = false;
+  const f = fixture(legacy(), null, { readForSend: async paths => missing ? [] :
+    paths.map(path => ({ path, size: 3, sha256: 'a'.repeat(64), url: 'data:image/png;base64,AAAA' })) });
+  await f.runtime.load(id);
+  await f.runtime.send(id, 'inspect', { images: ['a.png'] });
+  await f.runtime.send(id, 'next');
+  missing = true;
+  const method = failure === 'index' ? 'write' : 'process';
+  const original = f.adapter[method];
+  f.adapter[method] = async (key, update) => {
+    if (key === f.store.indexPath || update(f.text()).includes('"session/images"')) throw Error('disk full');
+    return original(key, update);
+  };
+  const result = failure === 'index' ? await f.runtime.compactNow(id) : await f.runtime.send(id, 'retry');
+  f.adapter[method] = original;
+  assert.equal(result.status, 'failed');
+  assert.equal(result.error.code, 'SESSION_RELOAD');
+  assert.equal(imageChanges(f).length, failure === 'index' ? 1 : 0);
+  assert.equal((await f.runtime.send(id, 'retry')).error?.code, 'SESSION_RELOAD');
+  assert.equal((await f.runtime.compactNow(id)).error?.code, 'SESSION_RELOAD');
+  assert.equal(f.requests.length, 2);
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'retry')).status, 'complete');
+  assert.match(f.requests.at(-1), /could not be found/);
+  assert.equal(imageChanges(f).length, 1);
+});
+
+test('a short or long read cannot permanently change a retained image', async () => {
+  const { prepareImages } = require('../src/quick-ask/images');
+  let size = 9;
+  const f = fixture(legacy(), null, {
+    readForSend: (paths, options) => prepareImages(paths, {
+      stat: async () => ({ size: 9 }),
+      readBinary: async () => Uint8Array.of(137,80,78,71,13,10,26,10,1,2).slice(0, size),
+    }, options),
+  });
+  await f.runtime.load(id);
+  await f.runtime.send(id, 'inspect', { images: ['a.png'] });
+  for (size of [8, 10, 0]) {
+    assert.equal((await f.runtime.send(id, 'retry')).error?.code, 'IMAGE_READ');
+    assert.deepEqual(imageChanges(f), []);
+  }
+  assert.equal(f.requests.length, 1);
+  size = 9;
+  assert.equal((await f.runtime.send(id, 'retry')).status, 'complete');
+  assert.match(f.requests.at(-1), /data:image/);
+});

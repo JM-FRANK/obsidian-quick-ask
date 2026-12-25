@@ -5,11 +5,26 @@ const { selectionSnapshots } = require("./history-selections");
 const { toolHistory } = require('./tool-history');
 const { acceptedExplorations } = require('./selection-transfer');
 const { switchesByTurn } = require("./session-switch");
+const { imageTarget } = require("./session-format");
 const { createTurnUsage } = require("./tokens");
+const { isOfficialAnthropic } = require("./provider-compat");
 
 // Identity is independent of the legacy edit permission carried by turnId.
 function messageKey(turnId, role) {
   return turnId ? `${turnId}:${role}` : null;
+}
+
+// What the model was sent for each attachment, parallel to `images`.
+function imageSlots(turnId, refs) {
+  return refs.map((ref, index) => ({ target: imageTarget(turnId, null, index), ref }));
+}
+
+// Mark attachments that later requests replaced with text. Returns their targets.
+function omitImages(messages, changes) {
+  const omitted = new Map(changes.filter(change => change.placeholder).map(change => [change.target, change.placeholder]));
+  if (omitted.size) for (const slot of messages.flatMap(entry => entry.imageSlots ?? []))
+    if (omitted.has(slot.target)) slot.placeholder = omitted.get(slot.target);
+  return new Set(omitted.keys());
 }
 
 // Reconstruct visible turns without losing their original Markdown or moving
@@ -42,6 +57,25 @@ function attachUsage(assistant, records, config) {
   if (!usage.total) return;
   assistant.usage = usage;
   if (config?.model && !assistant.model) assistant.model = config.model;
+}
+
+function withRefusalExplanation(text, explanation) {
+  if (!explanation) return text;
+  return text ? text + "\n\n" + explanation : explanation;
+}
+
+function incompleteNotice(turn, text = turn.text) {
+  let label = "process.incomplete";
+  if (turn.incompleteReason === "refusal") {
+    if (isOfficialAnthropic(turn.config?.baseUrl ?? turn.baseUrl)) label = "process.refusalRetained";
+    else if (!text.trim() && !turn.refusalExplanation?.trim()) label = "process.refusal";
+  }
+  return { kind: "interrupted", label };
+}
+
+// A process header shows the status itself, but has no room for advice.
+function needsIncompleteNotice(notice, steps) {
+  return !steps?.length || notice.label === "process.refusalRetained";
 }
 
 function legacyConversationFromRecords(records, switches = null) {
@@ -88,6 +122,7 @@ function legacyConversationFromRecords(records, switches = null) {
         if (question !== null || images?.length || selections.length) {
           messages.push({ role: "user", ...(activeTurnId ? { messageKey: messageKey(activeTurnId, "user") } : {}),
             ...(editable && turnId ? { turnId } : {}), text: question ?? "", ...(images?.length ? { images } : {}),
+            ...(images?.length && payload.retainedImages ? { imageSlots: imageSlots(payload.turnId ?? turnId, payload.retainedImages) } : {}),
             ...(selections.length ? { selections } : {}) });
           selections = [];
         }
@@ -99,10 +134,11 @@ function legacyConversationFromRecords(records, switches = null) {
     }
     if (record.kind === "turn/finished") {
       selections = [];
-      if (!assistant && (payload.text || payload.reasoning || nativeReasoning)) {
+      if (!assistant && (payload.text || payload.refusalExplanation || payload.reasoning || nativeReasoning)) {
         assistant = { role: "assistant", text: payload.text ?? "" };
         messages.push(assistant);
       }
+      if (payload.refusalExplanation) assistant.refusalExplanation = payload.refusalExplanation;
       finishIdentity();
       if (assistant && editable) { assistant.turnId = turnId; if ((payload.config ?? config)?.model) assistant.model = (payload.config ?? config).model; }
       if (assistant && payload.displayText && payload.displayText !== assistant.text) assistant.displayText = payload.displayText;
@@ -112,6 +148,7 @@ function legacyConversationFromRecords(records, switches = null) {
       if (assistant && payload.searchStatuses?.length) assistant.searchStatuses = payload.searchStatuses;
       if (assistant) attachUsage(assistant, records.slice(turnStart, index + 1), payload.config ?? config);
       if (payload.state === "interrupted") messages.push({ kind: "interrupted", text: payload.error?.message ?? "" });
+      if (payload.state === "incomplete") messages.push(incompleteNotice(payload));
     }
     if (record.kind === "compaction/checkpoint") messages.push({
       kind: "compaction", ...(payload.trigger === "manual" ? { manual: true } : {}), items: (payload.range?.to ?? 0) - (payload.range?.from ?? 0) + 1,
@@ -122,9 +159,15 @@ function legacyConversationFromRecords(records, switches = null) {
   return messages;
 }
 
+function conversationFromRecords(records = []) {
+  const messages = visibleConversation(records);
+  omitImages(messages, (records ?? []).flatMap(record => record.kind === "session/images" ? record.payload.changes : []));
+  return messages;
+}
+
 // New and old turns can share a log. Only explicitly versioned turns use the
 // ordered display projection; old records keep their original interpretation.
-function conversationFromRecords(records = []) {
+function visibleConversation(records) {
   records = effectiveRecords(records);
   const switches = switchesByTurn(records);
   if (!(records ?? []).some(record => record.kind === "turn/started" && record.payload?.processVersion === 1))
@@ -177,10 +220,11 @@ function processConversation(records) {
     const after = entry.kind === 'compaction' && checkpoints.shift() > firstStep && firstStep >= 0;
     (after ? afterProcess : result).push(entry);
   }
+  const notice = base.find(entry => entry.kind === 'interrupted');
   if (steps.length) result.push({ kind: 'process', id: start.turnId, turnId: start.turnId,
-    status: finished?.state ?? 'interrupted', steps });
+    status: finished?.state ?? 'interrupted', steps, ...(finished?.incompleteReason && { notice }) });
   result.push(...afterProcess);
-  if (answer?.text) {
+  if (answer?.text || answer?.refusalExplanation) {
     const { reasoning: _reasoning, ...visible } = answer;
     result.push({ ...visible, turnId: start.turnId });
   } else if (finished && parts.answer) {
@@ -189,7 +233,7 @@ function processConversation(records) {
     attachUsage(assistant, records, finished.config ?? start.config);
     result.push(assistant);
   }
-  result.push(...base.filter(entry => entry.kind === 'interrupted'));
+  if (notice && (finished?.state !== 'incomplete' || needsIncompleteNotice(notice, steps))) result.push(notice);
   return result;
 }
 
@@ -201,4 +245,4 @@ function questionAccepted(records = [], turnId) {
   return start >= 0 && records.slice(start + 1).some(record => record.kind === "item/input");
 }
 
-module.exports = { conversationFromRecords, questionAccepted, questionFromInput, messageKey };
+module.exports = { conversationFromRecords, withRefusalExplanation, incompleteNotice, needsIncompleteNotice, imageSlots, omitImages, questionAccepted, questionFromInput, messageKey };

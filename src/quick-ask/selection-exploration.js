@@ -144,6 +144,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
     // One request is one attempt, as in a sidebar turn.
     const attemptId = `request-${++requests}`;
     let raw = "";
+    let refusalExplanation;
     let reasoning = "";
     let inlineReasoning = "";
     const result = await streamAttempt({
@@ -152,6 +153,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       body: protocol.buildRequestBody({ model: config.model, instructions, input, store: false, reasoningEffort: reasoningEffort ?? undefined }),
       onEvent(event) {
         if (signal.aborted) return;
+        if (event.type === "terminal") refusalExplanation = event.refusalExplanation;
         if (event.type === "reasoning-text-delta" || event.type === "reasoning-summary-delta") {
           reasoning += event.delta;
           onReasoning?.(reasoning);
@@ -171,7 +173,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       samples: (result.usageSamples ?? []).map(sample => ({ source: sample.source, usage: sample.usage, attemptId })) };
     if (signal.aborted) return usage.samples.length ? { status: "aborted", usage } : { status: "aborted" };
     const output = result.output?.filter(item => isMessage(item) && item.role === "assistant").map(messageText).join("");
-    return { status: result.status, text: result.text || output || raw, detail: result.error && errorDetail(result.error),
+    return { status: result.status, text: result.text || output || raw, refusalExplanation, detail: result.error && errorDetail(result.error),
       reasoning: result.reasoning || reasoning, usage };
   }
 
@@ -220,6 +222,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
           suggestionRequests.set(turn, { bound, effort: selectedEffort });
         }
         return { text, suggestions, reasoning: result.reasoning || reasoning, detail: result.detail, usage: result.usage,
+          ...(result.refusalExplanation && { refusalExplanation: result.refusalExplanation }),
           status: result.status === "completed" && text.trim() ? "completed" : "failed",
           error: result.status === "incomplete" ? "incomplete" : "request" };
       } catch (error) {

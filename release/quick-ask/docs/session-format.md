@@ -2,7 +2,7 @@
 
 This document describes how Quick Ask 1.2 stores a conversation on disk and how the same log is read for different purposes. It is a reference for contributors who change storage, replay or editing, and for anyone who reads a session file directly.
 
-The design behind the format is in [ADR 0010](adr/0010-store-quick-ask-sessions-per-file.md) (one log per session), [ADR 0024](adr/0024-edit-session-history-and-request-configuration.md) (edits as events), [ADR 0025](adr/0025-let-older-quick-ask-versions-ignore-or-view-newer-data.md) (reading data from newer versions) and [ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md) (provider-neutral history). User-facing version rules are in [Compatibility and validation](compatibility.md#data-compatibility). The code lives in `src/quick-ask/sessions.js`, `session-format.js`, `session-editing.js` and `history-replay.js`.
+The design behind the format is in [ADR 0010](adr/0010-store-quick-ask-sessions-per-file.md) (one log per session), [ADR 0024](adr/0024-edit-session-history-and-request-configuration.md) (edits as events), [ADR 0025](adr/0025-let-older-quick-ask-versions-ignore-or-view-newer-data.md) (reading data from newer versions), [ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md) (provider-neutral history) and [ADR 0030](adr/0030-speak-anthropic-messages-natively.md) (Anthropic Messages). User-facing version rules are in [Compatibility and validation](compatibility.md#data-compatibility). The code lives in `src/quick-ask/sessions.js`, `session-format.js`, `session-editing.js` and `history-replay.js`.
 
 ## Files
 
@@ -13,11 +13,11 @@ Quick Ask keeps its data in the plugin directory, usually `.obsidian/plugins/qui
 | `data.json` | Settings, including connection profiles and the names of secrets. API keys stay in Obsidian's secret storage. |
 | `quick-ask/sessions/<session-id>.jsonl` | One append-only log per conversation. |
 | `quick-ask/index.json` | The session list: titles, activity times, order and the active session. |
-| `quick-ask/image-cache/` | Copies of pasted and external images. |
+| `quick-ask/image-cache/` | Pasted and external images that have no identical file in the Vault, and images shrunk before sending. Files are named by content hash. |
 
 The index is a cache. If it is missing or invalid, Quick Ask rebuilds it from the session files. The order and the active selection may reset, but no conversation content is lost, because none is stored there.
 
-Images are not stored in the log. Images from the Vault are referenced by path. Pasted and external images are copied into `quick-ask/image-cache/`, and the log references the copy ([ADR 0018](adr/0018-send-images-once-and-retain-only-paths.md)).
+Images are not stored in the log. The log holds the path, content hash and size of each image that was sent ([ADR 0029](adr/0029-retain-sent-images-by-reference-and-hash.md)). An image from the Vault is read from its original file. A pasted or external image is stored in `quick-ask/image-cache/` unless the Vault already has an identical file. Deleting a conversation removes the stored images that no other conversation or draft uses. Vault images are never removed.
 
 ## Log structure
 
@@ -29,18 +29,19 @@ A session file is JSON Lines: one JSON object per line, each line ending in a ne
 {"kind":"header","schemaVersion":1,"sessionId":"mj8k2r1-0f3ab-1","createdAt":"2026-12-20T09:00:00.000Z","title":"","config":{"protocol":"responses","baseUrl":"https://api.openai.com/v1","secretId":"openai","model":"gpt-6.2-sol","contextWindowTokens":200000,"systemPrompt":""}}
 ```
 
-`config` is the connection and role snapshot the session was created with. Later changes are recorded as `session/configured` records rather than by editing the header. The `config` above is shortened. A real snapshot also carries the role and connection profile identifiers, the provider search mode, the interface language and the creation time.
+`config` is the connection and role snapshot the session was created with. It describes only that initial connection. Later changes, including a change of protocol, are recorded as `session/configured` records rather than by editing the header. The `config` above is shortened. A real snapshot also carries the role and connection profile identifiers, the provider search mode, the interface language and the creation time.
 
-`schemaVersion` identifies the protocol and whether the log has been edited:
+`schemaVersion` identifies the initial protocol and whether the log has been edited:
 
 | Version | Meaning |
 |---|---|
 | 1 | Responses session, never edited |
 | 2 | Chat Completions session, never edited |
-| 3 | Responses session after its first withdrawal or role or model change |
-| 4 | Chat Completions session after its first withdrawal or role or model change |
+| 3 | Session that began on Responses, after its first withdrawal or role or model change |
+| 4 | Session that began on Chat Completions, after its first withdrawal or role or model change |
+| 5 | Anthropic Messages session, never edited or after its first edit |
 
-The first edit rewrites the header to 3 or 4 together with the edit record, in one atomic write. Quick Ask 1.0.x refuses versions 3 and 4, because ignoring an edit could bring withdrawn content back. A header version above 4 means a newer Quick Ask wrote the log. This version then refuses to open it.
+In a Responses or Chat Completions session, the first edit rewrites the header to 3 or 4 together with the edit record, in one atomic write. Quick Ask 1.0.x refuses versions 3 and 4, because ignoring an edit could bring withdrawn content back. An Anthropic Messages session is 5 from the start and keeps that number. A header version above 5 means a newer Quick Ask wrote the log. This version then refuses to open it.
 
 The header version does not say whether the log uses the provider-neutral history of 1.2. A `session/features` record does, as [Upgrading from 1.1.x](#upgrading-from-11x) explains.
 
@@ -68,10 +69,10 @@ Each record serves one or more readers: **replay** rebuilds the history sent to 
 | `turn/started` | A question is about to be sent. Holds the question, staged context additions, image paths, captured effort and search choices, the connection snapshot, the renderer version and the original draft for withdrawal. | replay, display |
 | `turn/response-created` | The provider accepted the request. Holds the response ID and `stored: false`. | replay, recovery |
 | `turn/accepted` | The staged context became sent context. | replay |
-| `history/input` | The rendered input of an accepted turn: optional state messages, the context envelope and the question. | replay, display |
-| `history/output` | One generation by the model, or one tool result. Tool results carry any image paths. | replay, display |
+| `history/input` | The rendered input of an accepted turn: optional state messages, the context envelope and the question, with references to its images. | replay, display |
+| `history/output` | One generation by the model, or one tool result. Tool results carry references to any images. | replay, display |
 | `item/input`, `item/output` | The same content as written by 1.1.x, in protocol-native form. Still read, and written only when recovery adds to a conversation that has not been upgraded. | replay, display |
-| `turn/finished` | The turn ended. Holds the final state, answer text, readable reasoning, usage samples, error, search sources and the occupancy anchor. | replay, display, usage |
+| `turn/finished` | The turn ended. Holds the final state, answer text, readable reasoning, usage samples, error, search sources and the occupancy anchor. For a refusal without any text, also the reason. | replay, display, usage |
 | `turn/usage` | Usage from a separate request inside a turn, such as an independent search. | usage |
 | `turn/process` | Ordered reasoning, text and tool steps for the process list. | display |
 | `turn/tool-started`, `turn/tool-finished` | Tool activity for the process list. | display |
@@ -87,7 +88,9 @@ Each record serves one or more readers: **replay** rebuilds the history sent to 
 | `session/renamed` | The title changed. The first question sets it from its first line. | display, index |
 | `session/configured` | The role or model changed between turns. Holds the complete new snapshot. | replay, display |
 | `session/withdrawn` | The last effective turn was withdrawn. Holds the turn ID and the restored draft. | replay, display |
-| `session/features` | Declares a feature older readers must not ignore. Quick Ask 1.2 declares `neutral-history-v1`. | compatibility |
+| `session/images` | A retained image got a permanent replacement text, or an image result from an older version got its first content hash. | replay |
+| `session/thinking-discarded` | The provider rejected earlier thinking as belonging to a different conversation. Holds the connection that reported it. Replay drops the thinking blocks that connection recorded before this point. Anthropic Messages only. | replay |
+| `session/features` | Declares a feature older readers must not ignore. Quick Ask 1.2 declares `neutral-history-v1`, `retained-images-v1` before the first record that depends on retained images, `anthropic-messages-v1` when it creates an Anthropic Messages session, and `mixed-protocols-v1` with the first switch to another protocol. | compatibility |
 | `session/search-state` | The search switch, written by older versions. Still read. | replay |
 | `context/selection-removed` | Recognized by the reader. Quick Ask 1.2 does not write it. | none |
 
@@ -115,21 +118,38 @@ This generation asked for a file. It is shortened to one record:
 - **`origin`** is the connection that produced the event. `secretId` is the name of a secret, never its value.
 - **`replay`** holds what the provider needs back but Quick Ask cannot rebuild, such as encrypted reasoning, item IDs and signatures. It is sent only to the connection named in its own `origin`. A block that can be rebuilt completely has no `replay`.
 
-Quick Ask converts events back into protocol items when it reads a log. A block or event of an unknown kind is skipped. An event whose `origin` contradicts the session's configuration makes the history invalid, and Quick Ask then refuses to build a request from it.
+An Anthropic Messages generation is one `message` block. Its `parts` keep the provider's order: text, `thinking` and tool calls, with `args` as an object. A thinking part holds the readable text, and its `replay` holds the signature. A redacted block is a thinking part with empty text whose `replay` holds the encrypted data.
+
+```json
+{"kind":"message","role":"assistant","parts":[
+  {"kind":"thinking","text":"Check the current text.","replay":{"v":1,"origin":{"protocol":"anthropic-messages","baseUrl":"https://api.anthropic.com/v1","model":"claude-sonnet-5-5","secretId":"anthropic"},"fields":{"signature":"..."}}},
+  {"kind":"call","callId":"toolu_1","name":"get-full-file","args":{"path":"Papers/Smith 2024.md"}}
+]}
+```
+
+`session/thinking-discarded` holds the `origin` of the connection that rejected its thinking. Its position in the log matters: thinking that connection recorded before it is no longer sent, and thinking recorded after it is. Other connections are not affected. It is written before the request is sent again, and it stays in effect after a withdrawal. The earlier events are not rewritten.
+
+Quick Ask converts events back into protocol items when it reads a log. A block or event of an unknown kind is skipped. An event whose `origin` contradicts the configuration in force at that point makes the history invalid, and Quick Ask then refuses to build a request from it.
 
 If the model completed a tool call that Quick Ask never ran, for example because you stopped the answer, the log gets a `result` saying that the outcome is unknown. If the plugin closed before writing it, the result is added when the session next opens, with `recovered: true`. It is appended at the end of the log and read as part of the turn it belongs to.
 
 ### Upgrading from 1.1.x
 
-A new conversation starts with the feature declaration:
+A new conversation starts with the feature declaration. An Anthropic Messages conversation lists `anthropic-messages-v1` there too:
 
 ```json
 {"seq":0,"at":"2026-12-20T09:00:00.000Z","kind":"session/features","payload":{"features":["neutral-history-v1"],"minVersion":"1.2.0"}}
 ```
 
-Opening a conversation from 1.1.x does not upgrade it. Neither does renaming it, changing the role or model, withdrawing a turn or running `/compact`. The first new question does: `session/features` and `turn/started` are appended in one write, after the question passes the initial checks. Earlier records are not rewritten, so an upgraded log holds `item/*` records followed by `history/*` records.
+Opening a conversation from 1.1.x does not upgrade it. Neither does renaming it, changing the role, choosing another model of the same protocol, withdrawing a turn or running `/compact`. Switching to another protocol does, as described below. So does the first new question: `session/features` and `turn/started` are appended in one write, after the question passes the initial checks. Earlier records are not rewritten, so an upgraded log holds `item/*` records followed by `history/*` records.
 
 Quick Ask 1.1.1 and 1.1.2 open an upgraded conversation read-only. [Compatibility and validation](compatibility.md#going-back-from-120-to-11x) describes what each older version does.
+
+### Switching protocols
+
+The first `session/configured` record that names another protocol is written together with a declaration of `mixed-protocols-v1`, in one atomic write. A log that had no `neutral-history-v1` yet declares both. If this is the session's first edit, the same write also raises `schemaVersion` as described under the header. The header `config` stays as it is. From that declaration on, every turn and history event must match the configuration in force.
+
+The records before and after a switch keep the form their producer wrote. Conversion happens only while a request is built ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). Quick Ask 1.1.1, 1.1.2 and 1.2.0-beta.1 open such a log read-only, and 1.0.x refuses it. One that began on Anthropic Messages has version 5, which none of them can open.
 
 ## An example session
 
@@ -175,7 +195,21 @@ Two other details affect what the effective records hold:
 
 ## Images
 
-`turn/started` and `history/input` record the paths of attached images. The bytes go only into the first request of their question and are read again on a manual retry ([ADR 0018](adr/0018-send-images-once-and-retain-only-paths.md)). Image tool results record their resolved paths in `history/output`. Every request that replays such a result reads the current file at that path ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)). An export therefore contains no image data, and a missing source shows as a placeholder.
+Images stay in the conversation: every request that includes a question or an image tool result also carries its images ([ADR 0029](adr/0029-retain-sent-images-by-reference-and-hash.md)).
+
+`history/input` and `history/output` hold `retainedImages`, one reference per image:
+
+```json
+{"path":"figures/a.png","sha256":"<64 hex digits>","size":184320}
+```
+
+`path` is the path the model was given and never changes. `storedPath` is added when the bytes that were sent live in another file, such as a shrunk copy. Before each request, Quick Ask reads the file and compares its hash. If the path is gone, it looks in the Vault for a file with the same size and hash.
+
+When the original bytes are not available, or the request would exceed 50 images or 18 MB of base64 data, `session/images` records a replacement text for that image. A replacement is written once and stays, even if the file returns. Each change names its image by turn ID, tool call ID (`null` for an attachment) and zero-based position. If a tool call ID repeats in the same turn, the position continues across its results in log order. A read error that does not prove the file is missing stops the send and records nothing.
+
+Records from before `retained-images-v1` hold only paths. Their attachments are not added to later requests, and a question that had only images remains absent from the history. An image tool result from that time gets its hash in `session/images` the first time a request includes it.
+
+An export contains the references but no image data. After an import, an image that cannot be found gets a replacement text when the conversation continues. The preview in the conversation reads the file at the recorded path, so it can show a newer version or a placeholder.
 
 ## Damaged and partial logs
 
@@ -187,7 +221,7 @@ Two other details affect what the effective records hold:
 
 **Data and backups** in settings offers three actions. Their code is in `portability.js` and `index.js`.
 
-- **Export** writes one JSON document with each session's header and records, the index and the settings. Sessions are written in the 1.2 format, with the feature declaration first and `seq` renumbered. The local log does not change. A log with unknown features, or with a compaction by 1.1.0 that cannot be mapped safely, keeps its original layout. Settings and header configurations pass through an allowlist that keeps secret names and never secret values.
+- **Export** writes one JSON document with each session's header and records, the index and the settings. Sessions are written in the 1.2 format, with the `neutral-history-v1` declaration first and `seq` renumbered. A `mixed-protocols-v1` declaration stays at the first switch. The local log does not change. A log with unknown features, or with a compaction by 1.1.0 that cannot be mapped safely, keeps its original layout. Settings and header configurations pass through an allowlist that keeps secret names and never secret values.
 - **Import** accepts the 1.1.x format, the 1.2 format and logs that mix both. It validates every session before writing. It keeps each session's ID unless that ID already exists locally. A colliding session gets a new ID and a title suffix. A session whose schema is newer than this version is refused.
 - **Preserved copy** is optional. After each local commit it mirrors the affected session into a Vault folder as plaintext, in the layout of the local log. A failure is reported in settings and never rolls back the live session.
 

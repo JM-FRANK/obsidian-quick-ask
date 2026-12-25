@@ -199,6 +199,7 @@ test('provider samples keep inclusive input, disjoint cache counters and reporte
     const before = structuredClone(sample);
     usage.record({ source: 'terminal', usage: sample });
     assert.deepEqual(usage.totals(), { attempts: 1, input, cachedInput, output: 7, total,
+      ...(sample.cache_creation_input_tokens && { cacheWrite: 2 }),
       ...(sample.thoughtsTokenCount && { reasoning: 2 }) });
     assert.equal(inputUsage(sample), input);
     assert.deepEqual(sample, before);

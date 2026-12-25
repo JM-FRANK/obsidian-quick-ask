@@ -18,7 +18,9 @@ Each record explains a design choice and its consequences. The numbers follow th
 
 ## Models and request protocols
 
-- [ADR 0016 — A fixed request protocol for each session](0016-support-chat-completions-by-explicit-selection.md)
+- [ADR 0016 — Explicit selection of the request protocol](0016-support-chat-completions-by-explicit-selection.md)
+- [ADR 0030 — Anthropic Messages as a third request protocol](0030-speak-anthropic-messages-natively.md)
+- [ADR 0031 — Switching request protocols within a session](0031-switch-protocols-within-a-session.md)
 - [ADR 0019 — Connection profiles and session configuration snapshots](0019-manage-model-connections-as-provider-profiles.md)
 - [ADR 0017 — Reasoning effort and search authorization at send time](0017-snapshot-request-reasoning-and-search-controls.md)
 - [ADR 0028 — Stable request prefixes across reasoning effort changes](0028-preserve-request-prefixes-on-effort-changes.md)
@@ -33,5 +35,6 @@ Each record explains a design choice and its consequences. The numbers follow th
 
 - [ADR 0018 — Image attachments in the first generation request](0018-send-images-once-and-retain-only-paths.md)
 - [ADR 0020 — Replayable path references for image tool results](0020-retrieve-sent-images-on-explicit-tool-calls.md)
+- [ADR 0029 — Sent images retained by reference and content hash](0029-retain-sent-images-by-reference-and-hash.md)
 - [ADR 0021 — Shared tool concurrency across sessions](0021-share-tool-concurrency-without-per-question-call-limits.md)
 - [ADR 0022 — A separate record of the displayed order of reasoning and tools](0022-replay-ordered-reasoning-and-tool-presentation.md)

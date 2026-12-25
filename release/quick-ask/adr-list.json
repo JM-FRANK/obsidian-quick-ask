@@ -13,6 +13,8 @@
   ],
   "Models and request protocols": [
     "0016-support-chat-completions-by-explicit-selection.md",
+    "0030-speak-anthropic-messages-natively.md",
+    "0031-switch-protocols-within-a-session.md",
     "0019-manage-model-connections-as-provider-profiles.md",
     "0017-snapshot-request-reasoning-and-search-controls.md",
     "0028-preserve-request-prefixes-on-effort-changes.md"
@@ -25,6 +27,7 @@
   "Images, tools and process history": [
     "0018-send-images-once-and-retain-only-paths.md",
     "0020-retrieve-sent-images-on-explicit-tool-calls.md",
+    "0029-retain-sent-images-by-reference-and-hash.md",
     "0021-share-tool-concurrency-without-per-question-call-limits.md",
     "0022-replay-ordered-reasoning-and-tool-presentation.md"
   ]

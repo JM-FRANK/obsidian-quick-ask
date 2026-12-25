@@ -1,6 +1,6 @@
 const { redactQuickAskSettings } = require("./settings");
 const { unknownFeatures, portableLog, isSupportedSession } = require("./sessions");
-const { declaration, declaresNeutral, sessionViews } = require("./session-format");
+const { declaration, declaresNeutral, declaresMixed, sessionViews, NEUTRAL_HISTORY } = require("./session-format");
 
 // The opt-in Preserved Copy and the explicit data actions. The preserved copy
 // mirrors recoverable session data into a Vault folder as plaintext, so the
@@ -138,6 +138,14 @@ function exportSession({ id, header, records = [] }) {
   if (unknownFeatures(records).length) return copy;
   const { neutral, preservePhysical } = sessionViews(copy.header, copy.records);
   if (preservePhysical) return { ...copy, records: neutral };
+  // Only the neutral format moves to the front. Keep the first mixed
+  // switch at its original position so earlier turns retain legacy rules.
+  const upgrade = neutral.findIndex(declaresNeutral);
+  if (upgrade > 0 && declaresMixed(neutral[upgrade])) {
+    const record = neutral[upgrade];
+    const features = record.payload.features.filter(f => f !== NEUTRAL_HISTORY);
+    neutral[upgrade] = { ...record, payload: { ...record.payload, features } };
+  }
   const first = neutral.find(declaresNeutral) ?? declaration(0, header.createdAt);
   const ordered = [first, ...neutral.filter(r => r !== first)];
   return { ...copy, records: ordered.map((r, seq) => ({ ...r, seq })) };
@@ -180,6 +188,7 @@ async function clearQuickAskData({ pluginData, sessionsDirectory, indexPath }) {
     listed = { files: [] };
   }
   for (const path of listed.files ?? []) {
+    if (!path.startsWith(sessionsDirectory + "/") || !/^[A-Za-z0-9_-]+\.jsonl$/.test(path.slice(sessionsDirectory.length + 1))) continue;
     try {
       await pluginData.dataAdapter.remove(path);
       removed.push(path);

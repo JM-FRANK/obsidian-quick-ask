@@ -46,6 +46,7 @@ function createContextProjection() {
       if (typeof item.content === 'string') projected.set(item, { ...item, content: after });
       else projected.set(item, { ...item, content: item.content.map(block => block.text === before ? { ...block, text: after } : block) });
     },
+    replace(item, replacement) { projected.set(item, replacement); },
     items(items = []) {
       return items.map(item => {
         if (unavailable.has(item)) throw new Error('Legacy selection context cannot be projected without editor offsets. Its structured source metadata is missing or inconsistent.');

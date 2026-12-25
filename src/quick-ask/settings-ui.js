@@ -182,11 +182,6 @@ function quickAskPage(host, SecretComponent) {
               { name: tr("settings.quickAsk.preservedCopy.status.name"), desc: quickAskPreservedStatusDescription(host) },
             ],
           },
-          {
-            type: "group", heading: tr("settings.quickAsk.imageCacheGroup"),
-            items: [{ name: tr("images.keepCache"), desc: tr("images.keepCacheHelp"),
-              control: { type: "toggle", key: "quickAsk.keepCachedImages" } }],
-          },
         ],
       },
     ],

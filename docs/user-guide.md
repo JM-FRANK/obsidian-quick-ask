@@ -18,8 +18,8 @@ Requires **Obsidian 1.13.7+ on desktop**. Mobile is not supported.
 Quick Ask is free, but it includes no model access. You need an API key from a model provider.
 
 1. Open **Settings → Quick Ask → Model connections**.
-2. Use **Base URL preset** to pick OpenAI or DeepSeek, or enter the address your provider gives you.
-3. Select or create an **API secret**, choose a model, and set the request protocol your provider documents: **Responses** or **Chat Completions**.
+2. Use **Base URL preset** to pick OpenAI, DeepSeek or Anthropic, or enter the address your provider gives you.
+3. Select or create an **API secret**, choose a model, and set the request protocol your provider documents: **Responses**, **Chat Completions** or **Anthropic Messages**.
 
 ### 3. Ask about your notes
 
@@ -56,10 +56,11 @@ For questions, bugs or feature requests, [open a GitHub issue](https://github.co
 
 A **model connection** is a Base URL, an API secret and the models behind them. You can keep several connections; each remembers the model you last selected.
 
-- **Base URL preset** fills the official OpenAI or DeepSeek address. If a preset changes the address, select the API secret again.
-- **Request protocol** must be chosen explicitly to match your service. For a compatible `/v1` endpoint, enter the Base URL without `/responses` or `/chat/completions`. Quick Ask never switches protocols on its own after an error.
+- **Base URL preset** fills the official OpenAI, DeepSeek or Anthropic address. If a preset changes the address, select the API secret again.
+- **Request protocol** must be chosen explicitly to match your service. For a compatible `/v1` endpoint, enter the Base URL without `/responses`, `/chat/completions` or `/messages`. Quick Ask never switches protocols on its own after an error.
+- **Anthropic Messages** is how to use Claude models with their reasoning and prompt caching, on Anthropic's API or on a relay that offers the same protocol. On the official address, a new connection and fetched models start with this protocol. Check the protocol of models you had already added.
 - **Context window** is stored per model and defaults to **200K tokens**. Set it to your service's actual capacity. Leave it blank to disable automatic compaction. If your provider says the context is too long, use `/compact` before retrying.
-- Responses and Chat Completions generation require a streaming (SSE) endpoint. If the initial connection fails and Quick Ask falls back to Obsidian’s network service, you see the answer once the full stream arrives. Stop ends the wait, but the service may still process the request.
+- Generation requires a streaming (SSE) endpoint. If the initial connection fails and Quick Ask falls back to Obsidian’s network service, you see the answer once the full stream arrives. Stop ends the wait, but the service may still process the request.
 - **Model lists**: once both address and secret are set, editing either one requests the model list, and **Refresh models** requests it again. Opening settings, selecting a saved connection or restarting never does. The request sends no note content. A listed model is not guaranteed to work for generation, and you can type a model ID by hand.
 
 Details:
@@ -102,9 +103,9 @@ Details:
 
 #### Models and reasoning effort
 
-Click the reasoning-effort label at the lower right of the input to list saved models with the same protocol and the **Off / Low / Medium / High / XHigh / Max** effort levels. A reasoning-effort command does the same. Duplicate model names show as `connection name · model`.
+Click the reasoning-effort label at the lower right of the input to list the saved models of all your connections and the **Off / Low / Medium / High / XHigh / Max** effort levels. A reasoning-effort command does the same. Duplicate model names show as `connection name · model`.
 
-- In **Model connections**, open **Available reasoning levels** and check the levels to show in the menu; changes save to the current connection immediately. If the current level is hidden, the next question uses **High** when visible, otherwise the first visible level. Which levels work depends on the provider.
+- In **Model connections**, open **Available reasoning levels** and check the levels to show in the menu; changes save to the current connection immediately. If the current level is hidden, the next question uses **High** when visible, otherwise the first visible level. Which levels work depends on the provider. On the official Anthropic address, levels a model does not support are not listed. Some Claude models cannot turn reasoning off.
 - When the provider returns readable reasoning, an ordered list of thoughts and tool calls appears above the answer. It opens while the answer generates, with each entry collapsed. Click a thought to read or copy it in full; tool details keep their parameters, paths and result summaries. The list folds once the answer completes.
 
 #### Commands and compaction
@@ -125,20 +126,25 @@ Details:
 - Withdrawing is unavailable while generating or compacting, while the input holds a new draft or pending attachments, and for older turns without the original-draft record.
 - Withdrawing keeps the current role, model and total usage. Manual retries use the role and model currently selected.
 
-#### History when you switch models
+#### Switching models and protocols
 
-Switching models or connections in a conversation does not rewrite its history. Each request converts the history for the current connection: content specific to another connection, such as reasoning records or provider search records, is not sent to it, and switching back sends the original again. If the history cannot be converted, the switch fails and the selection stays as it was.
+Whenever a conversation is idle, you can switch it to any model in the model menu, including one that uses another request protocol, and switch back later. Quick Ask never changes the protocol by itself. A divider marks the change once you send a question with the new model. When only the protocol differs, hover over the divider to see it.
+
+- The new model receives your earlier questions and answers, images, tool calls and their results, and readable summaries.
+- It does not receive earlier reasoning or provider search records from another connection. You can still read the reasoning in the sidebar. When you switch back, the original model gets its own records again.
+- A compaction that only the previous connection can use is replaced by the full history, so the next question may compact again.
+- The context estimate starts afresh, and total token usage keeps adding up. Your search and effort choices stay, as far as the new model supports them.
+- If an earlier question cannot be carried over, for example because a tool call recorded with it is damaged, the switch does not happen. A notice names the question, and nothing changes.
 
 #### Images
 
-Add **PNG/JPEG/WebP** images with `[[`, by dragging from the Vault or elsewhere, or by pasting. You can send an image without a question. Images are sent as they are, without resizing or compression.
+Add **PNG/JPEG/WebP** images with `[[`, by dragging from the Vault or elsewhere, or by pasting. You can send an image without a question.
 
-Details:
-
-- Up to **20 MiB** per image, **20 images** and **200 MiB** in total per question.
-- Images go only with the first request of their question; tool continuations, later questions and compaction do not resend them. A manual retry reads them again.
-- History and exports keep image paths, not image files. Previews show the current file, or a placeholder when it is missing.
-- External and pasted images are copied into the plugin cache; Vault images are not. **Keep cached images** is on by default. Turning it off clears the cache the next time you open Obsidian, not on a plugin reload.
+- Attach up to **20 images** per question, each up to **20 MiB**. Quick Ask resizes only images over 3000 pixels on either side or 7 MB.
+- New attachments and images read with `get-image` stay in the conversation. Quick Ask resends them on follow-ups and tool calls until compaction removes them. It replaces changed or missing images with a permanent note. Send the image again to show a new or restored version. Thumbnails in the conversation mark such images. A file changed or deleted while Obsidian is open is marked at once, before your next question.
+- Each request can include **50 images** and **18 MB after base64 encoding**. Quick Ask replaces the oldest images first. If this question alone exceeds the limit, remove some attachments.
+- Quick Ask reuses matching Vault files and caches other pasted or external images. **Keep cached images** has been removed. Even if you turned it off, restarting Obsidian now keeps images. Deleting a conversation or clearing conversations removes unused cached images and keeps draft images.
+- Exports omit image files. **1.2.0-beta.1** opens conversations with retained images read-only.
 - Context occupancy uses the provider's input count when available, including images, then estimates later changes; image tokens are not shown separately. Unsent drafts are not counted in the displayed occupancy and are checked separately before sending. The provider's reported usage is what you are billed for.
 
 #### Web search
@@ -150,6 +156,7 @@ Details:
 - Provider search supports the Responses/Chat Completions route where available, DeepSeek's independent Search API, native Gemini API-key search, and supported relays such as CPA/Antigravity. See [provider search setup](native-search.md) for endpoints and credentials.
 - Each connection offers **Mixed call** (default) or **Independent search**, from the next question on. Independent search sends a separate request, adding requests and usage.
 - You choose the search method: a failure never switches services, and there is no automatic probe or fallback. Availability, streaming and structured sources depend on the service.
+- Claude models on Anthropic Messages always use **Independent search**, whichever mode the connection has.
 - With **Mixed call**, the model can search and read your files in the same answer. **Independent search** sends only the search query, without your conversation or files.
 
 #### Appearance
@@ -211,7 +218,7 @@ Details: the exploration sends the conversation's questions, the passages attach
 
 - **Drag it into a note or the sidebar's input** to insert it where you drop it; Ctrl+Z undoes the insert.
 - **Click it** to copy the Markdown, for example in Reading view, which does not accept drops.
-- **Drag a note exploration onto the sidebar conversation** to add the same questions and answers to the open conversation. A conversation with no questions yet also takes the exploration's model and reasoning effort, as a new one would. Explorations started from the sidebar can't be moved into a conversation.
+- **Drag a note exploration onto the sidebar conversation** to add the same questions and answers to the open conversation. A conversation with no questions yet also takes the exploration's model and reasoning effort, as a new one would. If the two use different protocols, that conversation stays as it is and Quick Ask creates a new one for the exploration. Explorations started from the sidebar can't be moved into a conversation.
 
 Quick Ask never writes the file itself. To export into another note, **Pin** the popup before switching, or open both notes side by side.
 
@@ -221,7 +228,7 @@ The same scope applies to Markdown and sidebar transfers. Dragging fixes the sco
 - In the tree view, the nodes you selected, or the whole tree when nothing is selected. Drag on empty space to select the nodes the box touches; Ctrl-click (Cmd-click on macOS) adds or removes one node; Shift-click selects every node between it and the last one you picked; Space selects the focused node and Esc clears the selection.
 - Unselected ancestors appear lighter in the tree. They contribute only their question and any passage it quotes. Click a lighter node to include its answer too.
 - Only finished answers count in the drag preview and sidebar card. Pending, running, stopped and failed answers are skipped, even if some text has arrived. You can still move other finished answers. If none have finished in this scope, Quick Ask cancels the drag.
-- Expand a saved card to read the questions and answers. When you move several branches or skip an ancestor, the card numbers the turns in the order you asked them. **From turn** identifies the parent and **Question only** marks a missing answer.
+- Expand a saved card to read the questions and answers. When you move several branches or skip an ancestor, the card numbers the turns in the order you asked them. When a turn does not follow the one above it, **↳** and a number point to its parent; click to jump there. Turns moved without their answer appear faded.
 
 Details:
 
@@ -254,9 +261,11 @@ When you upgrade to a new minor version (for example 1.1 → 1.2) or major versi
 
 #### Going back to an older version
 
-Quick Ask 1.2 uses a new format for new conversations. Opening an older conversation leaves its format unchanged. It upgrades when the first new question passes the initial checks and is recorded, even if the provider later rejects it. Renaming, changing the model or role, withdrawing a question and manual compaction alone do not trigger this upgrade.
+Quick Ask 1.2 uses a new format for new conversations. Opening an older conversation leaves its format unchanged. It upgrades when the first new question passes the initial checks and is recorded, even if the provider later rejects it. Renaming, changing the role or choosing a model of the same protocol, withdrawing a question and manual compaction alone do not trigger this upgrade. Switching to another protocol does.
 
 Quick Ask 1.1.1 and 1.1.2 open upgraded conversations read-only and may show answers without their questions. Use 1.2 or later to continue. Do not use 1.1.0 with these conversations. It cannot enforce read-only mode and may write incompatible history.
+
+Once a conversation has switched protocols, Quick Ask 1.1.1, 1.1.2 and 1.2.0-beta.1 open it read-only, even after you switch back. A conversation that started on Anthropic Messages cannot be opened by those versions at all.
 
 Exports use the new format without changing your local conversations. You can import older, newer 1.2 and mixed-format logs. A preserved copy follows the format of the saved conversation, including any earlier entries in the old format.
 
@@ -299,10 +308,10 @@ Opening or enabling the sidebar alone does not submit note content. The plugin h
 
 - `data.json` stores preferences and **references to named secrets**, not the API keys themselves; keys come from Obsidian's secret storage.
 - Conversations and added text context are readable, append-only JSONL files in the plugin directory's `quick-ask/` subfolder. This plugin does not encrypt local history.
-- **Data and backups** offers conversation export/import, data removal and optional plaintext preserved copies in a Vault folder you choose. Exports contain no secrets and keep image paths only.
-- The file picker lists Vault paths (excluding the configuration directory) without reading or sending every file's contents; only context you add and tracked files are read.
+- **Data and backups** offers conversation export/import, data removal and optional plaintext preserved copies in a Vault folder you choose. Exports omit secrets and image files.
+- The file picker lists Vault paths outside the configuration directory. Quick Ask may read same-size image files locally to find a moved or duplicate image.
 - Clipboard access happens only when you act: pasting images reads the paste, importing reads clipboard text, and copy/export writes what you chose. Quick Ask never watches the clipboard in the background, and imported conversations are not sent to a provider on their own.
-- Dragging in an external image reads only the files you provide and copies them into the plugin cache, without scanning outside folders; images are sent when you submit their question.
+- Dragging in an external image checks for matching files in the Vault. Quick Ask never scans external folders.
 - Vault sync and backup tools may copy plugin data according to their own settings.
 
 ### Development and license

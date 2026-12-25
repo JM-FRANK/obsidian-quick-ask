@@ -6,7 +6,7 @@ const { answerImagePreview } = require("./answer-image-preview");
 const { createMarkdownVisuals } = require("./markdown-visuals");
 const { createSelectionHover } = require("./selection-hover");
 const { observeStatusBarInset } = require("./status-bar-layout");
-const { imageMime, imagePaths, imageError, prepareImages, validateImageBatch, createImageCache, initializeImageCache } = require("./images");
+const { imageMime, imagePaths } = require("./images");
 const { droppedFilePaths } = require("./file-input");
 const { pickerOptions, isCompositionEvent } = require("./file-picker");
 const { selectionRange } = require("./pending-context");
@@ -51,7 +51,7 @@ function createRoleResolver(configDirectory) {
   };
 }
 
-function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwork = () => true, getKeepCachedImages = () => true, viewType = QUICK_ASK_VIEW_TYPE } = {}) {
+function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwork = () => true, viewType = QUICK_ASK_VIEW_TYPE } = {}) {
   const { vault, workspace } = plugin.app;
   const configDirectory = vault.configDir ?? ".obsidian";
   const pluginDirectory = plugin.manifest?.dir ?? `${configDirectory}/plugins/${plugin.manifest?.id ?? "scholar-workbench"}`;
@@ -86,20 +86,13 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
     }));
   }
   const imageDirectory = `${pluginDirectory}/quick-ask/image-cache`;
-  const imageCache = createImageCache({ adapter: vault.adapter, directory: imageDirectory });
-  // The renderer/application realm outlives a plugin reload; it disappears on
-  // reopening Obsidian. Weak application keys avoid retaining closed Vaults.
-  const startupKey = Symbol.for("scholar-workbench.quick-ask.image-startups");
-  const startups = globalThis[startupKey] ??= new WeakMap();
-  const keepImagesAtStartup = getKeepCachedImages();
-  const imagesReady = initializeImageCache(startups, plugin.app, pluginDirectory, async () => {
-    if (!keepImagesAtStartup) await imageCache.clear();
-  }).catch(error => { console.error("Quick Ask image cache cleanup failed", error); });
   function readableImagePath(path) {
     imagePaths([path]);
     // Cached images from an imported sibling host remain readable in this Vault.
     const caches = [imageDirectory, ...["scholar-workbench", "quick-ask"].map(id => `${configDirectory}/plugins/${id}/quick-ask/image-cache`)];
-    return resolveRole(path) === "image" || caches.some(directory => path.startsWith(`${directory}/`) && !path.slice(directory.length + 1).includes("/"));
+    if (caches.some(directory => path.startsWith(`${directory}/`) && !path.slice(directory.length + 1).includes("/"))) return true;
+    // A cache from a different configuration directory is not a Vault attachment.
+    return !/^[^/]+\/plugins\/(quick-ask|scholar-workbench)\/quick-ask\/image-cache\//.test(path) && resolveRole(path) === "image";
   }
 
 
@@ -198,50 +191,15 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       resolveReference,
     },
 
-    images: {
-      async readForSend(paths) {
-        await imagesReady;
-        for (const path of paths) if (!readableImagePath(path)) throw imageError("IMAGE_PATH", path);
+    images: require("./image-files").createImageFiles({
+      adapter: vault.adapter, directory: imageDirectory, files: () => vault.getFiles(),
+      readable: readableImagePath, owner: () => ownerWindow() ?? globalThis,
+      encodeBase64(bytes) {
         const hostRequire = require.desktop ?? require;
         const { Buffer } = hostRequire("node:buffer");
-        return prepareImages(paths, {
-          stat: path => vault.adapter.stat(path), readBinary: path => vault.adapter.readBinary(path),
-          async validate(bytes, path) {
-            let bitmap;
-            try {
-              const owner = ownerWindow() ?? globalThis;
-              const decode = owner.createImageBitmap?.bind(owner) ?? globalThis.createImageBitmap?.bind(globalThis);
-              const BlobClass = owner.Blob ?? globalThis.Blob;
-              const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-              bitmap = await decode(new BlobClass([buffer], { type: imageMime(path) }));
-              if (!(bitmap.width > 0 && bitmap.height > 0)) throw imageError('IMAGE_FORMAT', path);
-            } finally { bitmap?.close(); }
-          },
-          encodeBase64: bytes => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
-        });
+        return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
       },
-      async resourcePath(path) {
-        await imagesReady;
-        if (!readableImagePath(path) || !await vault.adapter.exists(path)) return null;
-        return vault.adapter.getResourcePath(normalizePath(path));
-      },
-      async importFiles(files) {
-        await imagesReady;
-        const inputs = Array.from(files ?? []);
-        validateImageBatch(inputs);
-        const names = inputs.map(file => {
-          if (imageMime(file.name)) return file.name;
-          const extension = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp" }[file.type];
-          if (!extension) throw imageError("IMAGE_FORMAT", file.name);
-          return `pasted-image.${extension}`;
-        });
-        const paths = [];
-        for (let index = 0; index < inputs.length; index++) {
-          paths.push(await imageCache.add({ name: names[index], bytes: await inputs[index].arrayBuffer() }));
-        }
-        return paths;
-      },
-    },
+    }),
 
     pluginData: {
       pluginDirectory,

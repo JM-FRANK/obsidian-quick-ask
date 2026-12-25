@@ -10,6 +10,7 @@ const { inheritSessionRole, hasQuestionHistory } = require("./session-editing");
 
 function newExplorationSessionConfig(settings, current, selection) {
   const config = inheritSessionRole({ ...sessionConfigSnapshot(settings), ...selection?.connection }, current);
+  if (selection?.connection) config.protocol = selection.connection.protocol ?? "responses";
   if (selection?.reasoningEffort != null) config.reasoningEffort = selection.reasoningEffort;
   return config;
 }
@@ -27,6 +28,7 @@ function explorationSessionPlan(parsed, selection, settings) {
   if (!selection || hasQuestionHistory(parsed.records)) return { adopt: false };
   const patch = Object.fromEntries(CONNECTION_KEYS
     .filter(key => selection.connection?.[key] !== undefined).map(key => [key, selection.connection[key]]));
+  patch.protocol ??= "responses";
   patch.reasoningEffort = normalizeReasoningEffort(selection.reasoningEffort, providerReasoningEfforts(selection.connection, settings));
   return { adopt: true, patch };
 }

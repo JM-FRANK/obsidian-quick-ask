@@ -2,7 +2,7 @@
 
 **Status:** Accepted · Amends [ADR 0019](0019-manage-model-connections-as-provider-profiles.md) on the lifetime of session settings\
 **First recorded:** 2026-10-24\
-**Scope:** Quick Ask 1.1 session editing. [ADR 0027](0027-project-history-for-the-target-connection.md) revises how another connection receives history.
+**Scope:** Quick Ask 1.1 session editing. [ADR 0027](0027-project-history-for-the-target-connection.md) revises how another connection receives history, and [ADR 0031](0031-switch-protocols-within-a-session.md) lets a selection change the protocol.
 
 ## Context
 
@@ -18,8 +18,8 @@ Allow edits only when the session is idle. Record each edit as a new event
 and keep earlier turns and their actual configurations intact.
 
 A role or model selection appends `session/configured` with a concrete
-snapshot. The model must use the session's existing protocol, as specified
-in [ADR 0016](0016-support-chat-completions-by-explicit-selection.md).
+snapshot. From 1.2.0 the model may use another request protocol
+([ADR 0031](0031-switch-protocols-within-a-session.md)).
 Validate the effective history before committing a changed connection.
 Automatic retries, tools and compaction stay with the request that
 started them. A manual retry uses the current selection.

@@ -80,7 +80,7 @@ function createProcessView(parent, { ui, translate, onLayout = () => {}, onToggl
       element.dataset.state = value.status;
       element.dataset.reasoningOnly = String(value.steps.every(step => step.kind === "reasoning"));
       const label = ['complete', 'running', 'incomplete', 'failed', 'stopped', 'interrupted'].includes(value.status) ? value.status : 'interrupted';
-      const nextStatus = translate(`process.${label}`);
+      const nextStatus = translate(value.notice?.label === 'process.refusal' ? 'process.refusal' : `process.${label}`);
       if (status.textContent !== nextStatus) ui.setText(status, nextStatus);
       if (initial) { expectedOpen = value.status === 'running'; element.open = expectedOpen; initial = false; }
       else if (previousStatus === 'running' && value.status === 'complete') { expectedOpen = false; element.open = false; collapseRows(); }

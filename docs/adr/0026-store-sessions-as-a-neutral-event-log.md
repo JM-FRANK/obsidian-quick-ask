@@ -1,6 +1,6 @@
 # ADR 0026 — Provider-neutral session log and an in-house request layer
 
-**Status:** Accepted · Builds on [ADR 0010](0010-store-quick-ask-sessions-per-file.md), [ADR 0025](0025-let-older-quick-ask-versions-ignore-or-view-newer-data.md) and [ADR 0027](0027-project-history-for-the-target-connection.md)\
+**Status:** Accepted · Builds on [ADR 0010](0010-store-quick-ask-sessions-per-file.md), [ADR 0025](0025-let-older-quick-ask-versions-ignore-or-view-newer-data.md) and [ADR 0027](0027-project-history-for-the-target-connection.md). [ADR 0031](0031-switch-protocols-within-a-session.md) uses this format to switch protocols\
 **First recorded:** 2026-12-15\
 **Scope:** Quick Ask 1.2.0 onward
 
@@ -84,8 +84,8 @@ automatically.
 ## Consequences
 
 The request layer can change without migrating stored conversations. The
-format no longer prevents switching protocols within a session, although
-1.2 does not offer it.
+format also lets 1.2 switch protocols within a session
+([ADR 0031](0031-switch-protocols-within-a-session.md)).
 
 Quick Ask 1.1.1 and 1.1.2 open an upgraded conversation read-only. Quick Ask
 1.1.0 can still append to it. Version 1.2 reads those records, and ignores a

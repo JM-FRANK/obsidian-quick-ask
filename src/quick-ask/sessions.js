@@ -1,5 +1,6 @@
 const { sessionConfigSnapshot } = require("./settings");
-const { NEUTRAL_HISTORY, declaration, declaresNeutral, sessionViews, encodeAppend, sessionConfig, snapshotRecord, sourceConfig } = require("./session-format");
+const { ANTHROPIC_MESSAGES, RETAINED_IMAGES, declaresImages, NEUTRAL_HISTORY, declaration, declaresNeutral,
+  MIXED_PROTOCOLS, declaresMixed, sessionViews, encodeAppend, sessionConfig, snapshotRecord, sourceConfig } = require("./session-format");
 
 // Durable Quick Ask session storage: one append-only JSONL log per session plus
 // a derived navigation index. The layout is ADR 0010; the tolerant replay and
@@ -14,17 +15,25 @@ const { NEUTRAL_HISTORY, declaration, declaresNeutral, sessionViews, encodeAppen
 const CURRENT_SCHEMA_VERSION = 1;
 const CHAT_SCHEMA_VERSION = 2;
 const EDIT_SCHEMA_OFFSET = 2;
-function sessionSchemaVersion(config) {
+const MESSAGES_SCHEMA_VERSION = 5;
+function sessionSchemaVersion(config, edited = false) {
   const protocol = config?.protocol ?? "responses";
-  return protocol === "responses" ? CURRENT_SCHEMA_VERSION : protocol === "chat-completions" ? CHAT_SCHEMA_VERSION : null;
+  // Schema 5 already requires a reader that understands edits.
+  if (protocol === "anthropic-messages") return MESSAGES_SCHEMA_VERSION;
+  const offset = edited ? EDIT_SCHEMA_OFFSET : 0;
+  if (protocol === "responses") return CURRENT_SCHEMA_VERSION + offset;
+  if (protocol === "chat-completions") return CHAT_SCHEMA_VERSION + offset;
+  return null;
 }
 function isSupportedSession(parsed) {
   if (!parsed?.header) return false;
-  const expected = sessionSchemaVersion(parsed.header?.config);
-  return !parsed.damaged && expected !== null && [expected, expected + EDIT_SCHEMA_OFFSET].includes(parsed.version ?? parsed.header?.schemaVersion ?? 1);
+  const { config, schemaVersion } = parsed.header;
+  const expected = sessionSchemaVersion(config);
+  return !parsed.damaged && expected !== null &&
+    [expected, sessionSchemaVersion(config, true)].includes(parsed.version ?? schemaVersion ?? 1);
 }
 // Feature declarations apply to the entire physical log, including withdrawn turns.
-const SUPPORTED_FEATURES = new Set([NEUTRAL_HISTORY]);
+const SUPPORTED_FEATURES = new Set([NEUTRAL_HISTORY, RETAINED_IMAGES, ANTHROPIC_MESSAGES, MIXED_PROTOCOLS]);
 function unknownFeatures(records = []) {
   const unknown = [];
   for (const { kind, payload } of records) {
@@ -36,7 +45,7 @@ function unknownFeatures(records = []) {
   return unknown;
 }
 function hasUnknownSchema(parsed) {
-  return (parsed?.version ?? parsed?.header?.schemaVersion) > CHAT_SCHEMA_VERSION + EDIT_SCHEMA_OFFSET;
+  return (parsed?.version ?? parsed?.header?.schemaVersion) > MESSAGES_SCHEMA_VERSION;
 }
 function isWritableSession(parsed) {
   if (!isSupportedSession(parsed) || (parsed.unknownFeatures ?? unknownFeatures(parsed.records)).length) return false;
@@ -99,6 +108,8 @@ const KNOWN_RECORD_KINDS = new Set([
   "session/renamed",
   "session/search-state",
   "session/features",
+  "session/images",
+  "session/thinking-discarded",
   "session/configured",
   "session/withdrawn",
   "search/result",
@@ -384,8 +395,9 @@ class QuickAskSessionStore {
     const index = await this.ensureIndex();
     await this.enqueue(id, async () => {
       if (await this.pluginData.dataAdapter.exists(this.adapterPathFor(id))) throw new Error("Quick Ask session already exists");
+      const features = header.schemaVersion === MESSAGES_SCHEMA_VERSION ? [NEUTRAL_HISTORY, ANTHROPIC_MESSAGES] : [NEUTRAL_HISTORY];
       await this.pluginData.dataAdapter.write(this.adapterPathFor(id),
-        `${JSON.stringify(header)}\n${JSON.stringify(declaration(0, created))}\n`);
+        `${JSON.stringify(header)}\n${JSON.stringify(declaration(0, created, features))}\n`);
     });
     index.sessions.push({
       id,
@@ -436,15 +448,18 @@ class QuickAskSessionStore {
       // cannot authorize upgrading a legacy file restored in its place.
       if (starting && (parsed.running || (upgrade && upgradeGuard === null) || (upgradeGuard && (neutral ||
           upgradeGuard.version !== await legacyVersion(parsed.validText))))) throw changed();
-      if (starting || kind === "session/configured") sourceConfig(parsed.header, payload?.config);
-      const next = snapshotRecord({ seq: parsed.nextSeq + Number(upgrade), at: timestamp, kind, payload: payload ?? {} });
-      const { record, replay } = encodeAppend(parsed.header, parsed.records, next, expectedConfig);
-      const suffix = (upgrade ? [declaration(parsed.nextSeq, timestamp), record] : [record])
+      const declareImages = (kind === "session/images" || payload?.retainedImages) && !parsed.records.some(declaresImages);
+      const prefix = [];
+      if (upgrade) prefix.push(declaration(parsed.nextSeq, timestamp));
+      if (declareImages) prefix.push(declaration(parsed.nextSeq + prefix.length, timestamp, RETAINED_IMAGES));
+      const next = snapshotRecord({ seq: parsed.nextSeq + prefix.length, at: timestamp, kind, payload: payload ?? {} });
+      const { record, replay } = encodeAppend(parsed.header, [...parsed.records, ...prefix], next, expectedConfig);
+      const suffix = [...prefix, record]
         .map(value => JSON.stringify(value) + "\n").join("");
       const path = this.adapterPathFor(id), adapter = this.pluginData.dataAdapter;
       // Exact equality reuses the validation above, including feature gates
       // and running state. A torn suffix must also match before we discard it.
-      if (upgrade || parsed.tornTail || expectedText !== undefined ||
+      if (prefix.length || kind === "session/images" || parsed.tornTail || expectedText !== undefined ||
           (adapter.process && (starting || kind.startsWith("compaction/")))) {
         await adapter.process(path, current => {
           if (current !== parsed.validText + (parsed.tail ?? "")) throw changed();
@@ -469,27 +484,38 @@ class QuickAskSessionStore {
     });
   }
 
-  // First edit upgrades the format together with its event. An old reader
-  // rejects the new header instead of replaying withdrawn or misconfigured data.
+  // The first edit raises the schema, a protocol switch included. Releases
+  // before feature declarations refuse the new header instead of appending.
   async commitEdit(id, kind, payload, { nextSeq, expectedText } = {}) {
     return this.enqueue(id, async () => {
       const parsed = await this.readLog(id);
       if (!isWritableSession(parsed) || parsed.running || (expectedText !== undefined && parsed.validText !== expectedText) || (nextSeq !== undefined && parsed.nextSeq !== nextSeq))
         throw new Error("Session changed; reload before editing");
-      if (kind === "session/configured") sourceConfig(parsed.header, payload.config);
-      const record = snapshotRecord({ seq: parsed.nextSeq, at: new Date(this.scheduler?.now?.() ?? Date.now()).toISOString(), kind, payload });
-      const header = { ...parsed.header, schemaVersion: sessionSchemaVersion(parsed.header.config) + EDIT_SCHEMA_OFFSET };
+      const at = new Date(this.scheduler?.now?.() ?? Date.now()).toISOString();
+      const additions = [];
+      const mixed = parsed.records.some(declaresMixed);
+      if (kind === "session/configured") {
+        const next = sourceConfig(parsed.header, payload.config);
+        // Until the first switch every edit has the header's protocol.
+        if (!mixed && next.protocol !== (parsed.header.config?.protocol ?? "responses")) {
+          const features = parsed.records.some(declaresNeutral) ? [MIXED_PROTOCOLS] : [NEUTRAL_HISTORY, MIXED_PROTOCOLS];
+          additions.push(declaration(parsed.nextSeq, at, features));
+        }
+      }
+      const header = { ...parsed.header, schemaVersion: sessionSchemaVersion(parsed.header.config, true) };
+      const record = snapshotRecord({ seq: parsed.nextSeq + additions.length, at, kind, payload });
+      const suffix = [...additions, record].map(value => JSON.stringify(value) + "\n").join("");
       const path = this.adapterPathFor(id), adapter = this.pluginData.dataAdapter;
       // Obsidian rename refuses an existing destination. Its public atomic
-      // read-modify-save primitive commits the upgraded header and event together.
+      // read-modify-save primitive commits any declaration and edit together.
       await adapter.process(path, current => {
         if (current !== parsed.validText + (parsed.tail ?? ""))
           throw new Error("Session changed; reload before editing");
         const prefix = parsed.header.schemaVersion === header.schemaVersion ? parsed.validText
           : JSON.stringify(header) + parsed.validText.slice(parsed.validText.indexOf("\n"));
-        return prefix + JSON.stringify(record) + "\n";
+        return prefix + suffix;
       });
-      try { await this.touch(id, { at: record.at, kind, payload }); } catch (error) { this.onError(error); }
+      try { await this.touch(id, { at, kind, payload }); } catch (error) { this.onError(error); }
       await this.notifyCommitted(id);
       return record;
     });

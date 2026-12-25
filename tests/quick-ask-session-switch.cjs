@@ -61,3 +61,11 @@ test('replayed history shows the marker above the question that used the change'
     assert.equal(messages[at + 1].text, 'Second');
   }
 });
+
+test('a change of protocol alone records the protocol, which a model or connection change does not', () => {
+  const before = connection('a');
+  assert.equal(switchEntries({ config: before }, { config: connection('a', { protocol: 'chat-completions' }) })[0].protocol, 'chat-completions');
+  for (const after of [connection('b', { protocol: 'chat-completions' }),
+    connection('a', { protocol: 'chat-completions', providerProfileName: 'Other' }), connection('a', { baseUrl: 'https://b.example' })])
+    assert.equal(Object.hasOwn(switchEntries({ config: before }, { config: after })[0], 'protocol'), false);
+});

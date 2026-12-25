@@ -44,7 +44,7 @@ Conversations are saved locally. The passage you asked about stays above your qu
 
 ### Your models, your way of asking
 
-Save several connections, using either the Responses or Chat Completions protocol. Pick a role, such as **Literature Reading**, **Study Quiz** or your own prompt. You can then switch role, model and reasoning effort from the conversation header.
+Save several connections, using the Responses, Chat Completions or Anthropic Messages protocol. Pick a role, such as **Literature Reading**, **Study Quiz** or your own prompt. You can then switch role, model and reasoning effort from the conversation header.
 
 <p align="center">
   <img src="assets/model-and-role.png" width="720" alt="The conversation header menus for choosing a saved role, a model and a reasoning effort." />

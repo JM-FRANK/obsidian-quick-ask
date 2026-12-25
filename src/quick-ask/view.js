@@ -1,4 +1,4 @@
-const { modelChoices, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft, hasQuestionHistory } = require("./session-editing");
+const { modelChoices, changedConnection, selectionLabel, recoverableDraft, inheritSessionRole, hasPendingDraft, hasQuestionHistory } = require("./session-editing");
 const { imageMime, imagePaths, imageError, IMAGE_MAX_COUNT } = require("./images");
 const { appendImageDraft, imageDraftPaths } = require("./image-drafts");
 const { renderImages } = require("./image-ui");
@@ -12,8 +12,9 @@ const { createScrollFollow } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
 const { normalizeDisplaySettings } = require("./settings");
 const { createConversationRenderer } = require("./conversation-renderer");
-const { conversationFromRecords, questionFromInput, questionAccepted, messageKey } = require("./conversation-messages");
+const { conversationFromRecords, incompleteNotice, needsIncompleteNotice, imageSlots, omitImages, questionFromInput, questionAccepted, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
+const { replayRecords } = require("./sessions");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
 const { explorationTitle, explorationTurnCount } = require("./selection-transfer");
@@ -60,6 +61,7 @@ class QuickAskView {
     // The session whose turn this view is watching; switching sessions only
     // changes what is displayed, never what keeps running.
     this.trackedSessionId = null;
+    this.imageChanges = [];
     this.messages = [];
     this.conversationRenderer = createConversationRenderer({
       environment,
@@ -90,6 +92,7 @@ class QuickAskView {
     this.mounted = false;
     this.streaming = null;
     this.sendReservations = new Map();
+    this.imageImports = 0;
     this.scrollFollow = createScrollFollow();
     this.paintFrame = null;
     this.followFrame = null;
@@ -476,9 +479,11 @@ class QuickAskView {
   // is not rewritten per token.
   applyProjection(projection) {
     if (!projection) return;
+    const notice = projection.kind === "turn" && projection.status === "incomplete"
+      ? incompleteNotice(projection, projection.answerText) : null;
     if (projection.processVersion === 1) {
       if (projection.group) this.updateProcessTools(projection.group);
-      this.updateProcess(projection.turnId, projection.process, projection.kind === 'turn' ? projection.status : 'running', projection.answerText);
+      this.updateProcess(projection.turnId, projection.process, projection.kind === 'turn' ? projection.status : 'running', projection.answerText, notice);
       this.streaming = { ...(this.streaming ?? { status: 'running', text: '', reasoning: '', error: null }),
         processVersion: 1, process: projection.process, text: processParts(projection.process).answer };
     }
@@ -548,12 +553,17 @@ class QuickAskView {
     if (projection.kind === "turn") {
       this.streaming = {
         ...(this.streaming ?? { reasoning: "", text: "" }),
-        status: projection.status,
+        status: projection.status, notice, refusalExplanation: projection.refusalExplanation,
         error: Object.hasOwn(projection, 'error') ? projection.error : this.streaming?.error ?? null,
       };
       this.renderSendButton();
       this.renderConversation();
     }
+  }
+
+  // `change` names either recorded image targets or one changed Vault file.
+  refreshImages(change) {
+    this.conversationRenderer.refreshImages(change);
   }
 
   pendingImagePaths() {
@@ -565,7 +575,7 @@ class QuickAskView {
     this.processToolGroups.set(group.id, group);
   }
 
-  updateProcess(turnId, steps = [], status = 'running', answerText = undefined) {
+  updateProcess(turnId, steps = [], status = 'running', answerText = undefined, notice = null) {
     if (!turnId) return;
     const parts = processParts(steps, answerText);
     const displaySteps = parts.steps.map(step => step.kind !== 'tool' ? { ...step } : {
@@ -577,9 +587,10 @@ class QuickAskView {
       entry = { kind: 'process', id: turnId, turnId };
       this.messages.push(entry);
     }
-    Object.assign(entry, { steps: displaySteps, status,
+    Object.assign(entry, { steps: displaySteps, status, notice,
       activeStepId: status === 'running' && steps.at(-1)?.kind === 'reasoning' ? steps.at(-1).id : null });
     this.conversationRenderer.updateProcess(entry);
+    return entry;
   }
 
   updateToolHistory(group) {
@@ -603,6 +614,7 @@ class QuickAskView {
     if (this.activeSessionId === id) this.saveDraft();
     const owner = this.drafts.get(id);
     if (!owner) return;
+    this.imageImports++;
     try {
       if (imageDraftPaths(owner).length + files.length > IMAGE_MAX_COUNT) throw imageError("IMAGE_COUNT");
       const paths = imagePaths(await this.environment.images.importFiles(files));
@@ -612,6 +624,7 @@ class QuickAskView {
       this.pending = updated.pending;
       this.saveDraft(); this.renderPending();
     } catch (error) { this.imageError(error); }
+    finally { this.imageImports--; }
   }
 
   // Two full-width stacks: every File Row, then every Selection Preview Row.
@@ -1025,6 +1038,7 @@ class QuickAskView {
       if (result.status === "invalid") this.showValidationError(result.errors);
       else if (result.status === "skipped" || result.status === "rejected") this.ui.notice(this.t(this.getSettings(), "compaction.nothing"));
       else if (result.status === "busy") this.ui.notice(this.t(this.getSettings(), "composer.busy"));
+      else if (result.error?.code === "SESSION_RELOAD") this.ui.notice(result.error.message);
       return result;
     } catch { this.ui.notice(this.t(this.getSettings(), "compaction.failed")); }
     finally {
@@ -1172,7 +1186,9 @@ class QuickAskView {
     if (!accepted && (visible || this.drafts.has(sessionId))) {
       const current = visible ? { ...this.drafts.get(sessionId), ...this.captureDraft() }
         : this.drafts.get(sessionId) ?? { composer: "", pending: createPendingContext() };
-      const recovered = recoverSubmittedDraft(current, submission, { restoreDraft: cancelled || !retry });
+      const recovered = recoverSubmittedDraft(current, submission, {
+        restoreDraft: cancelled || !retry || result?.error?.code === "SESSION_RELOAD",
+      });
       const restored = recovered.failedSubmission.restored;
       if (cancelled) recovered.failedSubmission = null;
       this.drafts.set(sessionId, recovered);
@@ -1196,13 +1212,16 @@ class QuickAskView {
       if (!result.turnId) this.messages = this.messages.filter(item => item !== entry && !switches.includes(item));
     } else if (result?.status === "complete" || result?.status === "incomplete" || (result?.status === "stopped" && accepted)) {
       this.conversationRenderer.settleReasoning(result.processVersion !== 1);
-      if (result.processVersion === 1) this.updateProcess(result.turnId, result.process, result.status, result.text);
-      if (result.text || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
+      const notice = result.status === "incomplete" ? incompleteNotice(result) : null;
+      const process = result.processVersion === 1 && this.updateProcess(result.turnId, result.process, result.status, result.text, notice);
+      if (result.text || result.refusalExplanation || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
         role: "assistant", text: result.text ?? "", reasoning: result.processVersion === 1 ? "" : result.reasoning ?? "", settled: true, turnId: result.turnId,
+        refusalExplanation: result.refusalExplanation,
         ...(result.turnId ? { messageKey: messageKey(result.turnId, "assistant") } : {}),
         sources: result.sources ?? [], searchSuggestions: result.searchSuggestions ?? [], searchStatuses: result.searchStatuses ?? [], displayText: result.displayText,
         usage: this.usage ?? null, model: (this.getConfig?.(sessionId) ?? {}).model ?? null,
       });
+      if (notice && needsIncompleteNotice(notice, process?.steps)) this.messages.push(notice);
       this.streaming = null;
       this.stagedReferences = new Set(); this.stagedSelections = new Set();
     } else if (result?.status === "invalid" || result?.status === "busy") {
@@ -1412,6 +1431,12 @@ class QuickAskView {
     this.conversationRenderer.resetLive(this.roots.live);
     this.scrollFollow.submit();
     this.messages = [];
+    // Omissions recorded while the log is being read may be missing from it.
+    this.imageChanges = [];
+    const replay = records => {
+      this.messages = conversationFromRecords(records ?? []);
+      omitImages(this.messages, this.imageChanges);
+    };
     this.hasSessionHistory = false;
     this.sessionUnavailable = false;
     this.sessionReadOnly = false;
@@ -1435,13 +1460,13 @@ class QuickAskView {
       let previewed = false;
       loaded = await this.runtime.load(id, { onParsed: async parsed => {
         if (generation !== this.activationGeneration || !this.mounted) return;
-        this.messages = conversationFromRecords(parsed.records ?? []);
+        replay(parsed.records);
         previewed = true;
         this.renderConversation();
         if (this.messages.length) await this.yieldHistoryPaint();
       } });
       if (!previewed && generation === this.activationGeneration)
-        this.messages = conversationFromRecords(loaded?.parsed?.records ?? []);
+        replay(loaded?.parsed?.records);
     } catch (error) {
       if (generation !== this.activationGeneration || !this.mounted) return null;
       this.sessionUnavailable = true;
@@ -1469,7 +1494,7 @@ class QuickAskView {
     if (recover && this.runtime.recover) {
       // A pending turn with a recoverable stored Response is retrieved; the
       // runtime marks everything else interrupted and retryable.
-      const recovered = await this.runtime.recover(id, { retrieve: this.retrieveResponse ? responseId => this.retrieveResponse(id, responseId) : null });
+      const recovered = await this.runtime.recover(id, { retrieve: this.retrieveResponse ? (responseId, turnId) => this.retrieveResponse(id, responseId, turnId) : null });
       if (recovered?.status === "interrupted") {
         this.environment.ui.notice(this.t(settings0(this), "sidebar.turnInterrupted"));
       }
@@ -1654,8 +1679,13 @@ class QuickAskView {
       if (this.mounted) this.renderHeader();
     }
     if (sessionId !== this.trackedSessionId) return false;
+    if (projection.kind === "images") {
+      this.imageChanges.push(...projection.changes);
+      this.refreshImages({ targets: omitImages(this.messages, projection.changes) });
+      return true;
+    }
     if (projection.kind === "accepted") {
-      const { explorations, turnId } = projection;
+      const { explorations, turnId, retainedImages } = projection;
       if (explorations?.length) {
         this.pending = removeExplorations(this.pending, explorations);
         if (!this.messages.some(entry => entry.kind === "exploration" && entry.turnId === turnId)) {
@@ -1666,6 +1696,14 @@ class QuickAskView {
           else this.messages.splice(index, 0, ...cards);
           this.renderConversation();
         }
+      }
+      if (retainedImages) {
+        // While this session is still loading, only the send holds the question.
+        const slots = imageSlots(turnId, retainedImages);
+        const staged = this.runtime.stateFor(sessionId).staging?.stagedEntry;
+        for (const entry of this.messages) if (entry.role === "user" && entry.turnId === turnId) entry.imageSlots = slots;
+        if (staged) staged.imageSlots = slots;
+        this.refreshImages({ targets: new Set(slots.map(slot => slot.target)) });
       }
       this.refreshPendingFiles();
     }
@@ -1736,11 +1774,14 @@ class QuickAskView {
   openModelMenu(anchor) {
     if (!this.canConfigure()) return;
     const sessionId = this.activeSessionId, config = this.runtime.snapshot(sessionId).config;
-    const choices = modelChoices(this.getSettings()?.quickAsk, config.protocol ?? "responses", this.t(this.getSettings(), "providers.default"));
+    const choices = modelChoices(this.getSettings()?.quickAsk, null, this.t(this.getSettings(), "providers.default"));
+    // Connections can share an endpoint, key and model; mark only one of them.
+    const matches = choices.filter(choice => !changedConnection(config, choice.config));
+    const selected = matches.find(choice => choice.profileId === config.providerProfileId) ?? matches[0];
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = this.ui.modelMenu(anchor, [
       { label: this.t(this.getSettings(), "providers.chooseModel"), entries: choices.map(choice => ({
-        label: choice.label, current: choice.config.baseUrl === config.baseUrl && choice.model === config.model && choice.config.secretId === config.secretId,
+        label: choice.label, current: choice === selected,
         choose: () => { if (sessionId === this.activeSessionId) void this.configureSession(choice.config); },
       })) },
       { label: this.t(this.getSettings(), "reasoning.effort"), entries: this.runtime.availableReasoningEfforts(sessionId).map(value => ({
@@ -1753,11 +1794,26 @@ class QuickAskView {
   async configureSession(patch) {
     if (!this.canConfigure()) return null;
     return this.runSessionAction(async () => {
-      const result = await this.runtime.configure(this.activeSessionId, patch);
-      if (result.status !== "committed") this.ui.notice(this.t(this.getSettings(), result.error?.code === "HISTORY_INCOMPATIBLE" ? "editing.incompatible" : "sidebar.actionFailed"));
+      const sessionId = this.activeSessionId;
+      const result = await this.runtime.configure(sessionId, patch);
+      if (result.status !== "committed") this.ui.notice(result.error?.code !== "HISTORY_INCOMPATIBLE" ? this.t(this.getSettings(), "sidebar.actionFailed")
+        : await this.incompatibleNotice(sessionId, result.error.turnId));
       this.refreshTokenFacts();
       return result;
     });
+  }
+
+  // The sidebar shows no turn numbers, so name the refused question by its
+  // place among the visible questions and how it begins.
+  async incompatibleNotice(sessionId, turnId) {
+    if (!turnId) return this.t(this.getSettings(), "editing.incompatible");
+    const records = replayRecords(await this.sessionStore.readLog(sessionId));
+    const questions = conversationFromRecords(records).filter(entry => entry.role === "user");
+    const index = questions.findIndex(entry => entry.messageKey === messageKey(turnId, "user"));
+    const text = [...questions[index].text.replace(/\s+/g, " ")];
+    const excerpt = text.length > 30 ? `${text.slice(0, 30).join("").trimEnd()}…` : text.join("");
+    return this.t(this.getSettings(), excerpt ? "editing.incompatibleQuestion" : "editing.incompatibleUntitled",
+      { number: index + 1, excerpt });
   }
 
   hasUnsentDraft(commandDraft = null) {

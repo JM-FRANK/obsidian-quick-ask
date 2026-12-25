@@ -111,12 +111,12 @@ test('the session format lists exactly the record kinds the reader knows', () =>
 
 test('the session format header versions match what the reader accepts', () => {
   const text = read('session-format.md');
-  const rows = [...text.matchAll(/^\| (\d+) \| (Responses|Chat Completions) session,? (never edited|after its first)/gm)];
+  const rows = [...text.matchAll(/^\| (\d+) \| (Responses|Chat Completions|Anthropic Messages) session,? (never edited|after its first)/gm)];
   assert.ok(rows.length > 0, 'the header version table is missing');
   let highest = 0;
   for (const [, version, protocol] of rows) {
     const schemaVersion = Number(version);
-    const header = { schemaVersion, config: { protocol: protocol === 'Responses' ? 'responses' : 'chat-completions' } };
+    const header = { schemaVersion, config: { protocol: { Responses: 'responses', 'Chat Completions': 'chat-completions', 'Anthropic Messages': 'anthropic-messages' }[protocol] } };
     assert.equal(isSupportedSession({ header, version: schemaVersion }), true, `version ${version} for ${protocol}`);
     highest = Math.max(highest, schemaVersion);
   }

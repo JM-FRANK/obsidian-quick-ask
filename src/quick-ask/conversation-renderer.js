@@ -6,10 +6,12 @@ const { formatTokens } = require("./tokens");
 const { createUsagePill, buildUsageDetail } = require("./usage-pill");
 const { createToolHistoryView } = require("./tool-history-view");
 const { processParts } = require("./turn-process");
+const { withRefusalExplanation, needsIncompleteNotice } = require("./conversation-messages");
 const { safeSourceUrl } = require("./web-search");
 const { explorationTitle, explorationTurnCount, hasExplorationBranches } = require("./selection-transfer");
 const { REASONING_LEVELS } = require("./reasoning");
 const { STUDY_PROFILE_ID } = require("./profiles");
+const { PROTOCOL_NAMES } = require("./provider-profiles");
 
 let messageLabelId = 0;
 
@@ -44,6 +46,7 @@ function createConversationRenderer({
   // Answers' usage panels, forgotten when history resets so discarded bubbles
   // are not kept alive.
   const usagePanels = new Set();
+  const imageCards = new Set();
   let liveParts = null;
   let settlingReasoning = null;
 
@@ -98,18 +101,27 @@ function createConversationRenderer({
       const body = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-body" });
       let actions = null;
       if (entry.role === "assistant" && entry.settled !== false) {
-        paints.push(ui.renderMarkdown(body, entry.displayText ?? entry.text, entry.sourcePath ?? "", { previewImages: true }).catch(() => {
+        const text = withRefusalExplanation(entry.text, entry.refusalExplanation);
+        // Selection exploration reads the text around a selection. Keep the
+        // provider's explanation outside the selectable answer context.
+        const answer = entry.refusalExplanation ? ui.createEl(body, "div", { cls: "scholar-quick-ask-answer-text" }) : body;
+        if (entry.refusalExplanation) {
+          if (entry.text) ui.createEl(body, "span", { text: "\n\n" });
+          ui.createEl(body, "p", { cls: "scholar-quick-ask-stream-text", text: entry.refusalExplanation });
+        }
+        paints.push(ui.renderMarkdown(answer, entry.displayText ?? entry.text, entry.sourcePath ?? "", { previewImages: true }).catch(() => {
           if (generation !== historyGeneration) return;
-          body.style.whiteSpace = "pre-wrap"; ui.setText(body, entry.text);
+          answer.style.whiteSpace = "pre-wrap"; ui.setText(answer, entry.text);
         }).then(() => {
           if (generation === historyGeneration) onLayout();
         }));
         // Copy and the usage pill share one quiet row, as in the exploration popup.
-        if (entry.text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
-        if (entry.text) renderCopyButton(actions, entry.text);
+        if (text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
+        if (text) renderCopyButton(actions, text);
         if (entry.usage?.total) renderUsagePill(bubble, actions, entry);
-      } else ui.setText(body, entry.text);
-      if (entry.images?.length) renderImages({ parent: body, paths: entry.images, environment, translate });
+      } else ui.setText(body, entry.kind === "interrupted" && entry.label ? translate(entry.label) : entry.text);
+      if (entry.images?.length) for (const card of renderImages({ parent: body, paths: entry.images, environment, translate,
+        slotAt: index => entry.imageSlots?.[index] })) imageCards.add(card);
       if (entry.retry) {
         const retry = ui.createEl(bubble, "button", { text: translate("submission.retry"), attributes: { type: "button" } });
         retry.addEventListener("click", () => { void onRetry(entry.retry); });
@@ -282,23 +294,28 @@ function createConversationRenderer({
       const textNode = answer.ownerDocument.createTextNode("");
       answer.appendChild(textNode);
       const thinking = ui.createEl(bubble, "div", { text: translate("composer.thinking") });
+      const notice = ui.createEl(live, "div", { cls: "scholar-quick-ask-message" });
+      ui.createEl(notice, "div", { cls: "scholar-quick-ask-message-body" });
       const error = ui.createEl(live, "div", { cls: "scholar-quick-ask-error" });
       const errorText = ui.createEl(error, "span");
       const retry = ui.createEl(error, "button", { text: translate("common.retry"), attributes: { type: "button" } });
       retry.addEventListener("click", () => { void onRetryFailed(); });
-      liveParts = { bubble, reasoning, textNode, thinking, error, errorText, retry, errorLabel: null };
+      liveParts = { bubble, reasoning, textNode, thinking, notice, error, errorText, retry, errorLabel: null };
     }
     const parts = liveParts;
     const ordered = stream.processVersion === 1;
     const visibleProcess = ordered && processParts(stream.process).steps.some(step => step.kind !== "reasoning" || showReasoning);
     parts.reasoning.update(ordered ? "" : stream.reasoning ?? "", stream.status === "running" && !stream.text);
-    const text = stream.text ?? "";
+    const text = withRefusalExplanation(stream.text ?? "", stream.refusalExplanation);
     const textId = ordered ? stream.process?.at(-1)?.id : null;
     updateStreamText(parts.textNode, text, parts.textId !== textId);
     parts.textId = textId;
     parts.thinking.hidden = Boolean(visibleProcess || text || (stream.reasoning && showReasoning) || stream.status !== "running");
     parts.bubble.classList.toggle("is-streaming", stream.status === "running");
     parts.bubble.hidden = !text && (ordered ? visibleProcess || stream.status !== "running" : stream.status !== "running" && !stream.reasoning);
+    // A view opened during the turn never receives its result, only this state.
+    parts.notice.hidden = !stream.notice || !needsIncompleteNotice(stream.notice, ordered ? processParts(stream.process).steps : []);
+    if (!parts.notice.hidden) ui.setText(parts.notice.firstChild, translate(stream.notice.label));
     parts.retry.hidden = hasRetry;
     parts.error.hidden = !["failed", "interrupted"].includes(stream.status);
     if (!parts.error.hidden) {
@@ -375,7 +392,9 @@ function createConversationRenderer({
     if (suffix) ui.createEl(line, "span", { cls: "scholar-quick-ask-switch-fixed", text: suffix });
     // The tooltip keeps the whole line, and the connection for a model.
     const text = `${before}${name}${suffix}`;
-    ui.setTooltip(divider, !role && entry.connection ? `${text}\n${translate("switch.connection", { connection: entry.connection })}` : text);
+    const source = role ? "" : [entry.connection && translate("switch.connection", { connection: entry.connection }),
+      PROTOCOL_NAMES[entry.protocol]].filter(Boolean).join(" · ");
+    ui.setTooltip(divider, source ? `${text}\n${source}` : text);
   }
 
   // The fade marks only a name that is actually cut, and follows sidebar resizes.
@@ -396,6 +415,7 @@ function createConversationRenderer({
     reasoningViews.clear();
     toolHistoryViews.clear();
     usagePanels.clear();
+    imageCards.clear();
     truncation?.disconnect();
     historyGeneration += 1;
   }
@@ -409,6 +429,7 @@ function createConversationRenderer({
     markExplorable,
     renderHistoryEntries,
     resetHistory,
+    refreshImages(change) { for (const card of imageCards) if (card.affectedBy(change)) card.refresh(); },
     closeUsagePanels() { for (const panel of usagePanels) panel.hidden = true; },
     renderLive,
     resetLive,

@@ -11,6 +11,20 @@
 
 已有独立搜索API（包括DeepSeek Search）和DuckDuckGo的执行方式保持不变。两种方式均保留文件与图片工具的逐路径权限检查。没有自动探测或自动降级。
 
+## Anthropic（Messages 协议）
+
+| 设置 | 值 |
+| --- | --- |
+| 协议 | Anthropic Messages |
+| Base URL | `https://api.anthropic.com/v1`，或兼容中转 |
+| 模型 | 名称以 `claude-` 或 `anthropic/claude-` 开头 |
+| 命名密钥 | 该服务的 API Key |
+| 搜索方式 | 模型提供商的服务端搜索 |
+
+这条路径**只用独立搜索**，连接设成“混合调用”也一样。主模型调用 web_search 函数后，Quick Ask 单独发一次请求，只带搜索词和 Anthropic 的 `web_search_20250305` 工具，最多搜索 3 次。回答和来源作为工具结果交回主对话。模型没有实际搜索时按失败处理。
+
+搜索请求不带推理强度设置。下文的 2048 输出 token 上限在这里只对 Claude 4.5 代型号生效，其他型号按型号决定上限。
+
 ## DeepSeek Search
 
 | 设置 | 值 |
@@ -42,7 +56,7 @@
 
 选择 **Responses** 时，此路径保持 Responses 协议，发送到 `/v1/responses`，在 `get-full-file`、`get-image` 之外增加 `{"type":"web_search"}`，使用 `tool_choice: "auto"`。显式添加的上下文仍随请求发送。关闭联网后仅移除搜索工具，文件与图片工具持续可用，并在实际执行时检查路径授权。
 
-**已有会话保存创建时的协议、地址和模型。修改设置后请新建会话测试。** 不会在请求失败后自动换协议。
+**已有会话保存自己的协议、地址和模型，修改设置不会影响它。改完设置后，请在模型菜单中重新选择模型，或新建会话再测试。** 不会在请求失败后自动换协议。
 
 此前 CPA 日志中的 `/v1/models/...:generateContent` 返回404，说明那个原生接口路径在该地址没有开放；不应把这条路径当作 CPA Responses 搜索接口。CPA/AGY 的这条 Responses 搜索链路已使用 Quick Ask 实际 conversation + transport 实测，单次流式请求成功，返回 completed 搜索记录、来源和 url_citation。其他 CPA 模型是否支持由其渠道决定，不把一个模型的实测扩大为所有模型保证。
 
@@ -61,7 +75,7 @@
 
 **不再人为只允许两款模型，也不要求官方域名。** `google/` 模型名前缀也可识别。开启联网时使用原生搜索请求；关闭联网与生成本地摘要时继续使用原 Chat 接口，不继承搜索权限。Google 搜索轮继续声明文件和图片函数，按调用 ID 回传结果并保留思考签名；显式上下文照常发送。原生接口启用工具上下文循环。厂商或中转不支持混合工具时会显示其实际错误，不静默撤掉读取工具。
 
-目前 Google 原生搜索返回完整回答后展示，不逐字流式输出；停止按钮会停止等待并忽略迟到结果。原生响应保存在 Chat 会话的 `extra_content.google` 中；下一次原生请求恢复其完整内容，普通 Chat 请求只发送原有对话字段，不向兼容接口发送应用保存的 native wrapper。
+目前 Google 原生搜索返回完整回答后展示，不逐字流式输出；停止按钮会停止等待并忽略迟到结果。原生响应保存在 Chat Completions 记录的 `extra_content.google` 中；下一次原生请求恢复其完整内容，普通 Chat 请求只发送原有对话字段，不向兼容接口发送应用保存的 native wrapper。
 
 显式 Gemini 原生路径（`/v1beta/openai`、`/v1beta`、`/v1alpha`）或官方 Gemini API 地址使用原生适配；末尾 `/openai` 移除后追加 `/models/MODEL:generateContent`。普通兼容路径（如 CPA 的 `/v1`）保持 CC，使用 `tools: [{"google_search":{}}]`，不猜测中转支持原生 URL。
 

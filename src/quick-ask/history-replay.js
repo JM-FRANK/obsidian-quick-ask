@@ -3,12 +3,13 @@ const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-p
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor, messageText, isToolOutput, isUserMessage, callsFromItem, toolOutputId } = require("./protocol");
-const { createImageToolResults } = require("./image-tool-results");
+const { createImageHistory } = require("./image-tool-results");
 const { occupancyAnchor } = require("./occupancy");
 const { toolHistory, UNKNOWN_OUTCOME } = require("./tool-history");
 const { createContextProjection } = require("./context-projection");
 const { compactionCoordinates } = require("./compaction");
 const { createTurnUsage, createSessionUsage } = require("./tokens");
+const { declaresMixed } = require("./session-format");
 
 // Rebuilds a conversation's in-memory session state from its durable JSONL
 // records. The canonical mutations below are shared with live turns, so a
@@ -20,19 +21,19 @@ const { createTurnUsage, createSessionUsage } = require("./tokens");
 function missingToolResults(records, config) {
   const pending = new Map();
   let owner;
-  for (const { kind, payload = {} } of records) {
+  for (const { kind, payload = {}, source } of records) {
     if (kind === 'turn/started') owner = payload.turnId;
     if (kind !== 'item/output') continue;
     const turnId = payload.turnId ?? owner;
     const key = id => JSON.stringify([turnId, id]);
     for (const call of callsFromItem(payload.item)) {
-      if (call.callId) pending.set(key(call.callId), { turnId, call });
+      if (call.callId) pending.set(key(call.callId), { turnId, call, source });
     }
     if (isToolOutput(payload.item)) pending.delete(key(toolOutputId(payload.item)));
   }
-  return Array.from(pending.values(), ({ turnId, call }) => ({
+  return Array.from(pending.values(), ({ turnId, call, source }) => ({
     turnId, tool: true, recovered: true,
-    item: protocolFor(config).toolContinuationItems({ calls: [call], outputs: [UNKNOWN_OUTCOME] }).at(-1),
+    item: protocolFor(source ?? config).toolContinuationItems({ calls: [call], outputs: [UNKNOWN_OUTCOME] }).at(-1),
   }));
 }
 
@@ -45,16 +46,21 @@ function rememberImages(state, paths = []) {
 
 function appendCanonicalItem(state, item, contextInput = false, source = state.turn?.config ?? state.config) {
   state.contextProjection.add(item, contextInput);
+  // Count batches in the complete history, before any cut. Consecutive
+  // parallel results close just one batch.
+  const turnId = state.turn?.turnId;
+  const last = state.items.at(-1), previous = state.itemOrigins?.get(last);
+  const batch = previous && previous.turnId === turnId
+    ? previous.batch + Number(isToolOutput(last) && !isToolOutput(item)) : 0;
   state.items.push(item);
-  // Requests convert items only for a different connection than produced them.
-  state.itemOrigins?.set(item, { connection: connectionKey(source), turnId: state.turn?.turnId });
+  state.itemOrigins?.set(item, { connection: connectionKey(source), protocol: source.protocol ?? 'responses', turnId, batch });
   if (state.compactedSurface) state.compactedItems.push(item);
 }
 
 // The request-level effort an accepted turn sent, bound to its connection:
 // a later request on the same model keeps it so the cached prefix survives.
 function effortAnchorFor(turn) {
-  return turn?.reasoningAnchor ? { effort: turn.reasoningAnchor, model: turn.config?.model ?? null, baseUrl: turn.config?.baseUrl ?? null } : null;
+  return turn?.reasoningAnchor ? { effort: turn.reasoningAnchor, connection: connectionKey(turn.config) } : null;
 }
 
 function applyCompactedSurface(state, checkpoint, source = state.config, historyEnd) {
@@ -87,9 +93,30 @@ function applyRecord(state, record) {
   state.contextProjection.sourceRecord(record);
   const payload = record.payload ?? {};
   switch (record.kind) {
+    case "session/features":
+      if (declaresMixed(record)) {
+        state.mixedProtocols = true;
+        state.portablePrefixLength = 0;
+      }
+      break;
+    case "session/thinking-discarded": {
+      // Preserve native tool fields and the original items used for display.
+      const { withoutThinking } = protocolFor(payload.origin);
+      const connection = connectionKey(payload.origin);
+      for (const item of state.items) {
+        if (item.role === "assistant" && state.itemOrigins.get(item).connection === connection)
+          state.contextProjection.replace(item, withoutThinking(item));
+      }
+      state.occupancyAnchor = null;
+      state.committedPriceCache = null;
+      break;
+    }
+    case "session/images":
+      state.imageHistory.apply(payload.changes);
+      break;
     case "session/configured":
       // Each 1.1.0 Responses switch covered every earlier switch's prefix.
-      if (payload.portable === true && state.config.protocol === "responses") {
+      if (!state.mixedProtocols && payload.portable === true && state.config.protocol === "responses") {
         state.portablePrefixLength = state.items.length;
       }
       // Canonical items stay as recorded. A request projects them for its
@@ -99,6 +126,11 @@ function applyRecord(state, record) {
         state.nonStreaming = false;
         state.inputTokensUnsupported = false;
         state.officialUnsupported = false;
+        state.officialCapability = null;
+        state.exactInputTokens = null;
+        state.storedState = false;
+        state.storedStateSwitched = false;
+        state.lastResponseId = null;
       }
       state.requestSearch = null;
       state.requestEffort = null;
@@ -114,13 +146,17 @@ function applyRecord(state, record) {
       const questionIndex = items.findLastIndex(isUserMessage);
       for (const [position, item] of items.entries()) {
         if (record.kind === 'item/output' && payload.tool === true && isToolOutput(item)) {
-          state.imageToolResults.remember(item, payload.imagePaths ?? payload.images);
+          state.imageHistory.remember(item, payload.imagePaths ?? payload.images, payload.turnId ?? state.turn?.turnId, payload.retainedImages);
           rememberImages(state, payload.imagePaths ?? payload.images);
         }
         // Images belong to the final question, never the Context envelope.
         const isQuestion = position === questionIndex;
         if (record.kind === 'item/input' && payload.searchState?.index === position) state.searchStates?.set(item, payload.searchState.enabled === true);
-        if (!(record.kind === 'item/input' && isQuestion && payload.images?.length && !messageText(item))) appendCanonicalItem(state, item, !isQuestion, record.source);
+        if (record.kind === 'item/input' && isQuestion && payload.images?.length) {
+          if (payload.retainedImages) state.imageHistory.remember(item, payload.images, state.turn?.turnId, payload.retainedImages);
+          else if (!messageText(item)) continue;
+        }
+        appendCanonicalItem(state, item, !isQuestion, record.source);
       }
       break;
     }
@@ -211,9 +247,10 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.sessionUsage = createSessionUsage();
   state.searchEnabled = undefined;
   state.items = [];
+  state.mixedProtocols = false;
   state.portablePrefixLength = 0;
   state.authorizedImagePaths = new Set();
-  state.imageToolResults = createImageToolResults();
+  state.imageHistory = createImageHistory();
   state.contextProjection = createContextProjection();
   state.compactedSurface = null;
   state.compactedConnection = null;
