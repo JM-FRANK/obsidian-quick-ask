@@ -86,8 +86,10 @@ function createConversation(options) {
     return tools;
   }
 
+  // The search mode is a live preference of the matching connection, also after
+  // session edits. The saved mode applies only without a unique match.
   function searchConfig(state) {
-    return { ...state.config, providerSearchMode: (state.config?.configurationVersion ? state.config.providerSearchMode : providerSearchMode(state.config, getSettings()?.quickAsk)) };
+    return { ...state.config, providerSearchMode: providerSearchMode(state.config, getSettings()?.quickAsk) };
   }
   // The route search would take if enabled, which decides the tool surface.
   function configuredSearchRoute(state) {

@@ -220,7 +220,7 @@ The same scope applies to Markdown and sidebar transfers. Dragging fixes the sco
 - In the tree view, the nodes you selected, or the whole tree when nothing is selected. Drag on empty space to select the nodes the box touches; Ctrl-click (Cmd-click on macOS) adds or removes one node; Shift-click selects every node between it and the last one you picked; Space selects the focused node and Esc clears the selection.
 - Unselected ancestors appear lighter in the tree. They contribute only their question and any passage it quotes. Click a lighter node to include its answer too.
 - Only finished answers count in the drag preview and sidebar card. Pending, running, stopped and failed answers are skipped, even if some text has arrived. You can still move other finished answers. If none have finished in this scope, Quick Ask cancels the drag.
-- Expand a saved card to read the questions and answers. When you move several branches or skip an ancestor, the card numbers the turns in the order you asked them. **From turn** identifies the parent and **Question only** marks a missing answer.
+- Expand a saved card to read the questions and answers. When you move several branches or skip an ancestor, the card numbers the turns in the order you asked them. When a turn does not follow the one above it, **↳** and a number point to its parent; click to jump there. Turns moved without their answer appear faded.
 
 Details:
 

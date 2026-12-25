@@ -22,7 +22,7 @@ const answer = (protocol, text = 'Answer') => {
 };
 async function setup(protocol = 'responses') {
   const files = new Map(), notes = new Map([['a.md', 'original']]);
-  let failWrite = false, failProcess = false, gate = null;
+  let failWrite = false, failProcess = false, gate = null, reply = null;
   const adapter = {
     read: async path => files.get(path), write: async (path, text) => { if (failWrite) throw Error('write failed'); files.set(path, text); },
     append: async (path, text) => files.set(path, files.get(path) + text),
@@ -37,7 +37,7 @@ async function setup(protocol = 'responses') {
   const vault = { readText: async path => notes.get(path) ?? null, normalizePath: path => path };
   const environment = { vault, scheduler, secrets: { resolve: name => name ? 'test-key' : null },
     images: { readForSend: async paths => paths.map(path => ({ path, url: 'data:image/png;base64,test', size: 4 })) },
-    network: { fetch: async (url, options) => { requests.push({ url, body: JSON.parse(options.body) }); if (gate) await gate; return answer(protocol); } } };
+    network: { fetch: async (url, options) => { requests.push({ url, body: JSON.parse(options.body) }); if (gate) await gate; return reply?.() ?? answer(protocol); } } };
   const settings = { quickAsk: { ...config, protocol } };
   const makeRuntime = () => createConversation({ sessionStore: store, environment, getSettings: () => settings,
     trackerFor: id => {
@@ -48,7 +48,108 @@ async function setup(protocol = 'responses') {
   const { id } = await store.createSession({ config: { ...config, protocol } });
   await runtime.load(id);
   return { runtime, store, id, files, adapter, notes, requests, trackers, settings, makeRuntime,
-    failWrite: value => { failWrite = value; }, failProcess: value => { failProcess = value; }, gate: value => { gate = value; } };
+    failWrite: value => { failWrite = value; }, failProcess: value => { failProcess = value; }, gate: value => { gate = value; }, reply: value => { reply = value; } };
+}
+
+const webSearchCall = protocol => {
+  const call = { name: 'web_search', arguments: '{"query":"public query"}' };
+  const usage = { input_tokens: 10, output_tokens: 2, total_tokens: 12 };
+  const wire = protocol === 'responses'
+    ? [['response.created', { response: { id: 'call' } }],
+      ['response.completed', { response: { id: 'call', output: [{ type: 'function_call', id: 'search', call_id: 'search', ...call }], usage } }]]
+      .map(([event, value]) => `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`).join('')
+    : `data: ${JSON.stringify({ id: 'call', choices: [{ index: 0, finish_reason: 'tool_calls',
+      delta: { role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'search', type: 'function', function: call }] } }] })}\n\ndata: [DONE]\n\n`;
+  return { ok: true, status: 200, headers: { get: () => null }, body: (async function* () { yield new TextEncoder().encode(wire); })() };
+};
+// How a request offers web search: 'hosted' in mixed mode, 'function' in independent mode.
+const searchTool = body => body.tools.some(tool => tool.type === 'web_search' || tool.google_search) ? 'hosted'
+  : body.tools.some(tool => (tool.function?.name ?? tool.name) === 'web_search') ? 'function' : 'none';
+async function searchSetup(protocol, snapshot = {}) {
+  const h = await setup(protocol);
+  const profile = (id, baseUrl, searchMode) => ({ id, name: id, baseUrl, secretId: 'key', searchMode,
+    models: [{ id: 'gemini-3.8-flash', protocol }], selectedModelId: 'gemini-3.8-flash' });
+  const [first, second] = [profile('first', 'https://first.test/v1', 'mixed'), profile('second', 'https://second.test/v1', 'mixed')];
+  Object.assign(h.settings.quickAsk, { model: 'gemini-3.8-flash', webSearch: { provider: 'server' },
+    providerProfiles: [first, second], activeProviderProfileId: 'first' });
+  const { id } = await h.store.createSession({ config: { ...sessionConfigSnapshot(h.settings.quickAsk), ...snapshot } });
+  await h.runtime.load(id);
+  const ask = async (webSearch = true) => {
+    const start = h.requests.length;
+    assert.equal((await h.runtime.send(id, 'Question', { webSearch })).status, 'complete');
+    return h.requests.slice(start);
+  };
+  const role = name => h.runtime.configure(id, { systemPrompt: `Role ${name}`, systemProfileId: name, systemProfileName: name });
+  return { ...h, id, first, second, ask, role, offered: async () => searchTool((await ask())[0].body),
+    reload: async () => { h.runtime.forget(id); await h.runtime.load(id); } };
+}
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(`${protocol}: a role change keeps following the connection's search mode, also after reload`, async () => {
+    const h = await searchSetup(protocol);
+    assert.equal(await h.offered(), 'hosted');
+    h.first.searchMode = 'independent';
+    assert.equal(await h.offered(), 'function');
+    assert.equal((await h.role('B')).status, 'committed');
+    assert.equal(await h.offered(), 'function', 'the role change did not touch the search mode');
+    h.first.searchMode = 'mixed';
+    assert.equal(await h.offered(), 'hosted');
+    await h.reload();
+    assert.equal(await h.offered(), 'hosted');
+    h.first.searchMode = 'independent';
+    assert.equal(await h.offered(), 'function', 'an edit saved earlier needs no log rewrite');
+  });
+
+  test(`${protocol}: a session moved to another connection follows that connection's search mode`, async () => {
+    const h = await searchSetup(protocol);
+    const target = modelChoices(h.settings.quickAsk, protocol).find(choice => choice.profileId === 'second').config;
+    assert.equal((await h.runtime.configure(h.id, target)).status, 'committed');
+    h.first.searchMode = 'independent';
+    assert.equal(await h.offered(), 'hosted', 'the connection it left no longer matters');
+    h.second.searchMode = 'independent';
+    assert.equal(await h.offered(), 'function');
+    await h.reload();
+    h.second.searchMode = 'mixed';
+    assert.equal(await h.offered(), 'hosted');
+    const { baseUrl, secretId, model } = h.runtime.stateFor(h.id).config;
+    assert.deepEqual({ baseUrl, secretId, model }, { baseUrl: 'https://second.test/v1', secretId: 'key', model: 'gemini-3.8-flash' });
+    assert.ok(h.requests.at(-1).url.startsWith('https://second.test/v1/'));
+  });
+
+  test(`${protocol}: an edited session without a unique matching connection keeps its saved search mode`, async () => {
+    const h = await searchSetup(protocol, { providerSearchMode: 'independent' });
+    assert.equal((await h.role('B')).status, 'committed');
+    h.first.baseUrl = 'https://moved.test/v1';
+    assert.equal(await h.offered(), 'function', 'the profile now points elsewhere');
+
+    // Sessions from before profiles carry no profile ID and match by address and key.
+    const legacy = await searchSetup(protocol, { providerProfileId: undefined, providerSearchMode: 'independent' });
+    assert.equal((await legacy.role('B')).status, 'committed');
+    assert.equal(await legacy.offered(), 'hosted');
+    legacy.second.baseUrl = legacy.first.baseUrl;
+    assert.equal(await legacy.offered(), 'function', 'two connections match');
+  });
+
+  test(`${protocol}: an edited session keeps its search route during a turn and never searches while off`, async () => {
+    const h = await searchSetup(protocol);
+    h.first.searchMode = 'independent';
+    assert.equal((await h.role('B')).status, 'committed');
+    const script = [() => webSearchCall(protocol), () => { h.first.searchMode = 'mixed'; return answer(protocol, 'Found'); }];
+    h.reply(() => script.shift()?.());
+    const [main, search, continuation, ...rest] = (await h.ask()).map(request => request.body);
+    assert.equal(rest.length, 0);
+    assert.equal(searchTool(main), 'function');
+    assert.equal(searchTool(search), 'hosted');
+    assert.equal(JSON.stringify(search).includes('Role B'), false, 'the search request carries only the query');
+    assert.equal(searchTool(continuation), 'function');
+    assert.equal(await h.offered(), 'hosted', 'the next question uses the new mode');
+
+    h.first.searchMode = 'independent';
+    script.push(() => webSearchCall(protocol));
+    const off = await h.ask(false);
+    assert.equal(off.length, 2, 'the call is answered without a search request');
+    assert.ok(off.every(request => searchTool(request.body) === 'function'));
+  });
 }
 
 test('switching to an official model without Off validates the saved effort before sending', async () => {
