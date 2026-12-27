@@ -1,7 +1,7 @@
 const { imageError, encodedSize, REQUEST_IMAGE_BYTES } = require('./images');
 const { imageRef, imageTarget } = require('./session-format');
 
-const MAX_COUNT = 50;
+const MAX_COUNT = 100;
 function fits(images) {
   return images.length <= MAX_COUNT && images.reduce((bytes, image) => bytes + encodedSize(image), 0) <= REQUEST_IMAGE_BYTES;
 }
@@ -108,7 +108,7 @@ async function selectImages(slots, { source, turn = createImageTurn(), pendingIm
       selected.delete(slot);
       count--;
       bytes -= encodedSize(image);
-      if (count <= 37 && bytes <= 13_500_000) break;
+      if (count <= 75 && bytes <= 33_750_000) break;
     }
     if (count > MAX_COUNT || bytes > REQUEST_IMAGE_BYTES) throw imageError('IMAGE_TOTAL');
   }

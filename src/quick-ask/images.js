@@ -1,7 +1,7 @@
 // Image bytes are transient request data. Keep only references to the sent bytes in JSONL.
 const IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const IMAGE_MAX_COUNT = 20;
-const REQUEST_IMAGE_BYTES = 18_000_000;
+const REQUEST_IMAGE_BYTES = 45_000_000;
 const encodedSize = image => 4 * Math.ceil(image.size / 3);
 const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
 

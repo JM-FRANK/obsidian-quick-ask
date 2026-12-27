@@ -1,4 +1,4 @@
-const { isToolOutput, messageText, toolOutputId } = require('./protocol');
+const { isToolOutput, isUserMessage, messageText, toolOutputId } = require('./protocol');
 const { imageTarget } = require('./session-format');
 const { selectImages } = require('./image-selection');
 
@@ -13,6 +13,8 @@ function imageReadFailure(error) {
 function createImageHistory() {
   const references = new WeakMap(), targets = new Map();
   const slotsOf = item => references.get(item) ?? [];
+  // Live input ends with the question. Replayed input can have trailing non-user items.
+  const inputOwner = items => items.findLast(isUserMessage);
   function remember(item, paths, turnId, refs) {
     if (!Array.isArray(paths) || !paths.length) return;
     const callId = isToolOutput(item) ? toolOutputId(item) : null;
@@ -53,8 +55,13 @@ function createImageHistory() {
 
   return {
     remember, apply,
-    stage(item, images) {
-      references.set(item, images.map(pending => ({ path: pending.path, pending, ref: pending })));
+    stageInput(items, images) {
+      references.set(inputOwner(items), images.map(pending => ({ path: pending.path, pending, ref: pending })));
+    },
+    rememberInput(items, paths, turnId, refs) {
+      if (!refs?.length) return;
+      const item = inputOwner(items);
+      if (item) remember(item, paths, turnId, refs);
     },
     copy(from, to) { if (references.has(from)) references.set(to, references.get(from)); },
     // Use the same placeholder text and tool framing for local estimates.

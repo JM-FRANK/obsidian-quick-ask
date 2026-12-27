@@ -750,12 +750,13 @@ class QuickAskView {
     for (const transfer of explorations) {
       const row = ui.createEl(rows, "div", { cls: "scholar-quick-ask-file-row scholar-quick-ask-transfer-pending" });
       ui.setIcon(ui.createEl(row, "span", { cls: "scholar-quick-ask-transfer-icon", attributes: { "aria-hidden": "true" } }), "corner-down-right");
+      const title = explorationTitle(transfer);
       const label = ui.createEl(row, "span", { cls: "scholar-quick-ask-transfer-title",
-        attributes: { "aria-label": this.t(this.getSettings(), "explore.transfer.title", { name: transfer.path }) } });
-      ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-name", text: explorationTitle(transfer.path) });
+        attributes: { "aria-label": this.t(this.getSettings(), "explore.transfer.title", { name: transfer.path ?? title }) } });
+      ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-name", text: title });
       ui.createEl(label, "span", { cls: "scholar-quick-ask-transfer-meta",
         text: this.t(this.getSettings(), "explore.transfer.meta", { count: explorationTurnCount(transfer.turns) }) });
-      ui.setTooltip?.(label, transfer.path);
+      ui.setTooltip?.(label, transfer.path ?? title);
       const remove = ui.createEl(row, "button", {
         cls: "scholar-quick-ask-remove",
         attributes: { type: "button", "aria-label": this.t(this.getSettings(), "explore.transfer.remove") },
@@ -1772,7 +1773,7 @@ class QuickAskView {
         if (!this.messages.some(entry => entry.kind === "exploration" && entry.turnId === turnId)) {
           const index = this.messages.findLastIndex(entry => entry.role === "user" &&
             (entry.turnId === turnId || (this.lastSubmission && entry.submission === this.lastSubmission)));
-          const cards = explorations.map(({ path, turns }) => ({ kind: "exploration", turnId, path, turns }));
+          const cards = explorations.map(({ text, ...card }) => ({ kind: "exploration", turnId, ...card }));
           if (index < 0) this.messages.push(...cards, { role: "user", turnId, text: projection.question, images: projection.images });
           else this.messages.splice(index, 0, ...cards);
           this.renderConversation();

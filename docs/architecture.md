@@ -32,7 +32,7 @@ flowchart TD
 
 **Capability slices.** `environment.js` is the only module that touches the Obsidian application. It hands the rest of the code plain capability objects for Vault access, plugin storage, secrets, the network, timers and the interface. Core modules such as `conversation.js`, `transport.js`, `tracking.js` and `sessions.js` receive these objects and never read `window`, `document`, global `fetch` or the `obsidian` module. This is what lets most tests run in plain Node.
 
-**Conversation runtime.** `conversation.js` runs turns. It keeps one live state per session, allows one running turn per session and limits how many run at once across sessions, writes every durable fact to the session log, and builds each request from local history.
+**Conversation runtime.** `conversation.js` owns the lifecycle of a conversation: one live state per session, loading, sending, stopping, recovery and editing. It allows one running turn per session and limits how many run at once across sessions. Three modules do the work and share that state. `conversation-request.js` builds each request from local history and estimates its size. `conversation-turn.js` runs an accepted question through streaming and tool rounds, and writes its outcome to the session log. `conversation-compaction.js` replaces older history with a checkpoint. The last two use the request module but not each other.
 
 **Session store.** `sessions.js` keeps one append-only JSON Lines log per session and a small, rebuildable index ([ADR 0010](adr/0010-store-quick-ask-sessions-per-file.md)). `session-format.js` converts between the provider-neutral events in the log and the protocol items the rest of the code works with ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)). `history-replay.js` rebuilds a session's in-memory state from those items. `session-editing.js` holds the pure projections over a log: effective records after withdrawal, cumulative usage, and the conversion of history for another connection.
 
@@ -63,7 +63,7 @@ The sidebar path touches most of the code. Following it once is the fastest way 
 9. **Tools.** If the completed attempt asks for tools, the tool loop executes the batch. The generation and each tool result are appended to history and to the log, and a continuation request is sent within the same turn. This repeats until the model answers without tool calls.
 10. **Finish.** The runtime appends the final generation, gives any completed call that never ran a result saying its outcome is unknown, adds the turn's usage to the session total and writes `turn/finished` with the final state.
 
-One rejection is retried with a changed history. If an Anthropic Messages request is refused because earlier thinking no longer matches the conversation, `conversation.js` records that the thinking is discarded and sends the request once more ([ADR 0030](adr/0030-speak-anthropic-messages-natively.md)). This covers questions, tool rounds and summaries.
+One rejection is retried with a changed history. If an Anthropic Messages request is refused because earlier thinking no longer matches the conversation, `conversation-request.js` records that the thinking is discarded and sends the request once more ([ADR 0030](adr/0030-speak-anthropic-messages-natively.md)). This covers questions, tool rounds and summaries.
 
 A failure after acceptance keeps the partial answer and never resubmits on its own, so the same context is never accepted twice. When the provider rejects a request because the context is too long, the turn fails and the question stays available for a manual retry. Quick Ask does not compact and resend by itself. A restart during a turn leaves `turn/started` without `turn/finished`. When the session next opens, that turn is marked interrupted and offered for an explicit retry.
 
@@ -96,10 +96,12 @@ Start from the area you are changing. The modules listed are entry points; each 
 |---|---|
 | Request protocols, streaming and retries | `protocol.js`, `transport.js`, `chat-completions.js`, `anthropic-messages.js` |
 | Provider differences and usage fields | `provider-compat.js` |
-| Turns: sending, tool rounds, recovery | `conversation.js` |
+| Conversation lifecycle: loading, sending, recovery, editing | `conversation.js` |
+| What a request contains | `conversation-request.js` |
+| Running a turn: streaming, tool rounds, results | `conversation-turn.js` |
 | Session storage, replay and editing | `sessions.js`, `session-format.js`, `history-replay.js`, `session-editing.js` |
 | Context: tracked files, selections, the envelope and instructions | `tracking.js`, `prompt-renderer.js` |
-| Compaction, token estimates and usage | `compaction.js`, `tokens.js` |
+| Compaction, token estimates and usage | `conversation-compaction.js`, `compaction.js`, `tokens.js` |
 | Tools and web search | `tool.js`, `tool-loop.js`, `web-search.js` |
 | Connections, roles and settings | `settings.js`, `provider-profiles.js` |
 | Selection exploration | `selection-entry.js`, `selection-exploration.js` |

@@ -113,7 +113,7 @@ function highlightSlot(win, name) {
 }
 
 function createSelectionPopup({
-  path = null, readNote, sidebar = null, sourceName = null, text, capture, anchor, doc, environment, settings, translate, saved,
+  path = null, readNote, sidebar = null, sourceName = null, sessionTitle, text, capture, anchor, doc, environment, settings, translate, saved,
   onMinimize, onClose, onTransfer = null, explorationDrag, onPin = () => {},
   container = doc.body, admit = () => null, onChange = () => {}, onActivate = () => {},
 }) {
@@ -122,6 +122,8 @@ function createSelectionPopup({
   // A sidebar exploration passes its session source instead of a note.
   const runtime = createSelectionExploration({ path, readNote, sidebar, getSettings: () => settings().quickAsk, secrets, network, scheduler,
     snapshot: saved?.request });
+  // Panel ids restart with the plugin. Transfer identities live in session logs.
+  const explorationId = sidebar ? saved?.explorationId ?? globalThis.crypto.randomUUID() : null;
   const history = createSelectionHistory(text, saved?.history, capture);
   const markBranchRanges = highlightSlot(win, BRANCH_HIGHLIGHT);
   const markFocus = highlightSlot(win, FOCUS_HIGHLIGHT);
@@ -168,7 +170,7 @@ function createSelectionPopup({
   // A pinned panel can float over another note; this names the note it
   // belongs to while that note is off screen.
   const origin = create(header, "span", "scholar-quick-ask-exploration-origin",
-    translate("explore.pinnedFrom", { name: sourceName ?? explorationTitle(path) }));
+    translate("explore.pinnedFrom", { name: sourceName ?? explorationTitle({ path }) }));
   origin.hidden = true;
   const controls = create(header, "div", "scholar-quick-ask-exploration-controls");
   // The title bar holds only window controls: stop shows while the shown
@@ -254,10 +256,11 @@ function createSelectionPopup({
         ui.notice(translate("explore.export.empty"));
         return { markdown: "", count: 0 };
       }
-      const { noteText, rootPosition } = runtime.snapshot();
+      const { noteText, rootPosition, sidebar: material } = runtime.snapshot();
       const markdown = renderExplorationNote({ turns, scope, order: settings().quickAsk?.selectionExportOrder, path, noteText,
         rootOffset: rootOffsetFor(noteText, rootPosition, rootText), translate, suffix: blockIdSuffix() });
-      const captured = drag && onTransfer ? captureExploration(path, turns, scope, rootPosition) : null;
+      const captured = drag && onTransfer ? captureExploration(path, turns, scope, rootPosition,
+        material && { ...material, explorationId, sessionTitle: sessionTitle() }) : null;
       return { markdown, count: scope.full.size, captured };
     },
   });
@@ -869,7 +872,7 @@ function createSelectionPopup({
   }
 
   function snapshot(historySnapshot) {
-    return { request: runtime.snapshot(), history: historySnapshot, geometry: { left, top, width, height } };
+    return { ...(sidebar ? { explorationId } : {}), request: runtime.snapshot(), history: historySnapshot, geometry: { left, top, width, height } };
   }
 
   return {
@@ -907,7 +910,7 @@ function createSelectionPopup({
     },
     title: rootText,
     running: () => stops.size > 0,
-    bytes: () => meter({ request: runtime.snapshot(), history: history.view() }),
+    bytes: () => meter({ explorationId, request: runtime.snapshot(), history: history.view() }),
     position: () => ({ left, top }),
     moveBy(dx, dy) {
       left += dx;

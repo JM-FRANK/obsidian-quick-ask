@@ -1008,14 +1008,15 @@ test('connection switches forget transport decisions and remote response state',
   await f.ask(connection('R'));
   const state = f.runtime.stateFor(f.id);
   Object.assign(state, { nonStreaming: true, inputTokensUnsupported: true, officialUnsupported: true,
-    officialCapability: { key: 'old', supported: false }, exactInputTokens: 800, storedStateSwitched: true });
+    officialCapability: { key: 'old', supported: false }, exactInputTokens: 800 });
   await f.change(connection('C'));
   for (const reopen of [false, true]) {
     if (reopen) await f.reopen();
     const current = f.runtime.stateFor(f.id);
-    for (const key of ['nonStreaming','inputTokensUnsupported','officialUnsupported','officialCapability','exactInputTokens','storedStateSwitched','lastResponseId'])
+    for (const key of ['nonStreaming','inputTokensUnsupported','officialUnsupported','officialCapability','exactInputTokens'])
       assert.ok(!current[key], key);
-    await f.ask(connection('C'));
+    const body = await f.ask(connection('C'));
+    assert.equal('previous_response_id' in body, false);
   }
 });
 

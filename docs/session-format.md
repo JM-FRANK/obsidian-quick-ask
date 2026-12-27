@@ -205,7 +205,7 @@ Images stay in the conversation: every request that includes a question or an im
 
 `path` is the path the model was given and never changes. `storedPath` is added when the bytes that were sent live in another file, such as a shrunk copy. Before each request, Quick Ask reads the file and compares its hash. If the path is gone, it looks in the Vault for a file with the same size and hash.
 
-When the original bytes are not available, or the request would exceed 50 images or 18 MB of base64 data, `session/images` records a replacement text for that image. A replacement is written once and stays, even if the file returns. Each change names its image by turn ID, tool call ID (`null` for an attachment) and zero-based position. If a tool call ID repeats in the same turn, the position continues across its results in log order. A read error that does not prove the file is missing stops the send and records nothing.
+When the original bytes are not available, or the request would exceed 100 images or 45 MB of base64 data, `session/images` records a replacement text for that image. A replacement is written once and stays, even if the file returns. Each change names its image by turn ID, tool call ID (`null` for an attachment) and zero-based position. If a tool call ID repeats in the same turn, the position continues across its results in log order. A read error that does not prove the file is missing stops the send and records nothing.
 
 Records from before `retained-images-v1` hold only paths. Their attachments are not added to later requests, and a question that had only images remains absent from the history. An image tool result from that time gets its hash in `session/images` the first time a request includes it.
 

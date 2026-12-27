@@ -584,7 +584,6 @@ test('local replay mode rebuilds the whole request from canonical items', async 
   const { conversation, sessionStore, network, settings } = makeConversation();
   const id = await newSession(sessionStore, conversation, settings);
   await conversation.send(id, 'first');
-  conversation.applyStateFallback(id);
   await conversation.send(id, 'second');
   const body = JSON.parse(network.requests[1].options.body);
   assert.equal(body.previous_response_id, undefined, 'no chaining in local replay mode');
@@ -2177,7 +2176,7 @@ test('raw stream and terminal usage survive settlement while billing uses the te
 });
 
 test('an oversized question fails before any endpoint or log write, including input counting', async () => {
-  const data = new Uint8Array(6_750_001);
+  const data = new Uint8Array(16_875_001);
   data.set([137,80,78,71,13,10,26,10]);
   let encodes = 0;
   const f = makeConversation({ settings: { contextWindowTokens: 16400 }, imageSource: {

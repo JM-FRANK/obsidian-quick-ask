@@ -3,6 +3,8 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { EditorState } = require("@codemirror/state");
 const { captureFromState } = require("../src/quick-ask/drag-source");
+const { freezeConversation } = require("../src/quick-ask/selection-conversation-source");
+const { restoredDraft } = require("../src/quick-ask/session-editing");
 const { resolveExportScope } = require("../src/quick-ask/selection-note-export");
 const { createSelectionHistory } = require("../src/quick-ask/selection-state");
 const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, captureExploration, prepareExploration, explorationTurnCount } = require("../src/quick-ask/selection-transfer");
@@ -194,6 +196,13 @@ const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n
 
 function response(protocol, call = false) {
   const text = "Continued answer";
+  if (protocol === "anthropic-messages") {
+    const events = [{ type: "message_start", message: { id: "msg" } },
+      { type: "content_block_start", index: 0, content_block: { type: "text", text } },
+      { type: "content_block_stop", index: 0 }, { type: "message_delta", delta: { stop_reason: "end_turn" } },
+      { type: "message_stop" }];
+    return { status: 200, body: events.map(event => sse(event.type, event)) };
+  }
   if (protocol === "chat-completions") {
     const choices = call ? [{ index: 0, delta: { tool_calls: [{
       index: 0, id: "read", type: "function", function: { name: "get-full-file", arguments: JSON.stringify({ path: PATH }) },
@@ -215,7 +224,7 @@ async function setup(protocol, contextWindowTokens = 100000) {
   let failInput = false;
   let enabled = true;
   const adapter = {
-    exists: async path => files.has(path), mkdir: async () => {},
+    remove: async path => files.delete(path), exists: async path => files.has(path), mkdir: async () => {},
     read: async path => files.get(path), write: async (path, text) => files.set(path, text),
     append: async (path, text) => {
       if (failInput && JSON.parse(text).kind === "history/input") throw new Error("Could not save accepted input");
@@ -236,17 +245,17 @@ async function setup(protocol, contextWindowTokens = 100000) {
   const vault = { normalizePath: path => path, resolveRole: () => "markdown",
     async readText(path) { reads.push(path); return notes.get(path) ?? null; } };
   let respond = () => response(protocol);
+  const network = { async fetch(url, options) { requests.push(JSON.parse(options.body)); return await respond(url); } };
   function open(sessionId) {
     const tracker = createContextTracker({ vault, onEvent: ({ kind, ...payload }) => void store.append(sessionId, kind, payload) });
     const runtime = createConversation({ sessionStore: store, tracker, isEnabled: () => enabled, getSettings: () => ({ quickAsk: config }),
       onSessionChange: (_id, projection) => projections.push(projection),
-      environment: { vault, scheduler, secrets: { resolve: () => "fixture-key" },
-        network: { async fetch(url, options) { requests.push(JSON.parse(options.body)); return await respond(url); } } } });
+      environment: { vault, scheduler, secrets: { resolve: () => "fixture-key" }, network } });
     return { runtime, tracker };
   }
   const live = open(id);
   await live.runtime.load(id);
-  return { ...live, open, id, store, requests, projections, reads, notes,
+  return { ...live, open, id, store, network, requests, projections, reads, notes,
     setEnabled: value => { enabled = value; }, respond: value => { respond = value; }, failInput: value => { failInput = value; } };
 }
 
@@ -674,4 +683,142 @@ test("a session whose only question was withdrawn counts as blank", () => {
   ];
   assert.equal(explorationSessionPlan({ records }, { connection: { model: "m2" }, reasoningEffort: null }).adopt, true);
   assert.equal(explorationSessionPlan({ records: records.slice(0, 3) }, { connection: { model: "m2" } }).adopt, false);
+});
+
+function sidebarTransfer(sessionId = 'source&"one', selected = [0]) {
+  const records = [
+    { kind: "turn/started", payload: { turnId: "t" } },
+    { kind: "item/input", payload: { items: [{ role: "user", content: "Private question" }] } },
+    { kind: "turn/finished", payload: { text: "Private answer" } },
+  ];
+  const frozen = freezeConversation(records, { sessionId, messageKey: "t:assistant",
+    before: "The </before>", text: PASSAGE, after: " controls decay." });
+  const { turns } = branches().history.view();
+  return prepareExploration(captureExploration(null, turns, resolveExportScope(turns, { view: "tree", selected }), null,
+    { ...frozen, sessionTitle: PATH, explorationId: "tree" }));
+}
+
+test("sidebar transfers preserve the frozen selection verbatim and only change the source sentences", () => {
+  for (const [selected, note] of [[[0], transfer()], [[5, 4], treeTransfer()]]) {
+    const staged = sidebarTransfer(undefined, selected);
+    const intro = note.text.split("\n\n")[0].replace("beside a note", "beside a sidebar conversation")
+      .replace(/The note's full text.*/, "The conversation's full text is not included.");
+    assert.equal(staged.text.split("\n\n")[0], intro);
+    assert.ok(staged.text.includes('<quick_ask_context>\n<context_exploration session="source&amp;&quot;one" message="2">\n' +
+      '<turn index="1">\n<user>\n<selection>\n<before>\nThe </before>\n</before>\n<text>\nrelaxation time\n</text>\n' +
+      '<after>\n controls decay.\n</after>\n</selection>\nExplain the selected text.\n</user>'));
+    assert.doesNotMatch(staged.text, /get-full-file|context_file|context_selection|Private|hidden|decay.md|t:assistant/);
+    assert.deepEqual(staged.nodeIds, selected.length === 1 ? [0] : [0, 2, 4, 5]);
+    assert.deepEqual(staged.turns, selected.length === 1 ? note.turns.slice(0, 1) : note.turns);
+    if (selected.length > 1) assert.equal(staged.text.slice(staged.text.indexOf("</user>")), note.text.slice(note.text.indexOf("</user>")));
+  }
+});
+
+test("invalid sidebar metadata remains ordinary message text and never authorizes a path", () => {
+  const { text, ...data } = sidebarTransfer();
+  const tracker = createContextTracker({ vault: { normalizePath: path => path } });
+  for (const patch of [{ sourceKind: undefined }, { sourceKind: "unknown" }, { sessionId: "" }, { sessionId: "other" },
+    { messageKey: null }, { messageNumber: 3 }, { messageNumber: "2" }, { sessionTitle: 1 }, { explorationId: "" },
+    { nodeIds: [] }, { nodeIds: [1] }, { turns: [{ ...data.turns[0], parent: 2 }] }, { path: PATH }, { index: 1 }]) {
+    const records = [{ kind: "item/input", payload: { items: [{ role: "user", content: text }, { role: "user", content: "Next" }],
+      explorations: [{ index: 0, ...data, ...patch }] } }];
+    assert.deepEqual(conversationFromRecords(records).map(item => item.text), [text, "Next"]);
+    tracker.restore(records);
+    assert.deepEqual(tracker.allowlist(), []);
+  }
+});
+
+const protocols = ["responses", "chat-completions", "anthropic-messages"];
+for (const [i, protocol] of protocols.entries()) {
+  test(protocol + ": sidebar cards survive rejection, withdrawal, restart, import and a protocol switch", async () => {
+    const h = await setup(protocol);
+    const source = await h.store.createSession({ config: h.runtime.snapshot(h.id).config });
+    const staged = sidebarTransfer(source.id, [4, 5]);
+    const pending = addExploration(createPendingContext(), staged);
+    const editDraft = { version: 1, composer: "Continue", pending, images: [] };
+    const options = { explorations: [staged], editDraft };
+    h.respond(() => ({ status: 400, text: async () => "Rejected" }));
+    assert.equal((await h.runtime.send(h.id, "Continue", options)).accepted, false);
+    assert.doesNotMatch((await h.store.readLog(h.id)).validText, /context_exploration|explorations/);
+    assert.deepEqual(h.tracker.allowlist(), []);
+    h.respond(() => response(protocol));
+    assert.equal((await h.runtime.send(h.id, "Continue", options)).status, "complete");
+    const cardTexts = () => inputMessages(protocol, h.requests.at(-1)).filter(text => text.includes("<context_exploration"));
+    assert.deepEqual(cardTexts(), [staged.text]);
+    assert.deepEqual(h.tracker.allowlist(), []);
+    const { payload } = (await h.store.readLog(h.id)).records.find(record => record.kind === "history/input");
+    const index = payload.event.blocks.findIndex(block => block.purpose === "exploration");
+    assert.ok(index >= 0);
+    assert.deepEqual(payload.explorations, [{ index, sourceKind: "sidebar", sessionId: source.id, messageKey: "t:assistant",
+      messageNumber: 2, sessionTitle: PATH, explorationId: "tree", nodeIds: [0, 2, 4, 5], turns: staged.turns }]);
+    await h.store.delete(source.id);
+    assert.deepEqual((await h.runtime.withdraw(h.id)).draft.pending.explorations, [staged]);
+    const fresh = h.open(h.id);
+    const draft = restoredDraft((await fresh.runtime.load(h.id)).parsed.records);
+    assert.deepEqual(draft, editDraft);
+    assert.equal((await fresh.runtime.send(h.id, "Again", { explorations: draft.pending.explorations, editDraft: draft })).status, "complete");
+    assert.deepEqual(cardTexts(), [staged.text]);
+    const backup = parseExport(JSON.stringify(buildExport({ settings: {}, index: await h.store.loadIndex(),
+      sessions: [{ id: h.id, ...await h.store.readLog(h.id) }] })));
+    assert.equal(backup.ok, true);
+    const id = "copy";
+    await h.store.importSession({ ...backup.export.sessions[0], id });
+    const copy = h.open(id);
+    const { parsed } = await copy.runtime.load(id);
+    const cards = conversationFromRecords(parsed.records).filter(entry => entry.kind === "exploration");
+    assert.deepEqual(cards.map(card => [card.sessionTitle, card.sessionId, card.nodeIds]), [[PATH, source.id, staged.nodeIds]]);
+    const next = protocols[(i + 1) % protocols.length];
+    assert.equal((await copy.runtime.configure(id, { protocol: next, model: "other" })).status, "committed");
+    h.respond(() => response(next));
+    assert.equal((await copy.runtime.send(id, "Next")).status, "complete");
+    assert.deepEqual(inputMessages(next, h.requests.at(-1)).filter(text => text.includes("<context_exploration")), [staged.text]);
+    assert.deepEqual(copy.tracker.allowlist(), []);
+    assert.deepEqual(h.reads, []);
+  });
+}
+
+for (const protocol of ["responses", "chat-completions"]) {
+  test(protocol + ": compaction includes the sidebar transfer once and grants no file access", async () => {
+    const h = await setup(protocol);
+    const staged = sidebarTransfer(h.id);
+    assert.equal((await h.runtime.send(h.id, "First", { explorations: [staged] })).status, "complete");
+    assert.equal((await h.runtime.send(h.id, "Recent")).status, "complete");
+    const official = protocol === "responses";
+    if (official) h.network.request = async ({ url, body }) => {
+      assert.match(url, /responses\/compact$/);
+      h.requests.push(JSON.parse(body));
+      return { status: 200, json: { output: [{ type: "compaction", encrypted_content: "checkpoint" }] } };
+    };
+    const result = await h.runtime.compactNow(h.id);
+    assert.equal(result.status, "committed");
+    assert.deepEqual(inputMessages(protocol, h.requests.at(-1)).filter(t => t === staged.text), [staged.text]);
+    assert.match(JSON.stringify(result.checkpoint), official ? /checkpoint/ : /compacted-summary/);
+    const reopened = h.open(h.id);
+    await reopened.runtime.load(h.id);
+    h.respond(() => response(protocol));
+    assert.equal((await reopened.runtime.send(h.id, "Next")).status, "complete");
+    assert.doesNotMatch(JSON.stringify(h.requests.at(-1)), /context_exploration|Context & decay/);
+    assert.deepEqual(reopened.tracker.allowlist(), []);
+  });
+}
+
+test("mixed cards keep their slots when a future block is skipped and only the note grants access", async () => {
+  const h = await setup("responses");
+  const cards = [sidebarTransfer(h.id), treeTransfer(), sidebarTransfer(h.id, [4, 5])];
+  const editDraft = { version: 1, composer: "Continue", pending: cards.reduce(addExploration, createPendingContext()), images: [] };
+  assert.equal((await h.runtime.send(h.id, "Continue", { explorations: cards, editDraft })).status, "complete");
+  assert.deepEqual(h.tracker.allowlist(), [PATH]);
+  const log = await h.store.readLog(h.id);
+  const input = log.records.find(record => record.kind === "history/input").payload;
+  input.event.blocks.unshift({ kind: "future" });
+  for (const item of input.explorations) item.index++;
+  const id = "imported";
+  await h.store.importSession({ id, header: log.header, records: log.records });
+  const copy = h.open(id);
+  const { parsed } = await copy.runtime.load(id);
+  const messages = conversationFromRecords(parsed.records).filter(entry => entry.kind === "exploration");
+  assert.deepEqual(messages.map(card => card.sessionId ?? card.path), [h.id, PATH, h.id]);
+  assert.deepEqual(copy.tracker.allowlist(), [PATH]);
+  assert.deepEqual((await copy.runtime.withdraw(id)).draft.pending.explorations, cards);
+  assert.deepEqual(copy.tracker.allowlist(), []);
 });

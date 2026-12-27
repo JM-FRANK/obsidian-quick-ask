@@ -81,7 +81,7 @@ You paste a screenshot and ask about it.
 
 Before each request, Quick Ask checks that the file still has the content that was sent. If it does, the request repeats the image unchanged and extends the previous one. A result from `get-image` is kept in the same way.
 
-If the file was changed or deleted, a short text takes the place of the image. The oldest images are also replaced when a request would exceed 50 images or 18 MB of image data. Quick Ask then replaces about a quarter at once, so the next few images do not each cause another replacement. A replacement is permanent, so it interrupts the reusable prefix once. The model can call `get-image` to see the current version of a file ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)).
+If the file was changed or deleted, a short text takes the place of the image. The oldest images are also replaced when a request would exceed 100 images or 45 MB of image data. Quick Ask then replaces about a quarter at once, so the next few images do not each cause another replacement. A replacement is permanent, so it interrupts the reusable prefix once. The model can call `get-image` to see the current version of a file ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)).
 
 ### 6. Compaction
 

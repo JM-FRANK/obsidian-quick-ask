@@ -146,12 +146,13 @@ function createConversationRenderer({
       const summary = ui.createEl(card, "summary", { cls: "scholar-quick-ask-transfer-summary" });
       ui.setIcon(ui.createEl(summary, "span", { cls: "scholar-quick-ask-transfer-icon", attributes: { "aria-hidden": "true" } }), "corner-down-right");
       const title = ui.createEl(summary, "span", { cls: "scholar-quick-ask-transfer-title" });
-      ui.createEl(title, "span", { cls: "scholar-quick-ask-transfer-name", text: explorationTitle(entry.path) });
+      const name = explorationTitle(entry);
+      ui.createEl(title, "span", { cls: "scholar-quick-ask-transfer-name", text: name });
       ui.createEl(title, "span", { cls: "scholar-quick-ask-transfer-meta",
         text: translate("explore.transfer.meta", { count: explorationTurnCount(entry.turns) }) });
       ui.setIcon(ui.createEl(summary, "span", { cls: "scholar-quick-ask-transfer-chevron", attributes: { "aria-hidden": "true" } }), "chevron-right");
-      summary.setAttribute("aria-label", translate("explore.transfer.title", { name: entry.path }));
-      ui.setTooltip?.(summary, entry.path);
+      summary.setAttribute("aria-label", translate("explore.transfer.title", { name: entry.path ?? name }));
+      ui.setTooltip?.(summary, entry.path ?? name);
       let painted = false;
       card.addEventListener("toggle", () => {
         // A toggle queued before history was replaced must not paint the discarded card.
@@ -213,7 +214,7 @@ function createConversationRenderer({
       const answer = ui.createEl(item, "div", { cls: "scholar-quick-ask-transfer-answer" });
       labelMessageRole(answer, "assistant");
       const body = ui.createEl(answer, "div", { cls: "scholar-quick-ask-message-body" });
-      void ui.renderMarkdown(body, step.answer, entry.path, { previewImages: true })
+      void ui.renderMarkdown(body, step.answer, entry.path ?? "", { previewImages: true })
         .catch(() => { body.style.whiteSpace = "pre-wrap"; ui.setText(body, step.answer); })
         .then(() => { if (generation === historyGeneration) onLayout(); });
     }

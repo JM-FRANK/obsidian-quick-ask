@@ -245,7 +245,7 @@ test('buildRequestBody always includes the confirmed request fields and omits pr
   assert.equal('tools' in body, false);
 });
 
-test('buildRequestBody carries caller-supplied tools, chaining, and store values without inventing them', () => {
+test('buildRequestBody carries caller-supplied tools and store values without inventing them', () => {
   const tool = { type: 'function', name: 'get-full-file' };
   const body = buildRequestBody({
     instructions: 'i',
@@ -253,14 +253,13 @@ test('buildRequestBody carries caller-supplied tools, chaining, and store values
     tools: [tool],
     toolChoice: 'required',
     parallelToolCalls: false,
-    previousResponseId: 'resp_123',
     store: false,
     model: 'm',
   });
   assert.deepEqual(body.tools, [tool]);
   assert.equal(body.tool_choice, 'required');
   assert.equal(body.parallel_tool_calls, false);
-  assert.equal(body.previous_response_id, 'resp_123');
+  assert.equal('previous_response_id' in body, false);
   assert.equal(body.store, false);
 
   const withoutStore = buildRequestBody({ instructions: 'i', input: [], model: 'm' });

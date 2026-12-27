@@ -379,8 +379,6 @@ test('local replay sends the compacted surface with file references instead of r
   const result = await conversation.compactSession(state, { reason: 'pressure' });
   assert.equal(result.status, 'committed', 'a checkpoint is active');
 
-  // Switch to local replay and ask again.
-  conversation.applyStateFallback(id);
   await conversation.send(id, 'after compaction');
   const body = JSON.parse(fixture.requests.at(-1).options.body);
   assert.equal(body.previous_response_id, undefined, 'local replay chains nothing');
@@ -572,7 +570,6 @@ test('the compacted surface carries each part once, files before the checkpoint'
   const result = await conversation.compactSession(state, { reason: 'pressure' });
   assert.equal(result.status, 'committed');
 
-  conversation.applyStateFallback(id);
   await conversation.send(id, 'after');
   const body = JSON.parse(fixture.requests.at(-1).options.body);
   const compactionItems = body.input.filter((item) => item.type === 'compaction' && item.id === 'cmp_1');

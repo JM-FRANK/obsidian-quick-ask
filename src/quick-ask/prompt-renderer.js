@@ -86,10 +86,12 @@ const ELEMENT_RENDERERS = {
     if (rendererVersion < 2) return element(`<context_selection path="${pathAttribute(mutation.path)}">`, raw, '</context_selection>');
     return element(`<context_selection path="${pathAttribute(mutation.path)}" start_line="${line ?? 'unknown'}" start_column="${Number.isInteger(mutation.startColumn) && mutation.startColumn >= 0 ? mutation.startColumn : 'unknown'}" line_origin="${mutation.lineOrigin === 'current' ? 'current' : 'capture'}">`, body, '</context_selection>');
   },
-  exploration({ path, turns, position }, rendererVersion, positionVersion) {
+  exploration({ path, turns, position, sourceKind, sessionId, messageNumber, selectionBody }, rendererVersion, positionVersion) {
+    const sidebar = sourceKind === "sidebar";
+    const root = sidebar ? element("<selection>", selectionBody, "</selection>")
+      : ELEMENT_RENDERERS.selection({ path, text: turns[0].quote, ...position }, rendererVersion, positionVersion);
     const body = turns.map((turn, index) => {
-      const quote = index === 0
-        ? ELEMENT_RENDERERS.selection({ path, text: turn.quote, ...position }, rendererVersion, positionVersion)
+      const quote = index === 0 ? root
         : turn.quote == null ? "" : `<answer_quote turn="${turn.parent ?? index}">${turn.quote}</answer_quote>`;
       const user = [quote, turn.question ?? SELECTION_QUESTION].filter(Boolean).join("\n");
       const parent = turn.parent == null ? "" : ` parent="${turn.parent}"`;
@@ -97,7 +99,8 @@ const ELEMENT_RENDERERS = {
       if (turn.skeleton !== true) parts.push(element("<assistant>", turn.answer, "</assistant>"));
       return element(`<turn index="${index + 1}"${parent}>`, parts.join("\n"), "</turn>");
     }).join("\n");
-    return element(`<context_exploration path="${pathAttribute(path)}">`, body, "</context_exploration>");
+    const origin = sidebar ? `session="${escapeAttribute(sessionId)}" message="${messageNumber}"` : `path="${pathAttribute(path)}"`;
+    return element(`<context_exploration ${origin}>`, body, "</context_exploration>");
   },
 };
 

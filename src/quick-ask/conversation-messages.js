@@ -119,7 +119,8 @@ function legacyConversationFromRecords(records, switches = null) {
         if (!isMessage(item)) continue;
         const transfer = explorations.get(position);
         if (transfer) {
-          messages.push({ kind: "exploration", turnId, path: transfer.path, turns: transfer.turns });
+          const { text, index, ...card } = transfer;
+          messages.push({ kind: "exploration", turnId, ...card });
           continue;
         }
         const text = messageText(item);

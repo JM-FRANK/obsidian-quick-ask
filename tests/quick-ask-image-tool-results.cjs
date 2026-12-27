@@ -57,30 +57,30 @@ for (const id of ['responses', 'chat-completions']) {
     assert.match(JSON.stringify(await registry.materialize([a], options)), /data:image/);
   });
 
-  test(`${id}: 50 occurrences fit, the 51st evicts oldest to 37 once and protects current tools`, async () => {
+  test(`${id}: 100 occurrences fit, the 101st evicts oldest to 75 once and protects current tools`, async () => {
     const registry = createImageHistory(), changes = [], items = [];
     const turn = createImageTurn('current');
     const data = image('a.png');
     let reads = 0;
-    for (let n = 0; n < 51; n++) {
+    for (let n = 0; n < 101; n++) {
       const item = result(String(n));
       items.push(item);
-      registry.remember(item, [data.path], n === 50 ? 'current' : 'old', [imageRef(data)]);
+      registry.remember(item, [data.path], n === 100 ? 'current' : 'old', [imageRef(data)]);
     }
-    const call = { callId: '50' };
+    const call = { callId: '100' };
     assert.equal(turn.accept(call, data), true);
     turn.bindResult(call);
     const options = { protocol, allowlist: new Set([data.path]), turn, commit: batch => changes.push(...batch),
       source: { readForSend: async () => { reads++; return [data]; } } };
-    await registry.materialize(items.slice(0, 50), options);
+    await registry.materialize(items.slice(0, 100), options);
     assert.equal(changes.length, 0);
     const wire = JSON.stringify(await registry.materialize(items, options));
-    assert.equal((wire.match(/data:image/g) ?? []).length, 37);
-    assert.equal(changes.length, 14);
-    assert.deepEqual(changes.map(change => JSON.parse(change.target)[1]), items.slice(0, 14).map((_, n) => String(n)));
+    assert.equal((wire.match(/data:image/g) ?? []).length, 75);
+    assert.equal(changes.length, 26);
+    assert.deepEqual(changes.map(change => JSON.parse(change.target)[1]), items.slice(0, 26).map((_, n) => String(n)));
     assert.equal(changes[0].placeholder, '[Image omitted: "a.png" was removed to stay within the request size limit. Call get-image to view it again.]');
     assert.equal(JSON.stringify(await registry.materialize(items, options)), wire);
-    assert.equal(changes.length, 14);
+    assert.equal(changes.length, 26);
     assert.equal(reads, 1);
   });
 }
@@ -88,7 +88,7 @@ for (const id of ['responses', 'chat-completions']) {
 test('base64 padding, byte hysteresis and the hard cap for this question and its tools', async () => {
   const protocol = protocolFor({ protocol: 'responses' });
   const registry = createImageHistory(), changes = [];
-  const sizes = [3_375_000, 3_375_000, 6_750_000];
+  const sizes = [8_437_500, 8_437_500, 16_875_000];
   const images = sizes.map((size, i) => image(i + '.png', size));
   const items = images.map((data, i) => {
     const item = protocol.userMessage('question');
@@ -100,12 +100,12 @@ test('base64 padding, byte hysteresis and the hard cap for this question and its
   await registry.materialize(items, options);
   assert.equal(changes.length, 0);
   await registry.materialize(items, { ...options, pendingImages: [image('new.png', 1)] });
-  assert.equal(changes.length, 2, 'one extra byte takes 4 bytes of base64, so removing just one would exceed 13.5 MB');
+  assert.equal(changes.length, 2, 'one extra byte takes 4 bytes of base64, so removing just one would exceed 33.75 MB');
   const turn = createImageTurn('current', images);
   assert.equal(turn.accept({ callId: 'tool' }, image('new.png', 1)), false);
   assert.throws(() => createImageTurn('t', [...images, image('new.png', 1)]), /IMAGE_TOTAL/);
   const many = createImageTurn('t');
-  for (let i = 0; i < 50; i++) assert.equal(many.accept({ callId: 'call_0' }, image('a.png')), true);
+  for (let i = 0; i < 100; i++) assert.equal(many.accept({ callId: 'call_0' }, image('a.png')), true);
   assert.equal(many.accept({ callId: 'call_0' }, image('a.png')), false);
 });
 
@@ -114,10 +114,10 @@ test('an overflowing new get-image call yields a text error without granting the
   const tool = createToolExecutor({ images: { readForSend: async ([path]) => [image(path)] },
     vault: { readText: async () => '![Figure](fig.png)' } });
   const question = tool.createQuestionState({ documentAllowlist: ['note.md'] });
-  question.imageTurn = createImageTurn('t', [image('a.png', 6_750_000), image('b.png', 6_750_000)]);
+  question.imageTurn = createImageTurn('t', [image('a.png', 16_875_000), image('b.png', 16_875_000)]);
   const result = await tool.executeCall({ name: 'get-image', callId: 'c', arguments: { sourcePath: 'note.md', path: 'fig.png' } }, { question });
   assert.equal(result.ok, false);
-  assert.match(result.output, /18 MB/);
+  assert.match(result.output, /45 MB/);
   assert.equal(question.imageAllowlist.size, 0);
 });
 
@@ -146,14 +146,14 @@ test('verify and trim before encoding, reuse only surviving bytes across project
     source: { readForSend: (keys, opts) => prepareImages(keys, source, opts) },
     commit: batch => changes.push(...batch) };
   // Force count eviction without allocating a large image. Several occurrences share one file.
-  for (let i = 0; i < 48; i++) {
+  for (let i = 0; i < 98; i++) {
     const item = protocol.userMessage('repeat');
     history.remember(item, [paths[3]], 'repeat' + i, [refs[3]]);
     items.splice(3, 0, item);
   }
   await history.materialize(items.slice(0, -1), options);
   assert.deepEqual(encodes, [3]);
-  assert.equal(changes.length, 16);
+  assert.equal(changes.length, 28);
   assert.deepEqual([...turn.reads.keys()], paths.slice(3));
   await history.materialize(items, options);
   assert.deepEqual(encodes, [3, 4]);

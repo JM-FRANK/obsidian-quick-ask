@@ -369,6 +369,8 @@ function registerSelectionExploration(owner, {
           sidebar: { sessionId: note.sessionId, messageKey: note.messageKey, text: note.text, before: note.before, after: note.after,
             ...session },
           sourceName: note.name,
+          sessionTitle: () => sidebar.describe(note.sessionId).title,
+          onTransfer: (transfer, sessionId, selection) => transferExploration(transfer, null, sessionId, selection),
         } : { path: note.path, readNote: note.read, capture: note.capture,
           async onTransfer(transfer, sessionId, selection) {
             const text = await Promise.resolve().then(() => entry.source.read()).catch(() => null);
@@ -390,7 +392,7 @@ function registerSelectionExploration(owner, {
           // Unpinned away from its note, the panel goes back to that note.
           if (!pinned && entry.away) ui.notice(entry.source.kind === "sidebar"
             ? translate("explore.unpinnedAwaySession", { name: entry.source.name })
-            : translate("explore.unpinnedAway", { name: explorationTitle(entry.source.path) }));
+            : translate("explore.unpinnedAway", { name: explorationTitle(entry.source) }));
           refreshTrays();
         },
         onMinimize: () => minimize(entry, { restoreFocus: true }),

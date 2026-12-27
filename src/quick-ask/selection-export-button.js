@@ -4,8 +4,7 @@
 // drag to the sidebar conversation, which moves the exploration there.
 // Clicking copies the same Markdown. The plugin writes no file either way.
 //
-// Only a note exploration offers a transfer alongside its Markdown. Keep the
-// capture for the drag only, including when the popup closes before dragend.
+// Keep the capture for the drag only, including when the popup closes before dragend.
 
 function createExportButton({ parent, ui, translate, exportNote, explorationDrag, onTransfer }) {
   const doc = parent.ownerDocument;
@@ -69,7 +68,6 @@ function createExportButton({ parent, ui, translate, exportNote, explorationDrag
   return {
     el: button,
     // `scope` is "path", "tree" or "selection"; `count` is the selection size.
-    // Only a note exploration can be dropped on the sidebar conversation.
     describe(scope, count = 0) {
       const label = `${translate(`explore.export.${scope}`, { count })}\n${translate(onTransfer ? "explore.export.hintTransfer" : "explore.export.hint")}`;
       button.setAttribute("aria-label", label);

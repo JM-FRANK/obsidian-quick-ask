@@ -144,7 +144,7 @@ Add **PNG/JPEG/WebP** images with `[[`, by dragging from the Vault or elsewhere,
 
 - Attach up to **20 images** per question, each up to **20 MiB**. Quick Ask resizes only images over 3000 pixels on either side or 7 MB.
 - New attachments and images read with `get-image` stay in the conversation. Quick Ask resends them on follow-ups and tool calls until compaction removes them. It replaces changed or missing images with a permanent note. Send the image again to show a new or restored version. Thumbnails in the conversation mark such images. A file changed or deleted while Obsidian is open is marked at once, before your next question.
-- Each request can include **50 images** and **18 MB after base64 encoding**. Quick Ask replaces the oldest images first. If this question alone exceeds the limit, remove some attachments.
+- Each request can include **100 images** and **45 MB after base64 encoding**. Quick Ask replaces the oldest images first. If this question alone exceeds the limit, remove some attachments.
 - Quick Ask reuses matching Vault files and caches other pasted or external images. **Keep cached images** has been removed. Even if you turned it off, restarting Obsidian now keeps images. Deleting a conversation or clearing conversations removes unused cached images and keeps draft images.
 - Exports omit image files. **1.2.0-beta.1** opens conversations with retained images read-only.
 - Context occupancy uses the provider's input count when available, including images, then estimates later changes; image tokens are not shown separately. Unsent drafts are not counted in the displayed occupancy and are checked separately before sending. The provider's reported usage is what you are billed for.
@@ -203,7 +203,7 @@ Details:
 
 #### Explore a sidebar message
 
-Select text in a finished question or answer in a sidebar conversation and use the same right-click entry or button. Nothing is added to the conversation. Reasoning, tool steps and answers still generating can't be explored.
+Select text in a finished question or answer in a sidebar conversation and use the same right-click entry or button. Nothing is added to the conversation unless you [drag the exploration into it](#export-and-move-into-a-conversation). Reasoning, tool steps and answers still generating can't be explored.
 
 - The popup opens beside the sidebar, facing your notes, and you can drag it anywhere in the window.
 - The exploration uses the conversation's current model and reasoning effort, explains the passage on its own terms, and may point out mistakes in the original answer.
@@ -226,7 +226,7 @@ Details: the exploration sends the conversation's questions, the passages attach
 
 - **Drag it into a note or the sidebar's input** to insert it where you drop it; Ctrl+Z undoes the insert.
 - **Click it** to copy the Markdown, for example in Reading view, which does not accept drops.
-- **Drag a note exploration onto the sidebar conversation** to add the same questions and answers to the open conversation. A conversation with no questions yet also takes the exploration's model and reasoning effort, as a new one would. If the two use different protocols, that conversation stays as it is and Quick Ask creates a new one for the exploration. Explorations started from the sidebar can't be moved into a conversation.
+- **Drag it onto the sidebar conversation** to add the same questions and answers to the open conversation. The exploration stays open, so you can continue it. A conversation with no questions yet also takes the exploration's model and reasoning effort, as a new one would. If the two use different protocols, that conversation stays as it is and Quick Ask creates a new one for the exploration. An exploration started from the sidebar can go into any conversation, not only its own. It brings the selected passage and a little of the text around it, not the rest of the original conversation.
 
 Quick Ask never writes the file itself. To export into another note, **Pin** the popup before switching, or open both notes side by side.
 
@@ -255,7 +255,7 @@ Details:
 
 Explorations themselves stay in memory and are never written to disk; quitting Obsidian or disabling Quick Ask clears them. Closing a secondary Obsidian window moves its explorations to the tray, where you can restore them in another window. To keep an answer, export it or copy it into a note.
 
-A transfer waits above the sidebar input until you send a question. You can remove it there. If it exceeds the conversation’s context window, the full card stays pending. Once the request is accepted and saved, the transfer becomes part of local conversation history and the model can read the original note on demand. Withdrawing that question restores the pending card and removes the access granted by that transfer.
+A transfer waits above the sidebar input until you send a question. You can remove it there. If it exceeds the conversation’s context window, the full card stays pending. Once the request is accepted and saved, the transfer becomes part of local conversation history. For a note exploration, the model can then also read the original note on demand. Withdrawing that question restores the pending card and removes any access granted by that transfer. A card from a sidebar exploration shows the title its conversation had when you dragged it, and grants no access to files or to that conversation.
 
 Each exploration holds up to **8 MiB** of text, and all explorations together up to **32 MiB**. At either limit, new questions are refused with a message until you close an exploration. A draft you were typing is kept.
 

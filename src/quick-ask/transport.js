@@ -40,9 +40,8 @@ const DEFAULT_IDLE_TIMEOUT_MS = 300_000;
 
 const TERMINAL_EVENT_TYPES = new Set(["response.completed", "response.incomplete", "response.failed"]);
 
-// Build the JSON body for POST {baseUrl}/responses. The caller owns policy:
-// this function only refuses to invent chaining state. `truncation`,
-// `tool_choice`, and `parallel_tool_calls` are always present so
+// Build the JSON body for POST {baseUrl}/responses.
+// `truncation`, `tool_choice`, and `parallel_tool_calls` are always present so
 // that no ordinary Responses request depends on a provider's defaults.
 function buildRequestBody({
   instructions,
@@ -50,7 +49,6 @@ function buildRequestBody({
   tools,
   toolChoice,
   parallelToolCalls,
-  previousResponseId,
   store,
   model,
   maxOutputTokens,
@@ -68,9 +66,6 @@ function buildRequestBody({
   if (reasoningEffort !== undefined) body[responsesCompat.thinkingField] = { effort: reasoningEffort, ...(reasoningEffort !== "none" ? { summary: "auto" } : {}) };
   if (Array.isArray(tools) && tools.length > 0) body.tools = tools;
   if (responsesCompat.store && typeof store === "boolean") body.store = store;
-  if (typeof previousResponseId === "string" && previousResponseId.length > 0) {
-    body.previous_response_id = previousResponseId;
-  }
   // The fallback summarizer requests its fixed output cap; an ordinary turn
   // does not send the field at all.
   if (Number.isInteger(maxOutputTokens) && maxOutputTokens > 0) {
@@ -169,13 +164,6 @@ function responsesToolContinuationItems({ calls, outputs }) {
     items.push(responsesFunctionCallOutputItem({ callId: call.callId, output: outputs?.[index] ?? "" }));
   });
   return items;
-}
-
-// The protocol results that mean server-side state is not usable at this endpoint.
-function isResponsesStateUnsupported(error) {
-  if (!error) return false;
-  const text = `${error.code ?? ""} ${error.message ?? ""}`;
-  return /previous_response_not_found|previous_response_id|unsupported.*store|store.*not supported/i.test(text);
 }
 
 function isResponsesMessage(item) {
@@ -1459,7 +1447,6 @@ module.exports = {
   parseToolArguments,
   responsesFunctionCallsFrom,
   responsesToolContinuationItems,
-  isResponsesStateUnsupported,
   isResponsesMessage,
   responsesMessageText,
   isResponsesUserMessage,

@@ -128,9 +128,6 @@ function applyRecord(state, record) {
         state.officialUnsupported = false;
         state.officialCapability = null;
         state.exactInputTokens = null;
-        state.storedState = false;
-        state.storedStateSwitched = false;
-        state.lastResponseId = null;
       }
       state.requestSearch = null;
       state.requestEffort = null;
@@ -141,21 +138,21 @@ function applyRecord(state, record) {
       break;
     case "item/input":
     case "item/output": {
-      if (record.kind === 'item/input') rememberImages(state, payload.images);
       const items = payload.items ?? (payload.item ? [payload.item] : []);
+      if (record.kind === 'item/input') {
+        rememberImages(state, payload.images);
+        state.imageHistory.rememberInput(items, payload.images, state.turn?.turnId, payload.retainedImages);
+      }
+      // Context projection and omission of legacy image-only questions follow session-format.
       const questionIndex = items.findLastIndex(isUserMessage);
       for (const [position, item] of items.entries()) {
         if (record.kind === 'item/output' && payload.tool === true && isToolOutput(item)) {
           state.imageHistory.remember(item, payload.imagePaths ?? payload.images, payload.turnId ?? state.turn?.turnId, payload.retainedImages);
           rememberImages(state, payload.imagePaths ?? payload.images);
         }
-        // Images belong to the final question, never the Context envelope.
         const isQuestion = position === questionIndex;
         if (record.kind === 'item/input' && payload.searchState?.index === position) state.searchStates?.set(item, payload.searchState.enabled === true);
-        if (record.kind === 'item/input' && isQuestion && payload.images?.length) {
-          if (payload.retainedImages) state.imageHistory.remember(item, payload.images, state.turn?.turnId, payload.retainedImages);
-          else if (!messageText(item)) continue;
-        }
+        if (record.kind === 'item/input' && isQuestion && payload.images?.length && !payload.retainedImages && !messageText(item)) continue;
         appendCanonicalItem(state, item, !isQuestion, record.source);
       }
       break;
@@ -177,9 +174,6 @@ function applyRecord(state, record) {
       break;
     case "turn/accepted":
       if (state.turn?.turnId === payload.turnId) state.effortAnchor = effortAnchorFor(state.turn);
-      break;
-    case "turn/response-created":
-      state.lastResponseId = payload.responseId ?? state.lastResponseId;
       break;
     case "turn/usage":
       recordUsage(state, [payload]);
@@ -264,7 +258,6 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.lastPrice = null;
   state.lastOccupancy = null;
   state.committedPriceCache = null;
-  state.lastResponseId = null;
   state.turn = null;
   for (const record of records) {
     applyRecord(state, record);

@@ -11,10 +11,11 @@
 - With web search set to the model provider's search, Claude models on this protocol search in a separate request.
 - If the provider rejects earlier Claude reasoning after the conversation changed, Quick Ask drops that reasoning and sends the request once more.
 - Token usage lists **Cache writes** when the provider reports them.
+- **Drag a sidebar exploration into a conversation.** Explorations started from a sidebar message can now be dropped on any conversation, as note explorations could. They wait as a card above the input and go with your next question.
 
 ### Changed
 
-- New attachments and `get-image` results stay in the conversation for follow-ups. Requests allow up to 50 images and 18 MB of base64 image data. Changed, missing or excess older images leave permanent text notes, and their thumbnails show why.
+- New attachments and `get-image` results stay in the conversation for follow-ups. Requests allow up to 100 images and 45 MB of base64 image data. Changed, missing or excess older images leave permanent text notes, and their thumbnails show why.
 - Removed **Keep cached images**. If you had it off, restarting Obsidian now keeps your images. Deleting or clearing conversations removes unused cached images and preserves draft images.
 - Conversations are saved in a new format that does not depend on the provider or request protocol. New conversations use it from the start. Older conversations are not rewritten when you open them, though Quick Ask may append recovery records after an interruption. A conversation upgrades when you send its first new question in 1.2, once the question passes the initial checks and is recorded, even if the provider then rejects it. Renaming, switching the role or a model of the same protocol, withdrawing a question and manual compaction alone do not upgrade it. Switching to another protocol does.
 - Exporting Quick Ask data normally writes conversations in the new format without changing your local conversations. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Import accepts the old format, the new format and conversations that mix both.
@@ -34,6 +35,7 @@
 ### Compatibility
 
 - 1.2.0-beta.1 opens conversations with retained images read-only.
+- 1.2.0-beta.2 shows a card from a sidebar exploration as an ordinary message, and withdrawing its question there loses the card. Do not go back to it with such a conversation.
 - Quick Ask 1.1.x and 1.2.0-beta.1 cannot open or continue conversations that started on Anthropic Messages.
 - Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open a conversation that has switched protocols read-only. Do not use 1.1.0 with one.
 - Requires desktop Obsidian 1.13.7 or later.

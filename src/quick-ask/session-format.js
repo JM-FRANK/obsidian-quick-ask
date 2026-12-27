@@ -46,8 +46,10 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   {kind:'reference'|'deleted',path:string}|{kind:'renamed',oldPath:string,newPath:string}|
  *   ({kind:'selection'}&Selection)} Mutation
  * @typedef {{quote:string|null,question:string|null,answer:string,parent?:number,skeleton?:boolean}} BranchTurn
- * @typedef {{path:string,turns:BranchTurn[],text:string}} Transfer
- * @typedef {{index:number,path:string,turns:BranchTurn[]}} TransferRef
+ * @typedef {{path:string}|{sourceKind:'sidebar',sessionId:string,messageKey:string,messageNumber:number,
+ *   sessionTitle:string,explorationId:string,nodeIds:number[]}} TransferSource
+ * @typedef {TransferSource & {turns:BranchTurn[],text:string}} Transfer
+ * @typedef {TransferSource & {index:number,turns:BranchTurn[]}} TransferRef
  * @typedef {{version:1,composer:string,pending:{files:{path:string}[],selections:Selection[],
  *   images?:string[],explorations?:Transfer[]},images:string[]}} Draft
  * @typedef {{systemPrompt:string,rendererVersion:number}} SystemPrompt

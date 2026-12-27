@@ -1472,6 +1472,24 @@ for (const protocol of ['responses', 'chat-completions']) {
   });
 }
 
+test('replay keeps retained images on the last user message before a trailing non-user item', async () => {
+  const f = fixture();
+  const { userMessage } = protocolFor(config);
+  await f.store.createSession({ id, config });
+  await f.store.append(id, 'turn/started', { turnId: 'one' });
+  await f.store.append(id, 'item/input', {
+    items: [userMessage('Context'), userMessage('Question'), { type: 'future-input' }],
+    images: ['fig.png'], retainedImages: [{ path: 'fig.png', sha256: 'a'.repeat(64), size: 3 }],
+  });
+  await f.store.append(id, 'turn/finished', { turnId: 'one', state: 'complete' });
+  await f.runtime.load(id);
+  assert.equal((await f.runtime.send(id, 'Continue')).status, 'complete');
+  const { input } = JSON.parse(f.requests[0]);
+  const illustrated = input.filter(item => item.content?.some(part => part.type === 'input_image'));
+  assert.deepEqual(illustrated.map(messageText), ['Question']);
+  assert.ok(input.some(item => item.type === 'future-input'));
+});
+
 test('an old image-only question stays absent while an old tool is pinned just once', async () => {
   const wire = protocolFor(config);
   const [call, result] = wire.toolContinuationItems({ calls: [{ callId: 'c', name: 'get-image', arguments: '{}' }], outputs: ['Image read.'] });

@@ -1223,7 +1223,9 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
           }
           else if (record.kind === "turn/accepted") acceptTurn(turns.get(payload.turnId) ?? []);
           else if (record.kind === "item/input") {
-            for (const transfer of acceptedExplorations(payload)) authorizeExploration(transfer.path);
+            for (const transfer of acceptedExplorations(payload)) {
+              if (transfer.path) authorizeExploration(transfer.path);
+            }
           }
           else if (record.kind === "context/file-removed" && payload.path) removedFile(payload.path);
           else if (record.kind === "context/file-renamed" && payload.oldPath && payload.newPath) renamedFile(payload.oldPath, payload.newPath);
