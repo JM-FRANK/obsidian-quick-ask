@@ -27,7 +27,7 @@ test('two session loops share one cap for file, image and search and retain resu
   const a = createToolLoop({ executor }), b = createToolLoop({ executor });
   const args = { search: async () => { await work('search'); return { ok: true, sources: [] }; } };
   const first = a.runBatch([call('a'), call('pic', 'get-image', { path: 'pic.png' }), call('search', 'web_search', { query: 'q' })],
-    a.beginQuestion({ allowlist: ['a.md'], imageAllowlist: ['pic.png'] }), args);
+    a.beginQuestion({ allowlist: ['a.md'], model: 'gpt-5', imageAllowlist: ['pic.png'] }), args);
   const second = b.runBatch([call('b'), call('c')], b.beginQuestion({ allowlist: ['b.md', 'c.md'] }), args);
   await tick(); assert.equal(active, 3); assert.deepEqual(starts, ['a.md', 'pic.png', 'search']);
   pending[2].release(); await tick(); assert.equal(active, 3); assert.equal(starts.at(-1), 'b.md');

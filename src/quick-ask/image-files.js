@@ -30,6 +30,10 @@ function createImageFiles({ adapter, directory, files, readable, owner, encodeBa
     const match = await find({ path: name, size: data.length, sha256 });
     if (match) return match.path;
     const extension = imageMime(name) === 'image/jpeg' ? 'jpg' : name.split('.').at(-1).toLowerCase();
+    return cache(data, sha256, extension);
+  }
+
+  async function cache(data, sha256, extension) {
     const path = `${directory}/${sha256}.${extension}`;
     if (await adapter.exists(path)) {
       const stat = await adapter.stat(path);
@@ -51,6 +55,12 @@ function createImageFiles({ adapter, directory, files, readable, owner, encodeBa
   }
 
   return {
+    // PDF page labels are display paths only. Always keep the bytes in this plugin.
+    async storePdfImage(path, data) {
+      const image = await preparedImage(path, data, source, null, 'image/webp');
+      image.storedPath = await cache(data, image.sha256, 'webp');
+      return image;
+    },
     async readForSend(paths, options) {
       for (const path of paths) if (!readable(path)) throw imageError('IMAGE_PATH', path);
       return prepareImages(paths, source, options);

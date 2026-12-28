@@ -113,7 +113,7 @@ test('an overflowing new get-image call yields a text error without granting the
   const { createToolExecutor } = require('../src/quick-ask/tool');
   const tool = createToolExecutor({ images: { readForSend: async ([path]) => [image(path)] },
     vault: { readText: async () => '![Figure](fig.png)' } });
-  const question = tool.createQuestionState({ documentAllowlist: ['note.md'] });
+  const question = tool.createQuestionState({ model: 'gpt-5', documentAllowlist: ['note.md'] });
   question.imageTurn = createImageTurn('t', [image('a.png', 16_875_000), image('b.png', 16_875_000)]);
   const result = await tool.executeCall({ name: 'get-image', callId: 'c', arguments: { sourcePath: 'note.md', path: 'fig.png' } }, { question });
   assert.equal(result.ok, false);

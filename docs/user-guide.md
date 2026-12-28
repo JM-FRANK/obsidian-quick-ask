@@ -24,7 +24,7 @@ Quick Ask is free, but it includes no model access. You need an API key from a m
 ### 3. Ask about your notes
 
 1. Click the Quick Ask ribbon icon, or run the **Quick Ask: Open sidebar** command.
-2. Drag selected text from a note into the sidebar, or type `[[` to add a whole note.
+2. Drag selected text from a note or a PDF into the sidebar, or type `[[` to add a whole note.
 3. Type your question and press Enter.
 
 ### 4. Explain a passage
@@ -58,8 +58,10 @@ A **model connection** is a Base URL, an API secret and the models behind them. 
 
 - **Base URL preset** fills the official OpenAI, DeepSeek or Anthropic address. If a preset changes the address, select the API secret again.
 - **Request protocol** must be chosen explicitly to match your service. For a compatible `/v1` endpoint, enter the Base URL without `/responses`, `/chat/completions` or `/messages`. Quick Ask never switches protocols on its own after an error.
+- DeepSeek has a separate address for **Anthropic Messages**, `https://api.deepseek.com/anthropic`. The preset address is for the other two protocols, so add a second connection to use both.
 - **Anthropic Messages** is how to use Claude models with their reasoning and prompt caching, on Anthropic's API or on a relay that offers the same protocol. On the official address, a new connection and fetched models start with this protocol. Check the protocol of models you had already added.
 - **Context window** is stored per model. Quick Ask uses the value you enter, then the provider's value if available, then **200K tokens**. Manually added models start at 200K. Refreshing the list preserves any value you entered, including 200K. Clearing the field disables automatic compaction and keeps the field blank on refresh. If your provider says the context is too long, use `/compact` before retrying.
+- **Supports images** is a switch for each model, below the context window. The official OpenAI, Claude, Gemini and DeepSeek models that Quick Ask recognizes by name have the right default, through a relay too. It is off for any other model, so turn it on yourself if the model can view images. Your choice stays when you refresh the list, and existing conversations use it from the next question. See [Images](#images) for what it changes.
 - The sidebar and selection exploration model menus show the window beside each model, such as **1M** or **200K (default)**. Cleared windows have no label.
 - Generation requires a streaming (SSE) endpoint. If the initial connection fails and Quick Ask falls back to Obsidian’s network service, you see the answer once the full stream arrives. Stop ends the wait, but the service may still process the request.
 - **Model lists**: once both address and secret are set, editing either one requests the model list, and **Refresh models** requests it again. Opening settings, selecting a saved connection or restarting never does. The request sends no note content. A listed model is not guaranteed to work for generation, and you can type a model ID by hand.
@@ -83,14 +85,38 @@ Quick Ask runs in one panel. A second panel, such as a split of its tab, closes 
 
 #### Context: selections and files
 
-- Drag selected text from a Markdown editor into the sidebar, or add a file with `[[` or by dragging it from the file explorer. With full-width punctuation, `【【` also opens the file picker. Review or remove pending selections and files before sending.
+- Drag selected text from a Markdown editor or a PDF into the sidebar, or add a file with `[[` or by dragging it from the file explorer. With full-width punctuation, `【【` also opens the file picker. Review or remove pending selections and files before sending.
 - Added Markdown files become tracked context once the request is accepted. The model can read files already added to that conversation with a read-only full-file tool.
-- A conversation keeps its submitted selections alongside the answers. Selection previews keep the text as sent, and hovering shows all of it. They do not open the source file.
+- A conversation keeps its submitted selections alongside the answers. Selection previews keep the text as sent, and hovering shows all of it. Click a selection from a PDF to open that page. Selections from notes do not open the source file.
 
 Details:
 
 - Sent text context includes source line numbers and the selection's character/word positions, without modifying your notes. Internal editor offsets stay local. The default role leaves line-number details out of answers unless you ask.
-- PDF input is not supported. The interface is available in English and Simplified Chinese, with some English text remaining.
+- To ask about a PDF, see [PDF files](#pdf-files). The interface is available in English and Simplified Chinese, with some English text remaining.
+
+#### PDF files
+
+Add a PDF from your Vault with `[[` or by dragging it from the file explorer. Quick Ask reads it at once and shows it above the input. It is sent with your next question.
+
+- **Short PDF** (up to about 50,000 tokens of text): the row says **whole** and the page count, and the whole file is sent.
+- **Long PDF**: the row shows a page field like the one in Obsidian's PDF toolbar, such as `book.pdf ( __ / 1000 )`. Leave it empty to send only the outline, or enter pages such as `5`, `5-8` or `5, 8-10`. Use the number shown in brackets in the PDF toolbar, not the number printed on the page.
+- A row turns red for a file that needs a password, is damaged, is not a PDF or is missing, and for a page that cannot be rendered. Remove it before sending. If the picked pages do not fit, pick fewer; nothing is trimmed for you.
+- The row stays after sending. The PDF is not sent again; enter pages in the field to send more of a long one. A line below the answer lists the pages sent with that question and the pages the model read while answering it. Ctrl/Cmd-hover a page number to preview it.
+- The model can also read further pages of a PDF already added to the conversation, and search it, but no other PDF. One search can look for several words, also in different languages. **Thoughts & tools** shows which pages it read, the regular expression it searched with, such as `扳手|wrench` for either word, and how many pages matched. Pages that only matched a search are not in the line below the answer.
+
+To ask about one passage, select it in a PDF tab or in a PDF embedded in a note, and drag it onto the input or the waiting items above it. The PDF comes along if the conversation does not have it yet; for a long one, the page field starts empty.
+
+- The selection shows its text and page number, the same number you would enter in the page field. A selection across two pages shows both, such as **pages 9–10**. Click it to open the first page, or Ctrl/Cmd-click to open it in a new tab.
+- Obsidian loads a PDF's text page by page. If the text of a selected page has not loaded yet, nothing is added and a notice says so. Drag the selection in smaller parts, a few pages at a time.
+- Removing a selection keeps the PDF. Removing a PDF you have not sent yet also removes its selections.
+
+Details:
+
+- Inline formulas are sent as LaTeX when a paper sets its formulas in TeX fonts and its body text in another font, as many conference papers do. Quick Ask typesets each formula again and compares it with the page; one that does not match is sent as the extracted text. Display formulas, formulas in other PDFs and formulas in a dragged selection are also sent as extracted text, which can be garbled. Check important formulas against the PDF.
+- Pages with little or no text, such as scans and handwriting, are sent as images, so the model needs **Supports images** turned on. Otherwise the model only gets a note that the page image is not included, and the page is not in the line below the answer. For a short PDF, hover over its row to see which pages these are. After you switch to a model that supports images, such pages are not sent again by themselves: remove the row and add the PDF again, pick the pages again for a long one, or ask the model to read them.
+- A question is still required: a PDF cannot be sent on its own.
+- Each request has a limit on images. When earlier PDF page images leave the context to stay within it, a line below that answer says how many.
+- Later changes to the file are not tracked. Remove the row and add the file again to send the new version. PDF annotations are not read, and there is no OCR.
 
 #### Roles
 
@@ -120,7 +146,7 @@ Details: search and effort choices you have not sent yet stay in memory and do n
 
 #### Withdraw and edit
 
-Send `/undo` or `/rewind` to withdraw the last turn. Its question, answer, thoughts and tool records leave the conversation history, and the original question, selections and images return to the input for you to edit and send again. Clear the restored draft to withdraw the turn before it.
+Send `/undo` or `/rewind` to withdraw the last turn. Its question, answer, thoughts and tool records leave the conversation history, and the original question, selections, images, PDFs and picked pages return to the input for you to edit and send again. Clear the restored draft to withdraw the turn before it.
 
 Details:
 
@@ -137,12 +163,14 @@ Whenever a conversation is idle, you can switch it to any model in the model men
 - A compaction that only the previous connection can use is replaced by the full history, so the next question may compact again.
 - The context estimate starts afresh, and total token usage keeps adding up. Your search and effort choices stay, as far as the new model supports them.
 - If an earlier question cannot be carried over, for example because a tool call recorded with it is damaged, the switch does not happen. A notice names the question, and nothing changes.
+- While the conversation contains images or PDF page images, it cannot switch to a model without **Supports images**. The notice names the first question with an image. Withdraw back past it, compact the conversation to move earlier images out, start a new conversation, or turn the switch on if the model can view images.
 
 #### Images
 
 Add **PNG/JPEG/WebP** images with `[[`, by dragging from the Vault or elsewhere, or by pasting. You can send an image without a question.
 
 - Attach up to **20 images** per question, each up to **20 MiB**. Quick Ask resizes only images over 3000 pixels on either side or 7 MB.
+- The model needs **Supports images** turned on in **Model connections**. Without it, an image you drop, paste or pick is refused with a notice, and the model cannot read images from your notes. An image link in pasted text stays, marked red. Images already in the draft stay too. Remove them, switch models or turn the switch on before sending. Turning it off for a model in use keeps sending the images already in the conversation.
 - New attachments and images read with `get-image` stay in the conversation. Quick Ask resends them on follow-ups and tool calls until compaction removes them. It replaces changed or missing images with a permanent note. Send the image again to show a new or restored version. Thumbnails in the conversation mark such images. A file changed or deleted while Obsidian is open is marked at once, before your next question.
 - Each request can include **100 images** and **45 MB after base64 encoding**. Quick Ask replaces the oldest images first. If this question alone exceeds the limit, remove some attachments.
 - Quick Ask reuses matching Vault files and caches other pasted or external images. **Keep cached images** has been removed. Even if you turned it off, restarting Obsidian now keeps images. Deleting a conversation or clearing conversations removes unused cached images and keeps draft images.

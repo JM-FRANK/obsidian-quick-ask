@@ -5,6 +5,8 @@ const { selectionSnapshots } = require("./history-selections");
 const { toolHistory } = require('./tool-history');
 const { acceptedExplorations } = require('./selection-transfer');
 const { switchesByTurn } = require("./session-switch");
+const { pdfDetails } = require('./pdf-input');
+const { attachPdfNotes } = require('./pdf-sources');
 const { imageTarget } = require("./session-format");
 const { createTurnUsage } = require("./tokens");
 const { isOfficialAnthropic } = require("./provider-compat");
@@ -128,11 +130,12 @@ function legacyConversationFromRecords(records, switches = null) {
         if (String(text).trim().startsWith("<quick_ask_context>") || payload.searchState?.index === position) continue;
         const question = questionFromInput(text);
         const images = position === questionIndex ? payload.images : null;
-        if (question !== null || images?.length || selections.length) {
+        const pdfs = position === questionIndex ? payload.pdfs?.map(pdfDetails) : null;
+        if (question !== null || images?.length || selections.length || pdfs?.length) {
           messages.push({ role: "user", ...(activeTurnId ? { messageKey: messageKey(activeTurnId, "user") } : {}),
             ...(editable && turnId ? { turnId } : {}), text: question ?? "", ...(images?.length ? { images } : {}),
             ...(images?.length && payload.retainedImages ? { imageSlots: imageSlots(payload.turnId ?? turnId, payload.retainedImages) } : {}),
-            ...(selections.length ? { selections } : {}) });
+            ...(pdfs && { pdfs }), ...(selections.length ? { selections } : {}) });
           selections = [];
         }
       }
@@ -172,7 +175,7 @@ function legacyConversationFromRecords(records, switches = null) {
 }
 
 function conversationFromRecords(records = []) {
-  const messages = visibleConversation(records);
+  const messages = attachPdfNotes(visibleConversation(records), records ?? []);
   omitImages(messages, (records ?? []).flatMap(record => record.kind === "session/images" ? record.payload.changes : []));
   return messages;
 }

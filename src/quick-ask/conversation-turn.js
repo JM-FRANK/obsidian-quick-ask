@@ -18,7 +18,7 @@ const { createToolLoop, TOOL_NAMES } = require("./tool-loop");
 function createConversationTurn({
   sessionStore, trackerFor, isEnabled, environment, getSettings, policy, idleTimeoutMs,
   toolExecutor, getContextBudget, pushProjection,
-  requestCapacity, renderTurnInput, imageFailure, streamHistory, buildModelBody, resolveApiKey,
+  requestCapacity, renderTurnInput, currentSurface, imageFailure, streamHistory, buildModelBody, resolveApiKey,
 }) {
   const searchClient = createSearchClient(environment);
 
@@ -88,7 +88,7 @@ function createConversationTurn({
     if (result.nonStreaming && !state.requestSearch?.native) {
       state.nonStreaming = true;
     }
-    if ((turn.explorations?.length || turn.imagePaths?.length) && turn.accepted) {
+    if ((turn.explorations?.length || turn.imagePaths?.length || turn.pdfs?.length) && turn.accepted) {
       await acceptQueue;
       if (turn.transferCommitError) {
         turn.accepted = false;
@@ -136,7 +136,7 @@ function createConversationTurn({
   // continue the same turn. Tool calls, outputs, and the refreshed baselines
   // are append-only additions; nothing earlier is rewritten.
   async function runToolContinuation(state, turn, result, signal) {
-    if ((!turn.question && !turn.imagePaths?.length) || !isEnabled()) return null;
+    if ((!turn.question && !turn.imagePaths?.length && !turn.pdfs?.length) || !isEnabled()) return null;
     await acceptQueue;
     const tracker = trackerFor(state.sessionId);
     const ownToolLoop = createToolLoop({ executor: toolExecutor, tracker, config: { ...state.config, rendererVersion: turn.rendererVersion ?? RENDERER_VERSION } });
@@ -144,6 +144,8 @@ function createConversationTurn({
       allowlist: tracker.allowlist?.() ?? [],
       documentAllowlist: tracker.contentAllowlist?.(),
       imageAllowlist: [...state.authorizedImagePaths],
+      pdfAllowlist: tracker.pdfAllowlist?.(), model: state.config.model, includeImages: state.requestSupportsImages,
+      pdfPageKeys: () => state.imageHistory.pageKeys(currentSurface(state)),
     }));
     question.state.imageTurn = state.imageTurn;
     // The transport reports completed calls on the attempt result; each one
@@ -164,13 +166,13 @@ function createConversationTurn({
     const activity = (call, index) => ({ turnId: turn.turnId, batchId,
       callId: call.callId ?? `${batchId}-${index}`, name: call.name, arguments: toolParameters(call.arguments),
       ...(call.name === 'web_search' ? { provider: state.requestSearch?.provider } : {}) });
-    const { items } = await ownToolLoop.runBatch(calls, question, {
+    const { items, results } = await ownToolLoop.runBatch(calls, question, {
       onCallQueued: (call, index) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index), status: 'queued' }) : undefined,
       onCallStart: (call, index) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index), status: 'running' }) : undefined,
       onCallEnd: (call, index, value) => TOOL_NAMES.includes(call.name) ? recordToolActivity(state, { ...activity(call, index),
         status: value.ok ? 'complete' : signal?.aborted ? 'cancelled' : 'failed', summary: toolSummary(call.name, value) }) : undefined,
       normalizePath: (path) => environment.vault.normalizePath(path),
-      fitsInContext: (path) => getContextBudget(path, state.sessionId, requestCapacity(state)) !== false,
+      fitsInContext: (path, tokens) => getContextBudget(path, state.sessionId, requestCapacity(state), tokens) !== false,
       signal,
       search: turn.searchEnabled && state.requestSearch?.kind !== "off" ? async query => {
         let route = state.requestSearch;
@@ -194,9 +196,9 @@ function createConversationTurn({
         return result;
       } : null,
     });
-    const images = calls.map(call => state.imageTurn.bindResult(call));
+    const tools = calls.map((call, index) => ({ call, ...results[index] }));
     const canonical = [...providerOutput, ...items.filter(isToolOutput)];
-    await persistGeneration(state, turn, canonical, true, images);
+    await persistGeneration(state, turn, canonical, true, tools);
     recordUsage(state, result.usageSamples);
     for (const status of question.statuses) {
       pushProjection(state, { kind: "tool-status", turnId: turn.turnId, status });
@@ -291,7 +293,8 @@ function createConversationTurn({
     turn.accepted = true;
     // Render before any output of this turn joins the history, so the search
     // state message matches the request that was sent.
-    const { items, explorations } = renderTurnInput(state, turn);
+    const { items, explorations, pdfIndex } = renderTurnInput(state, turn);
+    const pdfs = turn.pdfs?.length ? state.imageHistory.recordPdfs(currentSurface(state), turn.pdfs) : undefined;
     const rendered = items.map(item => {
       const normalized = canonicalItem(item, turn.config);
       if (state.searchStates.has(item)) state.searchStates.set(normalized, state.searchStates.get(item));
@@ -307,9 +310,13 @@ function createConversationTurn({
       trackerFor(state.sessionId).acceptTurn(state.pendingMutations ?? undefined);
       await sessionStore.append(state.sessionId, "turn/accepted", { turnId: turn.turnId });
       const refs = (turn.images ?? []).map(imageRef);
-      const waitForCommit = explorations.length || refs.length;
+      const waitForCommit = explorations.length || refs.length || pdfs;
       const appendInput = () => {
-        state.imageHistory.rememberInput(rendered, turn.imagePaths, turn.turnId, refs);
+        if (pdfs) {
+          state.contextProjection.bindPdfs(rendered[pdfIndex], pdfs, turn.additions, turn.rendererVersion);
+          trackerFor(state.sessionId).acceptPdfs?.(pdfs);
+        }
+        state.imageHistory.rememberInput(rendered, turn.imagePaths, turn.turnId, refs, pdfs, pdfIndex);
         for (const item of rendered) appendCanonicalItem(state, item);
       };
       // Accepted input precedes every assistant output, including after a
@@ -323,6 +330,7 @@ function createConversationTurn({
       await sessionStore.append(state.sessionId, "item/input", { items: rendered,
         ...(searchIndex >= 0 ? { searchState: { index: searchIndex, enabled: state.searchStates.get(rendered[searchIndex]) } } : {}),
         ...(explorations.length ? { explorations } : {}),
+        ...(pdfs && { pdfs, pdfIndex }),
         ...(refs.length ? { images: turn.imagePaths, retainedImages: refs } : {}) }, { expectedConfig: turn.config });
       if (waitForCommit) appendInput();
       for (const transfer of acceptedExplorations({ items: rendered, explorations })) {
@@ -333,30 +341,38 @@ function createConversationTurn({
         ...(explorations.length ? { explorations: turn.explorations, question: turn.question, images: turn.imagePaths } : {}),
         ...(refs.length ? { retainedImages: refs } : {}) });
     }).catch(error => {
-      if (explorations.length || turn.imagePaths?.length) turn.transferCommitError = normalizeError(error);
+      if (explorations.length || turn.imagePaths?.length || pdfs) turn.transferCommitError = normalizeError(error);
     });
     return acceptQueue;
   }
 
   // Commit the assembled answer before its separate tool results. Retain
   // native object identity across the image, origin and context projections.
-  async function persistGeneration(state, turn, output, tool = false, toolImages = []) {
+  async function persistGeneration(state, turn, output, tool = false, tools = []) {
     const config = turn.config ?? state.config;
     const start = state.items.length;
     const answer = output.filter(item => !isToolOutput(item));
     const results = output.filter(isToolOutput);
-    const commit = async (items, image, intermediate = tool) => {
+    const commit = async (items, result, intermediate = tool) => {
+      const image = result?.image && state.imageTurn.current.get(result.call);
+      const pdfs = result?.pdf && state.imageHistory.recordPdfs(currentSurface(state), [result.pdf]);
       const images = image && [image.path];
       const refs = image && [imageRef(image)];
       const payload = { ...(items.length === 1 ? { item: items[0] } : { items }),
+        ...(pdfs && { pdfs, ...(result.unreadTo && { unreadTo: result.unreadTo }) }),
         ...(intermediate && { tool: true }), ...(image && { imagePaths: images, retainedImages: refs }) };
       const saved = await sessionStore.append(state.sessionId, "item/output", payload,
         { expectedConfig: config, project: true, upgradeGuard: state.upgradeGuard });
       const projected = Array.isArray(saved) ? saved.map(r => r.payload.item) : items.map(item => canonicalItem(item, config));
       for (const item of projected) {
         if (image) {
-          state.imageHistory.remember(item, images, turn.turnId, refs);
+          const target = state.imageHistory.remember(item, images, turn.turnId, refs);
+          state.imageTurn.bindResult(result.call, target);
           rememberImages(state, images);
+        }
+        if (pdfs) {
+          state.contextProjection.bindPdfResult(item, pdfs[0], result.unreadTo);
+          state.imageHistory.bindPages(item, pdfs, turn.turnId);
         }
         appendCanonicalItem(state, item, false, config);
         pushProjection(state, { kind: intermediate ? "tool" : "output", item, turnId: turn.turnId });
@@ -367,7 +383,7 @@ function createConversationTurn({
     if (state.upgradeGuard) {
       for (const item of answer) await commit([item]);
     } else if (answer.length) await commit(answer);
-    for (const [index, result] of results.entries()) await commit([result], toolImages[index]);
+    for (const [index, result] of results.entries()) await commit([result], tools[index]);
     // A Responses generation can end with filtered or unexecuted calls,
     // including alongside an executed batch. Pair them before continuing.
     if (!protocolFor(config).answersEveryToolCall && answer.some(isResponsesFunctionCall)) {
@@ -451,6 +467,7 @@ function createConversationTurn({
     turn.error = error;
     turn.controller = null;
     turn.images = [];
+    delete turn.pdfs;
     const final = { status, turnId: turn.turnId, error, ...refusal, ...processProjection(turn) };
     if (refusal.incompleteReason) final.baseUrl = turn.config.baseUrl;
     pushProjection(state, { kind: "turn", answerText: text, ...final });

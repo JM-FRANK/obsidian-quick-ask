@@ -16,6 +16,9 @@ function modelConfig(model = {}) {
   return {
     id: typeof model.id === 'string' ? model.id.trim() : '',
     protocol: typeof model.protocol === 'string' ? model.protocol : 'responses',
+    ...(typeof model.supportsImages === 'boolean'
+      ? { supportsImages: model.supportsImages, supportsImagesSource: 'user' }
+      : { supportsImagesSource: 'default' }),
     contextWindowTokens,
     contextWindowSource: model.contextWindowSource === 'user' || contextWindowTokens === null ? 'user'
       : model.contextWindowSource === 'provider' ? 'provider'

@@ -5,6 +5,10 @@ const { toolHistory, toolSummary, updateToolGroups } = require('../src/quick-ask
 const { conversationFromRecords } = require('../src/quick-ask/conversation-messages');
 const { createToolLoop } = require('../src/quick-ask/tool-loop');
 const { createToolExecutor } = require('../src/quick-ask/tool');
+const { createToolHistoryView } = require('../src/quick-ask/tool-history-view');
+const { toolReadPages } = require('../src/quick-ask/pdf-sources');
+const { t } = require('../src/quick-ask/i18n');
+const { installDom } = require('./dom-shim.cjs');
 const record = (kind, payload = {}) => ({ kind, payload });
 const begin = id => record('turn/started', { turnId: id });
 const started = (id, name = 'get-image') => record('turn/tool-started', { turnId: 't', batchId: 'local-0', callId: id, name, arguments: { path: 'fig.png', sourcePath: null }, status: 'running' });
@@ -126,7 +130,7 @@ test('stopping an in-flight tool records cancellation without reading the next i
     reads++; controller.abort(); return [{ path, url: 'data:image/png;base64,SECRET' }];
   } } });
   const loop = createToolLoop({ executor });
-  const question = loop.beginQuestion({ imageAllowlist: ['a.png', 'b.png'] });
+  const question = loop.beginQuestion({ model: 'gpt-5', imageAllowlist: ['a.png', 'b.png'] });
   const result = await loop.runBatch(['a', 'b'].map(id => ({ callId: id, name: 'get-image', arguments: { path: `${id}.png` } })), question, {
     signal: controller.signal,
     onCallStart: async call => facts.push(`${call.callId}:running`),
@@ -135,4 +139,130 @@ test('stopping an in-flight tool records cancellation without reading the next i
   assert.ok(facts.includes('a:cancelled') && facts.includes('b:cancelled'));
   assert.equal(reads, 1);
   assert.equal(JSON.stringify(result).includes('SECRET'), false);
+});
+
+function renderTool(ctx, call, language = 'zh-CN') {
+  const dom = installDom();
+  ctx.after(() => dom.restore());
+  let icon;
+  const ui = { createEl: (parent, tag, options) => parent.createEl(tag, options), clear: element => element.empty(),
+    setText: (element, value) => element.setText(value), setIcon: (_element, name) => { icon = name; } };
+  const view = createToolHistoryView(document.createElement('div'), { ui, translate: (key, values) => t({ language }, key, values) });
+  view.element.open = true;
+  view.update({ id: 't:0', calls: [{ callId: 'c', summary: {}, ...call }] });
+  const content = node => node.children?.length ? node.children.map(content).filter(Boolean).join(' ') : node.textContent;
+  const [summary, body] = view.element.children;
+  const fields = node => (node.children ?? []).flatMap(child => child.classList.contains('scholar-quick-ask-tool-field')
+    ? [child.children.map(content).join(': ')] : fields(child));
+  return { icon, line: content(summary), fields: fields(body) };
+}
+
+test('a PDF read row shows the requested range until it completes, then the pages read', ctx => {
+  const call = { name: 'read-pdf-pages', arguments: { path: 'papers/book.pdf', from: 127, to: 140, as: 'text' } };
+  for (const [status, label] of [['queued', '排队中'], ['running', '执行中'], ['cancelled', '已取消'], ['interrupted', '已中断']])
+    assert.equal(renderTool(ctx, { ...call, status }).line, `读取 book.pdf 第 127–140 页 ${label}`);
+  const done = renderTool(ctx, { ...call, status: 'complete', summary: { path: call.arguments.path, pages: [127, 128, 129, 130], imagePages: [128] } });
+  assert.equal(done.icon, 'file-text');
+  assert.equal(done.line, '读取 book.pdf 第 127–130 页 完成');
+  assert.deepEqual(done.fields, ['路径: papers/book.pdf', '页码: 127–130', '按图片读取: 第 128 页']);
+  assert.equal(renderTool(ctx, { ...call, status: 'complete', summary: { pages: [5] } }, 'en').line, 'Read book.pdf page 5 Complete');
+  // Pages recorded with an empty image list were not sent.
+  const pages = [{ number: 5, kind: 'text' }, { number: 6, kind: 'image', images: [] }, { number: 8, kind: 'image', images: [] }];
+  const summary = toolSummary(call.name, { ok: true, path: call.arguments.path, pdf: { pages } });
+  assert.deepEqual(summary, { path: call.arguments.path, pages: [5, 6, 8], omittedPages: [6, 8] });
+  assert.deepEqual(renderTool(ctx, { ...call, status: 'complete', summary }).fields.slice(1), ['页码: 5–6、8', '未发送图片: 第 6、8 页，模型看不了图片']);
+});
+
+test('a PDF search row shows the whole pattern, matching pages and pages not searched', ctx => {
+  const pattern = '扳手|扭矩|工具|spanner|wrench|"torque wrench"|' + 'x'.repeat(300);
+  const call = { name: 'search-pdf', arguments: { path: 'papers/book.pdf', pattern } };
+  assert.equal(renderTool(ctx, { ...call, status: 'running' }).line, `搜索 book.pdf “${pattern}” 执行中`);
+  const done = renderTool(ctx, { ...call, status: 'complete', summary: { matches: 3, skipped: 2 } });
+  assert.equal(done.line, `搜索 book.pdf “${pattern}” · 3 页匹配 完成`);
+  assert.deepEqual(done.fields, ['路径: papers/book.pdf', `正则: ${pattern}`, '结果: 3 页匹配', '未搜索: 2 页没有文字']);
+  assert.equal(renderTool(ctx, { ...call, status: 'running' }, 'en').fields[1], `Pattern: ${pattern}`);
+});
+
+test('a PDF search recorded with a query keeps its query label', ctx => {
+  const call = { name: 'search-pdf', arguments: { path: 'papers/book.pdf', query: '中文 title' } };
+  assert.equal(renderTool(ctx, { ...call, status: 'running' }).line, '搜索 book.pdf “中文 title” 执行中');
+  const done = renderTool(ctx, { ...call, status: 'complete', summary: { matches: 3, skipped: 2 } });
+  assert.equal(done.icon, 'file-search');
+  assert.equal(done.line, '搜索 book.pdf “中文 title” · 3 页匹配 完成');
+  assert.deepEqual(done.fields, ['路径: papers/book.pdf', '查询词: 中文 title', '结果: 3 页匹配', '未搜索: 2 页没有文字']);
+  assert.equal(renderTool(ctx, { ...call, status: 'complete', summary: { matches: 1, skipped: 0 } }, 'en').line,
+    'Search book.pdf “中文 title” · 1 matching page Complete');
+});
+
+test('PDF failures show their cause, and an image limit is not a call limit', ctx => {
+  const call = { name: 'read-pdf-pages', status: 'failed', arguments: { path: 'book.pdf', from: 900, to: 900 } };
+  const output = 'Page out of range. This PDF has 12 pages.';
+  const failed = renderTool(ctx, { ...call, summary: toolSummary(call.name, { ok: false, output }) });
+  assert.equal(failed.line, '读取 book.pdf 第 900 页 失败');
+  assert.equal(failed.fields.at(-1), `错误: ${output}`);
+  const limited = renderTool(ctx, { ...call, summary: toolSummary(call.name, { ok: false, output: 'x', status: 'limit' }) });
+  assert.equal(limited.fields.at(-1), '错误: 这一问的页图超过上限');
+});
+
+test('PDF search failures read the same live and rebuilt from the result text', ctx => {
+  const invalid = pattern => {
+    try { new RegExp(pattern, 'gimu'); } catch (error) { return error.message; }
+  };
+  const timeout = 'Search timed out. Use a simpler pattern.';
+  for (const [pattern, text, zh, en] of [
+    // A pattern may contain the words that mark a cancelled call, or look like the engine's own wording.
+    ['cancelled(', invalid('cancelled('), '正则写法有误：Unterminated group', 'Invalid pattern: Unterminated group'],
+    ['a/gimu: \n(', invalid('a/gimu: \n('), '正则写法有误：Unterminated group', 'Invalid pattern: Unterminated group'],
+    ['(.+)+#', timeout, '正则太复杂，搜索超过 2 秒，已停止', 'Pattern too complex; the search was stopped after 2 seconds'],
+  ]) {
+    const args = { path: 'book.pdf', pattern };
+    const live = { name: 'search-pdf', arguments: args, status: 'failed',
+      summary: toolSummary('search-pdf', { ok: false, path: 'book.pdf', output: text }) };
+    const [{ calls: [rebuilt] }] = toolHistory([begin('t'),
+      record('item/output', { item: { ...call('a', 'search-pdf'), arguments: JSON.stringify(args) } }),
+      record('item/output', { item: output('a', text) })]);
+    assert.equal(live.summary.error, text);
+    for (const [language, reason] of [['zh-CN', `错误: ${zh}`], ['en', `Error: ${en}`]]) {
+      const shown = renderTool(ctx, live, language);
+      assert.equal(shown.fields.at(-1), reason);
+      assert.deepEqual(renderTool(ctx, rebuilt, language), shown);
+    }
+  }
+});
+
+test('rebuilt PDF searches read their counts from the first line only', () => {
+  const rebuild = text => toolHistory([begin('t'),
+    record('item/output', { item: { ...call('a', 'search-pdf'), arguments: '{"path":"book.pdf","pattern":"q"}' } }),
+    record('item/output', { item: output('a', text) })])[0].calls[0];
+  for (const [text, matches, skipped] of [
+    ['1 match.\nPages per matched text: 5 pages have no text 1.\np. 1: 5 pages have no text', 1, 0],
+    ['201 matches, first 20 shown. 2 pages have no text and were not searched.\nPages per matched text: wrench 1, 备用 200.\np. 31: wrench', 201, 2],
+    ['0 matches. 1 page has no text and was not searched.', 0, 1],
+    ['0 matches.', 0, 0],
+  ]) {
+    const value = rebuild(text);
+    assert.equal(value.status, 'complete');
+    assert.deepEqual(value.summary, { path: '', matches, skipped });
+    assert.equal(value.arguments.pattern, 'q');
+  }
+  assert.equal(rebuild('Cancelled').status, 'cancelled');
+});
+
+test('PDF calls without activity records are rebuilt from their results', () => {
+  const pdfCall = (id, name, input) => ({ ...call(id, name), arguments: JSON.stringify(input) });
+  const [{ calls }] = toolHistory([begin('t'),
+    record('item/output', { item: pdfCall('a', 'read-pdf-pages', { path: 'book.pdf', from: 1, to: 9 }) }),
+    record('item/output', { item: output('a', ''), pdfs: [{ path: 'book.pdf', pages: [{ number: 1, kind: 'text' }, { number: 2, kind: 'image' }] }] }),
+    record('item/output', { item: pdfCall('b', 'search-pdf', { path: 'book.pdf', query: 'q' }) }),
+    record('item/output', { item: output('b', '34 matches, first 20 shown. 3 pages have no text and were not searched.\np. 1: q') }),
+    record('item/output', { item: pdfCall('c', 'read-pdf-pages', { path: 'x.pdf', from: 1, to: 1 }) }),
+    record('item/output', { item: output('c', 'PDF unavailable or not authorized in this session.') }),
+    record('item/output', { item: pdfCall('d', 'search-pdf', { path: 'book.pdf', query: 'q' }) }),
+    record('item/output', { item: output('d', 'Cancelled') })]);
+  assert.deepEqual(calls.map(value => value.status), ['complete', 'complete', 'failed', 'cancelled']);
+  assert.deepEqual(calls[0].summary, { path: 'book.pdf', pages: [1, 2], imagePages: [2] });
+  assert.deepEqual(calls[1].summary, { path: '', matches: 34, skipped: 3 });
+  // Only completed reads of the asked turn add pages to the line under the answer.
+  assert.deepEqual(toolReadPages([{ turnId: 't', calls }], 't'), [{ path: 'book.pdf', content: 'pages', pages: [1, 2] }]);
+  assert.deepEqual(toolReadPages([{ turnId: 't', calls }], 'other'), []);
 });

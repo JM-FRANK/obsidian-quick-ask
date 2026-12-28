@@ -9,7 +9,7 @@ const {
 test('get-image rejects unauthorized and malformed paths before any read without a total-call budget', async () => {
   const reads = [];
   const executor = createToolExecutor({ images: { readForSend: async paths => { reads.push(paths); return [{ path: paths[0], url: 'data:image/png;base64,TEST' }]; } } });
-  const question = executor.createQuestionState({ imageAllowlist: ['fig.png'], callLimit: 6 });
+  const question = executor.createQuestionState({ model: 'gpt-5', imageAllowlist: ['fig.png'], callLimit: 6 });
   for (const path of ['other.png', '../fig.png', '/fig.png', 'a/../fig.png', undefined]) {
     const result = await executor.executeCall({ name: 'get-image', arguments: { path } }, { question, normalizePath: () => 'fig.png' });
     assert.equal(result.ok, false);
@@ -30,7 +30,7 @@ test('get-image reuses validation failures, honors context and cancellation, and
   const { createToolLoop } = require('../src/quick-ask/tool-loop');
   let read;
   const executor = createToolExecutor({ images: { readForSend: paths => read(paths) } });
-  const begin = () => executor.createQuestionState({ imageAllowlist: ['fig.png'] });
+  const begin = () => executor.createQuestionState({ model: 'gpt-5', imageAllowlist: ['fig.png'] });
   const call = { name: 'get-image', arguments: { path: 'fig.png' } };
   read = () => { throw new Error('must not read'); };
   assert.match((await executor.executeCall(call, { question: begin(), fitsInContext: () => false })).output, /Context space/);
@@ -48,7 +48,7 @@ test('get-image reuses validation failures, honors context and cancellation, and
   assert.equal(cancelled.images, undefined);
   read = async () => [{ path: 'fig.png', url: 'data:image/png;base64,TEST' }];
   const loop = createToolLoop({ executor, tracker: { applyFullFileResult() { assert.fail('image tool must not change Markdown baselines'); } }, config: { rendererVersion: 7 } });
-  const result = await loop.runBatch([{ ...call, callId: 'img' }], loop.beginQuestion({ imageAllowlist: ['fig.png'] }));
+  const result = await loop.runBatch([{ ...call, callId: 'img' }], loop.beginQuestion({ model: 'gpt-5', imageAllowlist: ['fig.png'] }));
   assert.equal(JSON.stringify(result.items).includes('data:image'), false);
   assert.match(result.items.at(-1).output, /^Image read:/, 'image results have no line-number prefixes');
 });

@@ -6,7 +6,7 @@ const { EditorView, ViewPlugin, WidgetType, Decoration, keymap, placeholder } = 
 const atomicRanges = EditorView.atomicRanges;
 const {
   fileReferenceField, referencesOf, choosePath, stageReferences, questionText, referencedPaths, removeReferences, referenceDeletion, labelFor,
-  editingReferenceField, openReferenceEffect, closeReferenceEffect, isLiteralRange,
+  editingReferenceField, openReferenceEffect, closeReferenceEffect, refreshReferencesEffect, isLiteralRange,
 } = require("./composer-state");
 const { slashQuery, completeSlashCommand } = require("./composer-commands");
 const { activePickerQuery } = require("./file-picker");
@@ -106,7 +106,8 @@ function createChipPlugin(ownerDocument, isSupported, unsupportedLabel, resolveP
     }
 
     update(update) {
-      if (update.docChanged || update.selectionSet || update.startState.field(editingReferenceField, false) !== update.state.field(editingReferenceField, false)) {
+      if (update.docChanged || update.selectionSet || update.startState.field(editingReferenceField, false) !== update.state.field(editingReferenceField, false) ||
+          update.transactions.some(transaction => transaction.effects.some(effect => effect.is(refreshReferencesEffect)))) {
         this.decorations = chipDecorations(update.state, ownerDocument, isSupported, unsupportedLabel, resolvePath);
       }
     }
@@ -124,7 +125,7 @@ const VISIBLE_ROWS = 6;
 
 function createComposerEditor({ parent, sidebar = parent, paths = [], createFileSuggester = null,
   isSupported = () => true, unsupportedLabel = "Unsupported file type",
-  resolvePath = path => path,
+  resolvePath = path => path, allowReference = () => true,
   commandAvailable = null,
   placeholderText = "", onChange = () => {}, onSubmit = null,
 }) {
@@ -233,6 +234,7 @@ function createComposerEditor({ parent, sidebar = parent, paths = [], createFile
           view.focus();
           return;
         }
+        if (option.kind !== "folder" && !allowReference(option.path)) return;
         view.dispatch(choosePath(view.state, option, query));
         view.focus();
       },
@@ -244,6 +246,8 @@ function createComposerEditor({ parent, sidebar = parent, paths = [], createFile
     getEditorView: () => view,
     get text() { return questionText(view.state, isSupported); },
     get paths() { return referencedPaths(view.state, isSupported, resolvePath); },
+    // Every chip's text, resolvable or not.
+    get markers() { return referencesOf(view.state).map(reference => reference.path); },
     get isPickerOpen() { return suggest?.isOpen === true; },
     get isEditingReference() { return view.state.field(editingReferenceField) !== null; },
     getDraft: () => view.state.doc.toString(),
@@ -263,6 +267,8 @@ function createComposerEditor({ parent, sidebar = parent, paths = [], createFile
       suggest?.close(); view.dispatch(transaction); view.focus();
       return true;
     },
+    // Draws the chips again after `isSupported` changed its answer.
+    refreshReferences() { view.dispatch({ effects: refreshReferencesEffect.of(null) }); },
     setPaths(paths) { filePaths = paths ?? []; refreshSuggest(); },
     focus() { view.focus(); },
     clear() { view.dispatch({ changes: { from: 0, to: view.state.doc.length }, selection: { anchor: 0 } }); suggest?.close(); },

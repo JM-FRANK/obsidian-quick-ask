@@ -1,3 +1,4 @@
+const { pdfImages } = require('./pdf-input');
 const { imageMime, imagePaths } = require('./images');
 const { imageDraftPaths } = require('./image-drafts');
 const { isWritableSession, QuickAskSessionStore } = require('./sessions');
@@ -5,7 +6,8 @@ const { isWritableSession, QuickAskSessionStore } = require('./sessions');
 function referencedPaths(log) {
   if (!isWritableSession(log) || log.tornTail || log.records.length !== log.nextSeq) throw new Error('Uncertain image ownership');
   const paths = new Set();
-  for (const { payload = {} } of log.records) {
+  for (const { kind, payload = {} } of log.records) {
+    if (kind === 'history/input' || kind === 'history/output') for (const { image } of pdfImages(payload.pdfs)) paths.add(image.storedPath);
     for (const path of [...(payload.images ?? []), ...(payload.imagePaths ?? []),
       ...imageDraftPaths(payload.editDraft), ...imageDraftPaths(payload.draft)]) paths.add(path);
     for (const ref of [...(payload.retainedImages ?? []), ...(payload.changes ?? []).map(change => change.ref)]) {

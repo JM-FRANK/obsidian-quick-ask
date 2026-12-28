@@ -76,7 +76,7 @@ Requires **Obsidian 1.13.7+ on desktop**.
 2. Open **Quick Ask → Model connections**. Add your Base URL and named API secret, then choose a model and its protocol.
 3. Select some text and choose **Quick Ask: Explain selection**, or open the sidebar and drag in a passage.
 
-Bring your own provider API access. Model and search fees are separate from this free plugin. Mobile and PDF input are not supported.
+Bring your own provider API access. Model and search fees are separate from this free plugin. Mobile is not supported.
 
 [Manual installation and full setup →](docs/user-guide.md#manual-installation)
 

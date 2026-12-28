@@ -1,5 +1,6 @@
 const { imageError, encodedSize, REQUEST_IMAGE_BYTES } = require('./images');
 const { imageRef, imageTarget } = require('./session-format');
+const { pageImageKey } = require('./pdf-input');
 
 const MAX_COUNT = 100;
 function fits(images) {
@@ -8,9 +9,13 @@ function fits(images) {
 
 // A turn owns all transient bytes. Explicit new tool calls read the current
 // file, while replay of each accepted result reuses that call's exact bytes.
-function createImageTurn(turnId, attachments = []) {
-  if (!fits(attachments)) throw imageError('IMAGE_TOTAL');
+function createImageTurn(turnId, attachments = [], pages = []) {
   const current = new Map(), reads = new Map();
+  for (const image of pages) {
+    current.set(pageImageKey(image), image);
+    reads.set(image.storedPath, image);
+  }
+  if (!fits([...attachments, ...current.values()])) throw imageError('IMAGE_TOTAL');
   for (const [index, image] of attachments.entries()) {
     current.set(imageTarget(turnId, null, index), image);
     reads.set(image.path, image);
@@ -18,17 +23,26 @@ function createImageTurn(turnId, attachments = []) {
   }
   return {
     current, reads,
+    acceptPages(pages) {
+      const added = new Map(pages.map(({ image }) => [pageImageKey(image), image]));
+      if (!fits([...new Map([...current, ...added]).values()])) return false;
+      for (const [key, image] of added) {
+        current.set(key, image);
+        this.reads.set(image.storedPath, image);
+      }
+      return true;
+    },
     accept(call, image) {
       if (!fits([...current.values(), image])) return false;
       current.set(call, image);
       return true;
     },
     // Bind in provider order, even if parallel reads completed out of order.
-    bindResult(call) {
+    bindResult(call, target) {
       const image = current.get(call);
       if (!image) return;
       current.delete(call);
-      current.set(imageTarget(turnId, call.callId, 0, current), image);
+      current.set(target ?? imageTarget(turnId, call.callId, 0, current), image);
       return image;
     },
   };
@@ -39,12 +53,21 @@ const OMITTED = {
   changed: 'has changed since it was sent. Call get-image to view the current version.',
   limit: 'was removed to stay within the request size limit. Call get-image to view it again.',
 };
-function omitted(path, reason) {
+const PDF_OMITTED = {
+  missing: 'could not be found. Call read-pdf-pages to view it again.',
+  changed: 'has changed since it was sent. Call read-pdf-pages to view it again.',
+  limit: 'was removed to stay within the request size limit. Call read-pdf-pages to view it again.',
+};
+function omitted({ path, reference }, reason) {
+  if (reference) return `[Image omitted: ${reference} ${PDF_OMITTED[reason]}]`;
   return `[Image omitted: "${path}" ${OMITTED[reason]}]`;
 }
+// A PDF page image dropped for the request limit, as recorded.
+const isPdfLimitOmission = placeholder => placeholder.endsWith(` ${PDF_OMITTED.limit}]`);
 // The recorded text is the only durable form of the reason.
 function omissionReason(placeholder) {
-  return Object.keys(OMITTED).find(reason => placeholder.endsWith(` ${OMITTED[reason]}]`)) ?? 'missing';
+  return Object.keys(OMITTED).find(reason => placeholder.endsWith(` ${OMITTED[reason]}]`)
+    || placeholder.endsWith(` ${PDF_OMITTED[reason]}]`)) ?? 'missing';
 }
 
 async function resolve(slot, source, current, reads) {
@@ -64,16 +87,16 @@ async function resolve(slot, source, current, reads) {
     }
   }
   let image = reads.get(path);
-  if (!image && slot.ref && source.recover) {
+  if (!image && slot.ref && !slot.reference && source.recover) {
     const key = JSON.stringify([path, slot.ref.sha256]);
     try {
       if (!reads.has(key)) reads.set(key, await source.recover(slot.ref));
       image = reads.get(key);
     } catch { throw imageError('IMAGE_READ', path); }
   }
-  if (!image) return { placeholder: omitted(slot.path, 'missing') };
+  if (!image) return { placeholder: omitted(slot, 'missing') };
   if (image.changed || (slot.ref && (image.size !== slot.ref.size || image.sha256 !== slot.ref.sha256)))
-    return { placeholder: omitted(slot.path, 'changed') };
+    return { placeholder: omitted(slot, 'changed') };
   return image;
 }
 
@@ -81,30 +104,15 @@ function checkCancellation(signal) {
   if (signal?.aborted) throw Object.assign(new Error('Image selection aborted'), { name: 'AbortError' });
 }
 
-// Decide against the complete active history, before projecting a summary
-// prefix or converting any slot to a protocol-specific image block.
-async function selectImages(slots, { source, turn = createImageTurn(), pendingImages = [], signal, allowlist }) {
-  // Publish reads only after the complete selection succeeds.
-  const reads = new Map(turn.reads);
-  const selected = new Map(), changes = new Map();
-  const omit = (slot, placeholder) => changes.set(slot.target, { target: slot.target, placeholder });
-  for (const slot of slots) {
-    if (slot.placeholder || (!slot.pending && !allowlist.has(slot.path))) continue;
-    checkCancellation(signal);
-    const image = await resolve(slot, source, turn.current, reads);
-    if (image.placeholder) omit(slot, image.placeholder);
-    else {
-      selected.set(slot, image);
-      if (!slot.ref) changes.set(slot.target, { target: slot.target, ref: { ...imageRef(image), path: slot.path } });
-    }
-  }
-  checkCancellation(signal);
+// Trim a request-local map in provider order. Estimates use sizes in place of bytes.
+function applyImageLimits(selected, current, pendingImages = []) {
+  const evicted = new Map();
   let count = selected.size + pendingImages.length;
   let bytes = [...selected.values(), ...pendingImages].reduce((sum, image) => sum + encodedSize(image), 0);
   if (count > MAX_COUNT || bytes > REQUEST_IMAGE_BYTES) {
     for (const [slot, image] of selected) {
-      if (slot.pending || turn.current.has(slot.target)) continue;
-      omit(slot, omitted(slot.path, 'limit'));
+      if (slot.pending || current.has(slot.target) || (slot.reference && current.has(slot.pageKey))) continue;
+      evicted.set(slot, omitted(slot, 'limit'));
       selected.delete(slot);
       count--;
       bytes -= encodedSize(image);
@@ -112,6 +120,48 @@ async function selectImages(slots, { source, turn = createImageTurn(), pendingIm
     }
     if (count > MAX_COUNT || bytes > REQUEST_IMAGE_BYTES) throw imageError('IMAGE_TOTAL');
   }
+  return evicted;
+}
+
+function eligible(slot, allowlist, pages) {
+  return !slot.placeholder && (slot.reference ? !pages.has(slot.pageKey) : slot.pending || allowlist.has(slot.path));
+}
+
+function estimateImages(slots, turn, allowlist) {
+  const selected = new Map();
+  // A draft can be priced before its turn exists. Protect repeated pages too.
+  const current = turn?.current ?? new Set(slots.filter(slot => slot.pending && slot.reference).map(slot => slot.pageKey));
+  const pages = new Set();
+  for (const slot of slots) {
+    if (!eligible(slot, allowlist, pages)) continue;
+    if (slot.reference) pages.add(slot.pageKey);
+    // Legacy images without a recorded size still occupy one slot.
+    selected.set(slot, { size: slot.ref?.size ?? 0 });
+  }
+  const evicted = applyImageLimits(selected, current);
+  return { selected, evicted };
+}
+
+// Decide against the complete active history, before projecting a summary
+// prefix or converting any slot to a protocol-specific image block.
+async function selectImages(slots, { source, turn = createImageTurn(), pendingImages = [], signal, allowlist }) {
+  // Publish reads only after the complete selection succeeds.
+  const reads = new Map(turn.reads);
+  const selected = new Map(), changes = new Map(), pages = new Set();
+  const omit = (slot, placeholder) => changes.set(slot.target, { target: slot.target, placeholder });
+  for (const slot of slots) {
+    if (!eligible(slot, allowlist, pages)) continue;
+    checkCancellation(signal);
+    const image = await resolve(slot, source, turn.current, reads);
+    if (image.placeholder) omit(slot, image.placeholder);
+    else {
+      if (slot.reference) pages.add(slot.pageKey);
+      selected.set(slot, image);
+      if (!slot.ref) changes.set(slot.target, { target: slot.target, ref: { ...imageRef(image), path: slot.path } });
+    }
+  }
+  checkCancellation(signal);
+  for (const [slot, placeholder] of applyImageLimits(selected, turn.current, pendingImages)) omit(slot, placeholder);
   // One read can back both an omitted occurrence and a surviving one.
   const keep = new Set([...selected.values(), ...turn.current.values()]);
   for (const [key, image] of reads) if (image && !keep.has(image)) reads.delete(key);
@@ -119,4 +169,4 @@ async function selectImages(slots, { source, turn = createImageTurn(), pendingIm
   return { selected, changes: [...changes.values()] };
 }
 
-module.exports = { omissionReason, createImageTurn, selectImages };
+module.exports = { isPdfLimitOmission, omissionReason, createImageTurn, selectImages, estimateImages };

@@ -10,7 +10,7 @@ const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state
 const { commandFromDraft } = require("./composer-commands");
 const { createScrollFollow, jumpVisible } = require("./stream-presentation");
 const { processParts } = require("./turn-process");
-const { normalizeDisplaySettings, conversationStyles, sessionContextWindow } = require("./settings");
+const { normalizeDisplaySettings, conversationStyles, sessionContextWindow, sessionSupportsImages } = require("./settings");
 const { resolveLanguage } = require("./i18n");
 const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, incompleteNotice, needsIncompleteNotice, imageSlots, omitImages, questionFromInput, questionAccepted, messageKey } = require("./conversation-messages");
@@ -26,6 +26,11 @@ const {
 } = require("./pending-context");
 const { supportedReferences, canReferencePath } = require("./file-input");
 const { validateDrop, isAcceptedDropTarget } = require("./drag-source");
+const { createPdfAttachments, pdfRows, syncPdfChips, renamePdfDraft, pageChoice, restorePdfDraft, settlePdfDraft, setPdfPages, removePdfDraft } = require("./pdf-attachments");
+const { createPdfRows } = require("./pdf-rows");
+const { selectionPages } = require("./pdf-pages");
+const { renamePdfSelections } = require("./pdf-input");
+const { pdfSources, toolReadPages, removedPageImages } = require("./pdf-sources");
 
 // The Quick Ask sidebar: a real Obsidian ItemView built through the host
 // capability slices. It owns the session header, the scrollable conversation
@@ -77,6 +82,23 @@ class QuickAskView {
       onRetryFailed: () => this.retryFailedSubmission(),
     });
     this.createComposer = createComposer;
+    this.pdfAttachments = createPdfAttachments({
+      prepare: (path, options) => environment.pdfs.prepare(path, options),
+      exists: path => {
+        const file = environment.vault.resolveReference(path);
+        return file.status !== "missing" && file.path === path;
+      },
+      onChange: () => { if (this.mounted) this.renderPending(); },
+    });
+    this.pdfRowViews = createPdfRows({
+      ui: environment.ui,
+      translate: (key, values) => this.t(this.getSettings(), key, values),
+      onPages: (row, pages) => { this.pending = setPdfPages(this.pending, row.path, pages, row.chip); this.saveDraft(); },
+      onRemove: path => this.removePdf(path),
+      onSubmit: () => { void this.send(); },
+    });
+    // PDF page images removed while each session's last question was prepared.
+    this.removedPdfPages = new Map();
     this.runtime = conversation;
     this.trackerFor = trackerFor;
     this.getConfig = getConfig;
@@ -129,6 +151,10 @@ class QuickAskView {
 
   async onClose() {
     this.saveDraft();
+    // PDF readings end with the sidebar. A send still waiting for one stops,
+    // which puts its question back in the draft.
+    for (const [id, reservation] of this.sendReservations) if (this.pdfAttachments.sending(id)) reservation?.controller.abort();
+    this.pdfAttachments.clear();
     this.activationGeneration += 1;
     this.resetHistoryWindow();
     this.conversationRenderer.resetLive(this.roots.live);
@@ -687,12 +713,36 @@ class QuickAskView {
     }
   }
 
+  acceptsImages(id = this.activeSessionId) {
+    const settings = this.getSettings()?.quickAsk;
+    const config = this.getConfig(id);
+    return sessionSupportsImages(config?.model ? config : settings, settings);
+  }
+
+  checkImageSupport(id = this.activeSessionId) {
+    if (this.acceptsImages(id)) return true;
+    this.imageError({ code: "IMAGE_UNSUPPORTED" });
+    return false;
+  }
+
+  // The model or its setting changed: image chips and PDF rows follow it.
+  refreshImageSupport() {
+    this.composer?.refreshReferences?.();
+    if (this.roots.pending) this.renderPending();
+  }
+
+  // What a chip's text means now. Images need a model that supports them.
+  chipStatus(text) {
+    const { path, status } = this.environment.vault.resolveReference(text);
+    return status === "supported" && imageMime(path) && !this.acceptsImages() ? "image" : status;
+  }
+
   imageError(error) {
     this.ui.notice(this.t(this.getSettings(), `images.${error.code ?? "IMAGE_MISSING"}`, { path: error.path ?? "" }));
   }
 
   async importImages(files, id = this.activeSessionId) {
-    if (this.composerLocked || !files.length) return;
+    if (this.composerLocked || !files.length || !this.checkImageSupport(id)) return;
     if (this.activeSessionId === id) this.saveDraft();
     const owner = this.drafts.get(id);
     if (!owner) return;
@@ -700,7 +750,7 @@ class QuickAskView {
     try {
       if (imageDraftPaths(owner).length + files.length > IMAGE_MAX_COUNT) throw imageError("IMAGE_COUNT");
       const paths = imagePaths(await this.environment.images.importFiles(files));
-      if (!this.mounted || this.composerLocked) return;
+      if (!this.mounted || this.composerLocked || !this.checkImageSupport(id)) return;
       const updated = appendImageDraft(this.drafts, id, paths);
       if (!updated || this.activeSessionId !== id) return;
       this.pending = updated.pending;
@@ -709,17 +759,52 @@ class QuickAskView {
     finally { this.imageImports--; }
   }
 
+  pendingPdfRows() {
+    const tracker = this.currentTracker(), attached = tracker?.attachedPdfs?.() ?? [];
+    const chips = this.composer?.markers;
+    if (chips) {
+      this.pending = syncPdfChips(this.pending, chips, text => {
+        const file = this.environment.vault.resolveReference(text);
+        return file.status === "supported" ? file.path : null;
+      }, attached);
+    }
+    return pdfRows({ pending: this.pending, chips: this.composer?.paths ?? [], attached });
+  }
+
+  pdfOptions(sessionId = this.activeSessionId) {
+    const reservation = this.sendReservations.get(sessionId);
+    return { model: this.getConfig(sessionId)?.model ?? this.getSettings()?.quickAsk?.model,
+      includeImages: reservation?.supportsImages ?? this.acceptsImages(sessionId) };
+  }
+
+  removePdf(path) {
+    if (this.composerLocked) return;
+    // The tracker recognizes attached PDFs even before a rename reaches the tool allowlist.
+    const sent = this.currentTracker()?.removedFile?.(path);
+    const chip = this.pending.pdfs?.find(entry => entry.path === path)?.chip;
+    this.pending = removePdfDraft(this.pending, path);
+    if (!sent) this.pending.selections = this.pending.selections.filter(selection => selection.path !== path);
+    this.composer?.removeFile?.(path);
+    if (typeof chip === "string") this.composer?.removeFile?.(chip);
+    this.pdfAttachments.drop(this.activeSessionId, path);
+    this.saveDraft();
+    this.renderPending();
+  }
+
   // Two full-width stacks: every File Row, then every Selection Preview Row.
   renderPending() {
     const ui = this.ui;
     const area = this.roots.pending;
+    const restoreFocus = this.pdfRowViews.keepFocus();
     ui.clear(area);
+    const pdfs = this.pendingPdfRows();
     const view = derivePendingView(this.pending, { expanded: this.expanded });
     this.expanded = view.expanded;
     area.classList.toggle("is-collapsed", !view.expanded);
     const images = this.pendingImagePaths();
     const explorations = this.pending.explorations ?? [];
-    area.hidden = view.fileCount + view.selectionCount + images.length + explorations.length === 0;
+    this.pdfAttachments.retain(this.activeSessionId, pdfs.map(row => row.path));
+    area.hidden = view.fileCount + view.selectionCount + images.length + explorations.length + pdfs.length === 0;
     if (area.hidden) { this.refreshNewSessionButton(); return; }
     const panel = ui.createEl(area, "div", { cls: "scholar-quick-ask-context-panel" });
     renderImages({ parent: panel, paths: images, environment: this.environment, translate: key => this.t(this.getSettings(), key),
@@ -776,6 +861,15 @@ class QuickAskView {
       const group = ui.createEl(rows, "div", { cls: "scholar-quick-ask-file-group" });
       for (const row of view.files) this.renderFileRow(group, row);
     }
+    if (pdfs.length) {
+      const sent = this.sending ? this.lastSubmission?.pdfs : null;
+      const options = this.pdfOptions();
+      this.pdfRowViews.render(ui.createEl(rows, "div", { cls: "scholar-quick-ask-file-group" }), pdfs.map(row => ({
+        row, state: this.pdfAttachments.describe(this.activeSessionId, row, options),
+        disabled: this.composerLocked || Boolean(sent?.some(pdf => pdf.path === row.path)),
+      })), this.roots.pending);
+      restoreFocus();
+    }
     if (view.selections.length) {
       const group = ui.createEl(rows, "div", { cls: "scholar-quick-ask-selection-group" });
       for (const row of view.selections) this.renderSelectionRow(group, row);
@@ -808,14 +902,20 @@ class QuickAskView {
 
   renderSelectionRow(area, row) {
     const ui = this.ui;
+    const translate = (key, values) => this.t(this.getSettings(), key, values);
+    const pages = selectionPages(row, translate);
     const element = ui.createEl(area, "div", { cls: "scholar-quick-ask-selection-row" });
     const preview = ui.createEl(element, "button", {
-      cls: "scholar-quick-ask-selection-text", attributes: { type: "button" },
+      cls: `scholar-quick-ask-selection-text${pages ? " has-pages" : ""}`, attributes: { type: "button" },
     });
     ui.createEl(preview, "span", { text: row.text });
-    preview.addEventListener("click", event => { void this.environment.workspace.openTextRange(row, event); });
+    if (pages) ui.createEl(preview, "span", { cls: "scholar-quick-ask-selection-pages", text: pages });
+    preview.addEventListener("click", event => {
+      if (row.page != null) this.environment.pdfSelections.open(row, event);
+      else void this.environment.workspace.openTextRange(row, event);
+    });
     // The source file is identified by a native tooltip, not by visible text.
-    ui.setTooltip(preview, this.t(this.getSettings(), "selection.tooltip", { path: row.path }));
+    ui.setTooltip(preview, translate(pages ? "selection.pdfTooltip" : "selection.tooltip", { path: row.path, pages }));
     const remove = ui.createEl(element, "button", {
       cls: "scholar-quick-ask-remove",
       attributes: { type: "button", "aria-label": this.t(this.getSettings(), "context.removeSelection") },
@@ -845,9 +945,10 @@ class QuickAskView {
       parent: this.roots.input,
       sidebar: this.roots.container,
       paths: () => this.environment.vault.listFiles().map(file => file.path).filter(canReferencePath),
-      isSupported: path => this.environment.vault.resolveReference(path).status === "supported",
+      isSupported: path => this.chipStatus(path) === "supported",
       resolvePath: path => this.environment.vault.resolveReference(path).path,
-      unsupportedLabel: path => this.t(settings, this.environment.vault.resolveReference(path).status === "missing" ? "composer.missingFile" : "composer.unsupportedFile"),
+      unsupportedLabel: path => this.t(settings, { missing: "composer.missingFile", image: "composer.unsupportedImage" }[this.chipStatus(path)] ?? "composer.unsupportedFile"),
+      allowReference: path => !imageMime(path) || this.checkImageSupport(),
       createFileSuggester: this.environment.ui.createFileSuggester,
       onSubmit: () => { void this.send(); },
       commandAvailable: command => {
@@ -1154,6 +1255,8 @@ class QuickAskView {
     const webSearch = this.runtime.searchEnabled(sessionId);
     const webSearchRevision = this.runtime.searchRevision(sessionId);
     const reasoning = this.runtime.reasoningEffort(sessionId);
+    // Listing the rows records the chips in the draft captured next.
+    const rows = retrySubmission ? [] : this.pendingPdfRows();
     const captured = this.captureDraft();
     const submission = retrySubmission ?? {
       draft: captured.composer, pending: captured.pending,
@@ -1161,7 +1264,20 @@ class QuickAskView {
       images: this.pendingImagePaths(),
     };
     if (!submission.question && !submission.images?.length) return null;
+    // Without image support an image chip is not among the draft's images.
+    const imageChip = !retrySubmission && this.composer?.markers?.some(text => this.chipStatus(text) === "image");
+    if ((submission.images?.length || imageChip) && !this.checkImageSupport(sessionId)) {
+      return { status: "failed", accepted: false, error: { code: "IMAGE_UNSUPPORTED" } };
+    }
     const explorations = (submission.pending.explorations ?? []).filter(transfer => captured.pending.explorations?.includes(transfer));
+    if (!retrySubmission) {
+      if (this.pdfAttachments.blocked(sessionId, rows, this.pdfOptions(sessionId))) {
+        this.renderPending();
+        this.showValidationError({ pdfs: true });
+        return { status: "invalid" };
+      }
+      if (rows.length) submission.pdfs = rows.map(({ path, pages }) => ({ path, pages }));
+    }
     submission.rendererVersion = RENDERER_VERSION;
     const validation = this.runtime.validateForSend?.(this.runtime.stateFor(sessionId));
     if (validation && !validation.valid) { this.showValidationError(validation.errors); return { status: "invalid" }; }
@@ -1181,10 +1297,11 @@ class QuickAskView {
     }
     try {
       this.sendReservations.set(sessionId, reservation);
-      let entry, switches = [];
+      let entry, cleared, switches = [];
       try {
         const prepared = prepareSubmission(this.messages, originalDraft, submission, Boolean(retrySubmission));
         entry = prepared.entry;
+        cleared = prepared.cleared;
         if (reservation) reservation.stagedEntry = entry;
         this.pending = prepared.draft.pending;
         if (prepared.draft.composer !== captured.composer) this.composer.setDraft(prepared.draft.composer);
@@ -1215,9 +1332,20 @@ class QuickAskView {
         this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
         return { status: "failed", accepted: false };
       }
-      let result;
+      let result, pdfs = [];
+      this.removedPdfPages.delete(sessionId);
       try {
-        const additions = submission.additions ?? await this.stagedMutations(submission.references, submission.pending.selections, sessionId);
+        if (submission.pdfs?.length) {
+          const tracker = this.trackerFor?.(sessionId);
+          pdfs = await this.pdfAttachments.prepareForSend(sessionId, submission.pdfs, {
+            ...this.pdfOptions(sessionId), signal: reservation?.controller.signal,
+            attachedAt: path => tracker?.attachedPdfs?.().find(pdf => pdf.path === path) ?? null });
+          if (!pdfs) return this.finishSubmission({ status: "failed", accepted: false, error: { code: "PDF_BLOCKED" } },
+            { sessionId, reservation, submission, entry, switches, cleared, retry: Boolean(retrySubmission) });
+        }
+        const additions = submission.additions
+          ? this.trackerFor?.(sessionId)?.mutationsForRetry?.(submission.additions) ?? submission.additions
+          : await this.stagedMutations(submission.references, submission.pending.selections, sessionId);
         submission.additions = additions;
         // Staging can refresh a selection. Replace the visible snapshot only when
         // its display changed, preserving append-only painting in the common case.
@@ -1229,7 +1357,7 @@ class QuickAskView {
           if (index >= 0) this.messages[index] = entry;
           if (this.activeSessionId === sessionId && this.mounted) this.renderConversation();
         }
-        result = await this.runtime.send(sessionId, submission.question, { reservation, additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], explorations, editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
+        result = await this.runtime.send(sessionId, submission.question, { reservation, additions, webSearch, webSearchRevision, reasoning, rendererVersion: submission.rendererVersion, images: submission.images ?? [], ...(pdfs.length && { pdfs }), explorations, editDraft: submission.originalDraftUnavailable ? null : { version: 1, composer: submission.draft, pending: submission.pending, images: submission.images ?? [] } });
       } catch {
         if (reservation?.controller.signal.aborted && !reservation.consumed) result = { status: "stopped", accepted: false };
         else {
@@ -1237,7 +1365,9 @@ class QuickAskView {
           this.environment.ui.notice(this.t(this.getSettings(), "composer.failed"));
         }
       }
-      return this.finishSubmission(result, { sessionId, reservation, submission, entry, switches, retry: Boolean(retrySubmission) });
+      const picked = pdfs.some(pdf => pdf.content === "pages");
+      if (picked && result?.error?.code === "CAPACITY") result = { ...result, error: { code: "PDF_CAPACITY" } };
+      return this.finishSubmission(result, { sessionId, reservation, submission, entry, switches, pdfs, cleared, retry: Boolean(retrySubmission) });
     } finally {
       reservation?.release();
       if (this.sendReservations.get(sessionId) === reservation) this.sendReservations.delete(sessionId);
@@ -1249,11 +1379,21 @@ class QuickAskView {
     }
   }
 
-  finishSubmission(result, { sessionId, reservation, submission, entry, switches, retry }) {
-    if (result?.error?.code?.startsWith("IMAGE_")) this.imageError(result.error);
+  finishSubmission(result, { sessionId, reservation, submission, entry, switches, retry, cleared, pdfs = [] }) {
+    if (result?.error?.code === "IMAGE_TOTAL" && pdfs.length) this.ui.notice(this.t(this.getSettings(), "pdf.imageTotal"));
+    else if (result?.error?.code?.startsWith("IMAGE_")) this.imageError(result.error);
     const accepted = result?.accepted || ["complete", "incomplete"].includes(result?.status);
     const cancelled = result?.status === "stopped" && !accepted;
     const visible = this.activeSessionId === sessionId && this.mounted;
+    if (accepted && submission.pdfs) {
+      // The session holds them now; their rows come from its tracker.
+      for (const { path } of submission.pdfs) this.pdfAttachments.drop(sessionId, path);
+      if (visible) this.pending = settlePdfDraft(this.pending);
+      else if (this.drafts.has(sessionId)) {
+        const draft = this.drafts.get(sessionId);
+        this.drafts.set(sessionId, { ...draft, pending: settlePdfDraft(draft.pending) });
+      }
+    }
     if (result?.turnId && visible) {
       const entry = this.messages.find(entry => entry.submission === submission || entry.retry === submission);
       if (entry) {
@@ -1265,38 +1405,47 @@ class QuickAskView {
         }
       }
     }
+    // Stop takes the question back. Reading PDFs takes long enough to type the
+    // next one, so a question with PDFs whose draft cannot be put back stays.
+    let discarded = cancelled;
     if (!accepted && (visible || this.drafts.has(sessionId))) {
       const current = visible ? { ...this.drafts.get(sessionId), ...this.captureDraft() }
         : this.drafts.get(sessionId) ?? { composer: "", pending: createPendingContext() };
       const recovered = recoverSubmittedDraft(current, submission, {
-        restoreDraft: cancelled || !retry || result?.error?.code === "SESSION_RELOAD",
+        restoreDraft: cancelled || !retry || cleared || result?.error?.code === "SESSION_RELOAD",
       });
       const restored = recovered.failedSubmission.restored;
-      if (cancelled) recovered.failedSubmission = null;
+      discarded = cancelled && (restored || !submission.pdfs?.length);
+      if (discarded) recovered.failedSubmission = null;
       this.drafts.set(sessionId, recovered);
-      if (visible && restored) {
+      if (visible) {
         this.pending = recovered.pending;
-        this.composer.setDraft(recovered.composer);
+        if (restored) this.composer.setDraft(recovered.composer);
       }
       // Retain a retry of this exact question even if a different draft is
       // already being typed. It must never send or clear that newer draft.
       const index = this.messages.indexOf(entry);
-      if (index >= 0 && !cancelled) {
+      if (!discarded) {
         entry = { ...entry, retry: submission };
-        this.messages[index] = entry;
+        if (index >= 0) this.messages[index] = entry;
         if (reservation) reservation.stagedEntry = entry;
       }
     }
     if (!visible) return result;
+    const removed = this.removedPdfPages.get(sessionId) ?? 0;
+    let noted = false;
     if (cancelled) {
       this.streaming = null;
       this.lastSubmission = null;
-      if (!result.turnId) this.messages = this.messages.filter(item => item !== entry && !switches.includes(item));
+      if (!result.turnId && discarded) this.messages = this.messages.filter(item => item !== entry && !switches.includes(item));
     } else if (result?.status === "complete" || result?.status === "incomplete" || (result?.status === "stopped" && accepted)) {
       this.conversationRenderer.settleReasoning(result.processVersion !== 1);
       const notice = result.status === "incomplete" ? incompleteNotice(result) : null;
       const process = result.processVersion === 1 && this.updateProcess(result.turnId, result.process, result.status, result.text, notice);
-      if (result.text || result.refusalExplanation || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
+      const sources = pdfSources([...pdfs, ...toolReadPages(this.runtime.snapshot(sessionId)?.toolGroups, result.turnId)]);
+      noted = Boolean(result.text || result.refusalExplanation || (result.processVersion !== 1 && result.reasoning));
+      if (noted) this.messages.push({
+        ...(sources.length && { pdfSources: sources }), ...(removed && { removedPdfPages: removed }),
         role: "assistant", text: result.text ?? "", reasoning: result.processVersion === 1 ? "" : result.reasoning ?? "", settled: true, turnId: result.turnId,
         refusalExplanation: result.refusalExplanation,
         ...(result.turnId ? { messageKey: messageKey(result.turnId, "assistant") } : {}),
@@ -1315,6 +1464,7 @@ class QuickAskView {
       this.streaming = { ...(this.streaming ?? {}), status: "failed", text: result?.text ?? this.streaming?.text ?? "",
         reasoning: result?.reasoning ?? this.streaming?.reasoning ?? "", error: result?.error ?? null };
     }
+    if (removed && !noted && (!cancelled || this.messages.includes(entry))) this.messages.push({ kind: "pdf-removed", turnId: result?.turnId, count: removed });
     this.refreshPendingFiles();
     this.saveDraft();
     this.refreshTokenFacts();
@@ -1326,8 +1476,11 @@ class QuickAskView {
     if (failed?.submission || this.lastSubmission) return this.send(failed?.submission ?? this.lastSubmission);
     const turn = this.runtime.stateFor(this.activeSessionId)?.turn;
     const original = recoverableDraft(turn?.editDraft) ? turn.editDraft : null;
+    // A question never accepted keeps only what was picked: { path, content, pages }.
+    const pdfs = turn?.pdfDetails?.map(pageChoice);
+    const pending = original?.pending ?? { files: [], selections: [], images: turn?.imagePaths ?? [] };
     if (turn?.question || turn?.imagePaths?.length) return this.send({ question: turn.question, draft: original?.composer ?? turn.question, references: [],
-      images: turn.imagePaths ?? [], pending: original?.pending ?? { files: [], selections: [], images: turn.imagePaths ?? [] },
+      images: turn.imagePaths ?? [], pending: pdfs ? { ...pending, pdfs } : pending, ...(pdfs && { pdfs }),
       originalDraftUnavailable: !original, additions: turn.additions ?? [], rendererVersion: turn.rendererVersion });
     return null;
   }
@@ -1351,11 +1504,11 @@ class QuickAskView {
       mutations.push({ kind: "reference", path });
     }
     for (const selection of selections) {
-      const key = [selection.path, selection.from ?? "", selection.to ?? "", selection.text].join("\u0000");
+      const key = [selection.path, selection.page ?? selection.from ?? "", selection.endPage ?? selection.to ?? "", selection.text].join("\u0000");
       if (seenSelections.has(key)) continue;
       seenSelections.add(key);
       tracker?.stageSelection?.({ ...selection });
-      mutations.push({ kind: "selection", path: selection.path, text: selection.text, from: selection.from, to: selection.to });
+      mutations.push({ kind: "selection", ...selection });
     }
     return mutations;
   }
@@ -1386,7 +1539,7 @@ class QuickAskView {
   }
 
   showValidationError(errors) {
-    const key = errors?.protocol ? "composer.validationProtocol" : errors?.searchServer ? "search.invalidServer" : errors?.searchProvider ? "search.invalidProvider" : errors?.searchSecret ? "search.missingSecret" : errors?.baseUrl ? "composer.validationBaseUrl"
+    const key = errors?.pdfs ? "pdf.blocked" : errors?.protocol ? "composer.validationProtocol" : errors?.searchServer ? "search.invalidServer" : errors?.searchProvider ? "search.invalidProvider" : errors?.searchSecret ? "search.missingSecret" : errors?.baseUrl ? "composer.validationBaseUrl"
       : errors?.contextWindowTokens ? "composer.validationContextWindow"
         : "composer.validationRequired";
     this.roots.validation?.remove?.();
@@ -1441,7 +1594,7 @@ class QuickAskView {
     }
     const capture = this.captureHolder?.get?.();
     if (!capture) {
-      const paths = this.environment.vault.droppedFilePaths?.(event.dataTransfer) ?? [];
+      let paths = this.environment.vault.droppedFilePaths?.(event.dataTransfer) ?? [];
       if (paths.length === 0) {
         // Do not let an unresolvable/foreign URI turn into raw Composer text.
         if (Array.from(event.dataTransfer?.types ?? []).includes("text/uri-list")) {
@@ -1451,6 +1604,7 @@ class QuickAskView {
       }
       event.preventDefault(); event.stopPropagation();
       const coordinates = this.roots.input.contains(event.target) ? { x: event.clientX, y: event.clientY } : null;
+      if (paths.some(imageMime) && !this.checkImageSupport()) paths = paths.filter(path => !imageMime(path));
       this.composer.insertFiles(paths, coordinates);
       if (paths.some(path => !canReferencePath(path))) this.ui.notice(this.t(this.getSettings(), "composer.unrepresentablePath"));
       return;
@@ -1459,7 +1613,7 @@ class QuickAskView {
     event.preventDefault?.();
     event.stopPropagation?.();
     region.classList?.remove("is-drag-over");
-    // Only the issuing host editor can authorize the origin. A MIME payload
+    // Only the issuing host view can authorize the origin. A MIME payload
     // alone never grants access to a file.
     const focusComposer = this.roots.input.contains(region);
     const sessionId = this.activeSessionId;
@@ -1472,11 +1626,17 @@ class QuickAskView {
     if (!result.accepted) {
       if (result.reason === "stale-text") {
         this.environment.ui.notice(this.t(this.getSettings(), "context.staleSelection"));
+      } else if (result.reason === "incomplete-pdf") {
+        this.ui.notice(this.t(this.getSettings(), "pdf.incompleteSelection"));
       }
       return;
     }
-    this.pending = addSelection(this.pending, result.selection);
-    this.pending = addFile(this.pending, result.selection.path);
+    const { selection } = result;
+    if (selection.page == null) this.pending = addFile(this.pending, selection.path);
+    else if (!this.pendingPdfRows().some(row => row.path === selection.path)) {
+      this.pending = setPdfPages(this.pending, selection.path, "");
+    }
+    this.pending = addSelection(this.pending, selection);
     this.saveDraft();
     this.renderPending();
     if (focusComposer) this.composer.focus();
@@ -1506,6 +1666,8 @@ class QuickAskView {
   // reconciles still-tracked files with one cached read each.
   async activateSession(id, { recover = false } = {}) {
     const generation = ++this.activationGeneration;
+    // This view's send of this session, which may end while the log is read.
+    const sending = this.sendReservations?.get(id);
     this.roots.searchStatus?.remove(); this.roots.searchStatus = null;
     this.lastSubmission = null;
     this.conversationRenderer.settleReasoning(false);
@@ -1584,14 +1746,15 @@ class QuickAskView {
     if (generation !== this.activationGeneration) return null;
     await this.reconcileTracking(id);
     if (generation !== this.activationGeneration) return null;
+    this.composer?.refreshReferences?.();
     this.refreshPendingFiles();
     this.refreshTokenFacts();
     const snapshot = this.runtime.snapshot?.(id);
     // A question still being sent has no accepted input in the log yet, so
     // the log alone would show its answer without it. Show the entry the
     // send is holding until the log has the question.
-    const staged = snapshot?.stagedEntry;
-    if (staged && !this.messages.includes(staged) && !questionAccepted(loaded?.parsed?.records, snapshot.turnId)) {
+    const staged = snapshot?.stagedEntry ?? (sending?.stagedEntry?.retry ? sending.stagedEntry : null);
+    if (staged && !this.messages.includes(staged) && !questionAccepted(loaded?.parsed?.records, snapshot.stagedTurnId)) {
       this.messages.push(staged);
       // The accepted projection finds this question through its submission,
       // and places a transferred exploration's card before it.
@@ -1672,7 +1835,7 @@ class QuickAskView {
       unavailable: this.sessionUnavailable || this.sessionReadOnly,
       roleChanged: savedRole !== undefined && savedRole !== (this.getSettings()?.quickAsk?.systemPrompt ?? ""),
       hasHistory: Boolean(this.hasSessionHistory || this.messages.length || this.streaming || this.sending),
-      hasDraft: Boolean((this.composer?.getDraft?.() ?? this.composer?.text ?? "").trim() || this.pending.files.length || this.pending.selections.length || this.pending.images?.length || this.pending.explorations?.length),
+      hasDraft: Boolean((this.composer?.getDraft?.() ?? this.composer?.text ?? "").trim() || this.pending.files.length || this.pending.selections.length || this.pending.images?.length || this.pending.explorations?.length || this.pendingPdfRows().length),
     });
   }
 
@@ -1747,7 +1910,7 @@ class QuickAskView {
         if (draft) this.drafts.set(sessionId, { ...draft, restoreHandled: true });
         this.restoreDraft();
         void this.activateSession(sessionId).then(() => { if (this.mounted) { this.renderHeader(); this.renderConversation(); this.renderSendButton(); } });
-      } else { this.refreshTokenFacts(); this.renderHeader(); this.renderSendButton(); }
+      } else { this.refreshTokenFacts(); this.renderHeader(); this.renderSendButton(); this.refreshImageSupport(); }
       return;
     }
     const summary = this.sessions.find(session => session.id === sessionId);
@@ -1762,6 +1925,8 @@ class QuickAskView {
     }
     if (sessionId !== this.trackedSessionId) return false;
     if (projection.kind === "images") {
+      const removed = removedPageImages(projection.changes);
+      if (removed) this.removedPdfPages.set(sessionId, (this.removedPdfPages.get(sessionId) ?? 0) + removed);
       this.imageChanges.push(...projection.changes);
       this.refreshImages({ targets: omitImages(this.messages, projection.changes) });
       return true;
@@ -1813,6 +1978,11 @@ class QuickAskView {
       const confirmed = await this.environment.ui.confirm(this.t(this.getSettings(), "sidebar.deleteNamedConfirm", { title: target.title || this.t(this.getSettings(), "sidebar.untitled") }), { title: this.t(this.getSettings(), "sidebar.deleteSession") });
       if (!confirmed) return false;
       this.saveDraft();
+      // A send still reading PDFs stops first, then the readings are released.
+      const waiting = this.pdfAttachments.sending(id) ? this.sendReservations.get(id) : null;
+      waiting?.controller.abort();
+      await waiting?.done;
+      this.pdfAttachments.forget(id);
       if (typeof this.deleteSessionData === "function") await this.deleteSessionData(id);
       else await this.sessionStore.delete(id);
       this.drafts.delete(id);
@@ -1879,8 +2049,11 @@ class QuickAskView {
     return this.runSessionAction(async () => {
       const sessionId = this.activeSessionId;
       const result = await this.runtime.configure(sessionId, patch);
-      if (result.status !== "committed") this.ui.notice(result.error?.code !== "HISTORY_INCOMPATIBLE" ? this.t(this.getSettings(), "sidebar.actionFailed")
-        : await this.incompatibleNotice(sessionId, result.error.turnId));
+      if (result.status !== "committed") {
+        const key = { HISTORY_INCOMPATIBLE: "editing.incompatible", HISTORY_HAS_IMAGES: "editing.hasImages" }[result.error?.code];
+        this.ui.notice(key ? await this.refusedSwitchNotice(sessionId, key, result.error.turnId)
+          : this.t(this.getSettings(), "sidebar.actionFailed"));
+      }
       this.refreshTokenFacts();
       return result;
     });
@@ -1888,21 +2061,23 @@ class QuickAskView {
 
   // The sidebar shows no turn numbers, so name the refused question by its
   // place among the visible questions and how it begins.
-  async incompatibleNotice(sessionId, turnId) {
-    if (!turnId) return this.t(this.getSettings(), "editing.incompatible");
+  async refusedSwitchNotice(sessionId, key, turnId) {
+    if (!turnId) return this.t(this.getSettings(), key);
     const records = replayRecords(await this.sessionStore.readLog(sessionId));
     const questions = conversationFromRecords(records).filter(entry => entry.role === "user");
     const index = questions.findIndex(entry => entry.messageKey === messageKey(turnId, "user"));
+    if (index < 0) return this.t(this.getSettings(), key);
     const text = [...questions[index].text.replace(/\s+/g, " ")];
     const excerpt = text.length > 30 ? `${text.slice(0, 30).join("").trimEnd()}…` : text.join("");
-    return this.t(this.getSettings(), excerpt ? "editing.incompatibleQuestion" : "editing.incompatibleUntitled",
+    return this.t(this.getSettings(), `${key}${excerpt ? "Question" : "Untitled"}`,
       { number: index + 1, excerpt });
   }
 
   hasUnsentDraft(commandDraft = null) {
     const draft = this.captureDraft();
     if (draft.composer === commandDraft) draft.composer = "";
-    return hasPendingDraft(draft, this.currentTracker()?.trackedFiles?.() ?? []);
+    const tracker = this.currentTracker();
+    return hasPendingDraft(draft, tracker?.trackedFiles?.() ?? [], tracker?.attachedPdfs?.() ?? []);
   }
 
   canWithdraw(commandDraft) {
@@ -1959,7 +2134,7 @@ class QuickAskView {
 
   restoreDraft() {
     const draft = this.drafts.get(this.activeSessionId);
-    this.pending = draft?.pending ?? createPendingContext();
+    this.pending = restorePdfDraft(draft?.pending ?? createPendingContext());
     this.expanded = false;
     if (this.composer?.setDraft) this.composer.setDraft(draft?.composer ?? "");
     else this.composer?.clear?.();
@@ -1983,6 +2158,42 @@ class QuickAskView {
     const files = this.currentTracker()?.trackedFiles?.() ?? [];
     for (const file of files) if (file.status !== "staged") this.pending = addFile(this.pending, file.path);
     if (this.roots.pending) this.renderPending();
+  }
+}
+
+// A PDF of a session was renamed, and its tracker knows. Drafts and questions
+// not yet sent or to be retried move to the new path now; nothing looks it up
+// later, so a new file at the old path is its own.
+function followPdfRename({ drafts, views, trackerFor }, from, to) {
+  const attached = id => trackerFor(id)?.attachedPdfs?.().some(pdf => pdf.path === to) === true;
+  const submissions = new Set();
+  const moved = new Map();
+  for (const [id, draft] of drafts) {
+    if (!attached(id)) continue;
+    drafts.set(id, { ...draft, pending: renamePdfDraft(draft.pending, from, to, moved) });
+    submissions.add(draft.failedSubmission?.submission);
+  }
+  for (const view of views) {
+    if (attached(view.activeSessionId)) {
+      view.pending = renamePdfDraft(view.pending, from, to, moved);
+      submissions.add(view.lastSubmission);
+      for (const entry of view.messages) {
+        submissions.add(entry.retry ?? entry.submission);
+        for (const selection of entry.selections ?? []) {
+          if (selection.page != null && selection.path === from) selection.path = to;
+        }
+      }
+    }
+    for (const [id, reservation] of view.sendReservations) {
+      if (attached(id)) submissions.add(reservation?.stagedEntry?.submission);
+    }
+  }
+  for (const submission of submissions) {
+    if (!submission) continue;
+    // In place: a send that is still reading holds these rows.
+    for (const row of submission.pdfs ?? []) if (row.path === from) row.path = to;
+    submission.pending = renamePdfDraft(submission.pending, from, to, moved);
+    if (submission.additions) submission.additions = renamePdfSelections(submission.additions, from, to);
   }
 }
 
@@ -2037,4 +2248,4 @@ function settings0(view) {
   return view.getSettings();
 }
 
-module.exports = { QuickAskView, createQuickAskViewClass, QUICK_ASK_VIEW_TYPE, openViews, conversationFromRecords, questionFromInput };
+module.exports = { QuickAskView, followPdfRename, createQuickAskViewClass, QUICK_ASK_VIEW_TYPE, openViews, conversationFromRecords, questionFromInput };

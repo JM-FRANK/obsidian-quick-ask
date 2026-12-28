@@ -5,12 +5,14 @@ const { buildGeminiSearchBody } = require("./gemini-search");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor } = require("./protocol");
 const { calibratedOccupancy } = require('./occupancy');
+const { pdfImages } = require('./pdf-input');
 const { WEB_SEARCH_TOOL, normalizeSearchSettings, searchRoute } = require("./web-search");
 const { applyRecord } = require("./history-replay");
 const { origin } = require("./session-format");
 const { streamAttempt, normalizeError } = require("./transport");
 const { renderTurn, renderContextEnvelope, renderSearchState, RENDERER_VERSION, buildInstructions, getFullFileTool } = require("./prompt-renderer");
-const { validateQuickAskSettings, normalizeQuickAskSettings, sessionContextWindow, ANSWER_RESERVE_TOKENS: RESERVE } = require("./settings");
+const { validateQuickAskSettings, normalizeQuickAskSettings, sessionContextWindow, sessionSupportsImages, ANSWER_RESERVE_TOKENS: RESERVE } = require("./settings");
+const { PDF_TOOLS } = require('./pdf-tools');
 const { GET_IMAGE_TOOL } = require("./tool");
 const { priceProspectiveRequest, capacityBudget, contextOccupancy, shouldCompact } = require("./tokens");
 const { chooseRetainedTail, selectCompactionRange, requestInputTokens, measureItems } = require("./compaction");
@@ -26,7 +28,9 @@ function createConversationRequests({
   function toolsFor(state, rendererVersion = RENDERER_VERSION, searchRoute = state.requestSearch) {
     const route = searchRoute?.kind && searchRoute.kind !== "off" ? searchRoute : null;
     const protocol = protocolFor(state.config);
-    const tools = [protocol.functionTool(getFullFileTool(rendererVersion)), protocol.functionTool(GET_IMAGE_TOOL)];
+    const tools = [protocol.functionTool(getFullFileTool(rendererVersion)),
+      ...(requestSupportsImages(state) ? [protocol.functionTool(GET_IMAGE_TOOL)] : []),
+      ...PDF_TOOLS.map(tool => protocol.functionTool(tool))];
     if (route?.kind === "server") {
       if (route.tool) tools.push(route.tool);
     } else if (route || configuredSearchRoute(state).kind !== "server") {
@@ -46,6 +50,10 @@ function createConversationRequests({
     if (state.staging) return state.staging.capacity;
     if (state.requestCapacity !== undefined) return state.requestCapacity;
     return sessionContextWindow(state.config, getSettings()?.quickAsk);
+  }
+
+  function requestSupportsImages(state) {
+    return state.staging?.supportsImages ?? state.requestSupportsImages ?? sessionSupportsImages(state.config, getSettings()?.quickAsk);
   }
 
   // The route search would take if enabled, which decides the tool surface.
@@ -123,7 +131,10 @@ function createConversationRequests({
 
   function renderTurnInput(state, staged) {
     const { userMessage } = protocolFor(state.config);
-    const items = [...turnLeadItems(state, staged), ...renderTurn({
+    const lead = turnLeadItems(state, staged);
+    const pdfIndex = staged.pdfs?.length ? lead.length : undefined;
+    const items = [...lead, ...renderTurn({
+      hasPdfs: pdfIndex !== undefined,
       mutations: staged.additions, question: staged.question, userMessage,
       rendererVersion: staged.rendererVersion ?? RENDERER_VERSION,
     })];
@@ -134,16 +145,14 @@ function createConversationRequests({
       return { index, ...metadata };
     });
     items.push(question);
-    return { items, explorations };
+    return { items, explorations, pdfIndex };
   }
 
   function requestInput(state, staged) {
-    const turn = staged.continuation
-      ? staged.continuation
-      : (staged.question || staged.imagePaths?.length || staged.images?.length ? renderTurnInput(state, staged).items : []);
-    if (!staged.continuation && !staged.accepted && staged.images?.length) {
-      state.imageHistory.stageInput(turn, staged.images);
-    }
+    const hasInput = staged.question || staged.imagePaths?.length || staged.images?.length || staged.pdfs?.length;
+    const { items: turn, pdfIndex } = !staged.continuation && hasInput ? renderTurnInput(state, staged) : { items: [] };
+    if (pdfIndex !== undefined) state.contextProjection.bindPdfs(turn[pdfIndex], staged.pdfs, staged.additions ?? [], RENDERER_VERSION);
+    if (turn.length && !staged.accepted) state.imageHistory.stageInput(turn, staged.images, staged.pdfs, pdfIndex);
     // Local replay rebuilds the whole request from canonical items. A
     // compaction is an explicit prefix discontinuity: the compacted surface
     // replaces the shadowed items, and every still-tracked Context File is
@@ -161,7 +170,7 @@ function createConversationRequests({
   // Items from another connection lose their provider-specific parts; items
   // this connection produced are sent exactly as recorded.
   function modelItems(state, items, target = state.config, legacy = false) {
-    const projected = state.contextProjection.items(items);
+    const projected = state.contextProjection.items(items, state.imageHistory.copy);
     const key = connectionKey(target);
     const origin = index => state.itemOrigins.get(items[index]);
     const own = (_, index) => ownItem(state, items[index], key);
@@ -177,10 +186,10 @@ function createConversationRequests({
     return state.mixedProtocols && historyMessages ? historyMessages(items) : items;
   }
 
-  function usableCompaction(state) {
+  function usableCompaction(state, target = state.config) {
     const checkpoint = state.compactedSurface;
     if (!checkpoint) return false;
-    return !checkpoint.providerOutput?.length || state.compactedConnection === connectionKey(state.config);
+    return !checkpoint.providerOutput?.length || state.compactedConnection === connectionKey(target);
   }
   function currentSurface(state) {
     return usableCompaction(state) ? activeSurface(state) : state.items;
@@ -188,7 +197,7 @@ function createConversationRequests({
 
   // The compacted surface, in the confirmed order: references to still-tracked
   // Context Files in first-added order, then the
-  // compacted checkpoint output, then the retained recent tail. Each part
+  // compacted checkpoint output, PDF references, then the retained recent tail. Each part
   // appears exactly once.
   function activeSurface(state) {
     return [...trackedFileReferences(state), ...compactionHistory(state)];
@@ -203,8 +212,42 @@ function createConversationRequests({
     return [
       ...(checkpoint.providerOutput ?? []),
       ...(framed ? [protocolFor(state.config).userMessage(framed)] : []),
+      ...pdfReferences(state),
       ...(state.compactedItems ?? []),
     ];
+  }
+
+  function pdfReferences(state, pdfs = state.compactedPdfs) {
+    if (!pdfs?.length) return [];
+    const tracker = trackerFor(state.sessionId);
+    const files = new Map();
+    for (const pdf of pdfs) {
+      const path = tracker.pdfPath ? tracker.pdfPath(pdf) : pdf.path;
+      if (!path || (pdf.content === 'pages' && pdf.outline === undefined && files.has(path))) continue;
+      files.set(path, { kind: 'pdf', path, totalPages: pdf.totalPages, content: 'reference', outline: pdf.outline, pages: [] });
+    }
+    return files.size ? [protocolFor(state.config).userMessage(renderContextEnvelope([...files.values()]))] : [];
+  }
+
+  function compactionRange(state, history, capacityTokens) {
+    // Measure the expanded envelopes, then cut the canonical array by position.
+    const hasPdfs = history.some(state.contextProjection.hasPdf);
+    const items = hasPdfs ? state.contextProjection.items(history, state.imageHistory.copy) : history;
+    const tail = chooseRetainedTail({ items, capacityTokens, pdfTokens: hasPdfs ? state.imageHistory.pdfTokens : undefined });
+    const start = history.length - tail.items.length;
+    let minimumRetained;
+    // The newest question keeps its PDF envelope even when its images
+    // alone exceed the tail budget.
+    if (hasPdfs) {
+      const last = state.itemOrigins.get(history.at(-1));
+      const envelope = history.findLastIndex(item => state.contextProjection.pdfsOf(item)
+        && state.itemOrigins.get(item)?.turnId === last?.turnId);
+      const olderPrefix = envelope > 0 && state.itemOrigins.get(history[0])?.turnId !== last?.turnId;
+      if ((!start && olderPrefix) || (envelope >= 0 && state.imageHistory.pdfTokens(history.slice(envelope)))) {
+        minimumRetained = envelope;
+      }
+    }
+    return selectCompactionRange({ items: history, retained: history.slice(start), minimumRetained });
   }
 
   function trackedPaths(state) {
@@ -231,7 +274,7 @@ function createConversationRequests({
     const { input } = projectedRequest ?? requestInput(state, staged);
     const body = protocolFor(state.config).buildRequestBody({
       reasoningEffort: effort ?? effortPlan(state, state.requestEffort ?? reasoningEffort(state.sessionId)).topLevel,
-      instructions: buildInstructions({ rendererVersion: staged.rendererVersion ?? RENDERER_VERSION, customSystemPrompt: config.systemPrompt ?? settings.systemPrompt }),
+      instructions: buildInstructions({ includeImages: requestSupportsImages(state), rendererVersion: staged.rendererVersion ?? RENDERER_VERSION, customSystemPrompt: config.systemPrompt ?? settings.systemPrompt }),
       input,
       tools: toolsFor(state, staged.rendererVersion ?? RENDERER_VERSION, searchRoute),
       toolChoice: searchRoute?.kind === "server" ? (searchRoute.toolChoice ?? "auto") : "auto",
@@ -325,14 +368,15 @@ function createConversationRequests({
     rendererVersion = RENDERER_VERSION;
     const budget = capacityBudget(requestCapacity(state), { reserveTokens: RESERVE });
     const items = inputItems ?? requestInput(state, { question, additions, rendererVersion, ...staged }).input;
-    const imageKeys = state.imageHistory.keys(items);
     const protocol = protocolFor(state.config);
-    const history = state.imageHistory.estimateItems(state.contextProjection.items(items), protocol);
+    const { history, imageKeys, pdfImageTokens } = state.imageHistory.estimate(
+      state.contextProjection.items(items), protocol, state.imageTurn, state.authorizedImagePaths);
     const route = state.mixedProtocols && !state.activeController ? nextSearchRoute(state.sessionId) : state.requestSearch;
     const price = priceProspectiveRequest({
-      instructions: buildInstructions({ rendererVersion, customSystemPrompt: state.config?.systemPrompt ?? "" }),
+      instructions: buildInstructions({ includeImages: requestSupportsImages(state), rendererVersion, customSystemPrompt: state.config?.systemPrompt ?? "" }),
       tools: toolsFor(state, rendererVersion, route),
       items: wireItems(state, history),
+      pdfImageTokens,
       reserveTokens: budget.configured ? RESERVE : 0,
     });
     const estimatedInput = price.total - price.components.reserve;
@@ -343,8 +387,8 @@ function createConversationRequests({
 
   function committedPrice(state) {
     if (state.readOnly || state.toolRepair) return { price: null, occupancy: null };
-    const references = state.compactedSurface ? JSON.stringify(trackedFileReferences(state)) : null;
-    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references, state.searchRevision, requestCapacity(state)];
+    const references = state.compactedSurface ? JSON.stringify([...trackedFileReferences(state), ...pdfReferences(state)]) : null;
+    const key = [state.items.length, state.compactedSurface, state.config, state.requestSearch, references, state.searchRevision, requestCapacity(state), requestSupportsImages(state)];
     if (!state.committedPriceCache || key.some((value, index) => value !== state.committedPriceCache.key[index])) {
       state.committedPriceCache = { key, value: priceLocalRequest(state, {}) };
     }
@@ -354,9 +398,9 @@ function createConversationRequests({
     return { ...local, occupancy: calibratedOccupancy(state.occupancyAnchor, local.estimatedInput, local.measurement.imageKeys) };
   }
 
-  async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [], explorations = [] }) {
+  async function pricePendingRequest(state, { question, additions, rendererVersion = RENDERER_VERSION, allowCompaction = true, images = [], explorations = [], pdfs = [] }) {
     if (state.readOnly) return { blocked: true };
-    const local = priceLocalRequest(state, { question, additions, rendererVersion, images, explorations });
+    const local = priceLocalRequest(state, { question, additions, rendererVersion, images, explorations, pdfs });
     const { budget, price } = local;
     let { occupancy } = local;
     if (!budget.configured) return { blocked: false, needsCompaction: false, price, occupancy };
@@ -368,7 +412,7 @@ function createConversationRequests({
         network: environment.network,
         baseUrl: state.config?.baseUrl ?? normalizeQuickAskSettings(getSettings()?.quickAsk).baseUrl,
         apiKey: resolveApiKey(state),
-        body: (await buildModelBody(state, { question, additions, rendererVersion, images, explorations }, state.activeController?.signal)).body,
+        body: (await buildModelBody(state, { question, additions, rendererVersion, images, explorations, pdfs }, state.activeController?.signal)).body,
         signal: state.activeController?.signal,
       });
       if (exact.supported === true) {
@@ -384,36 +428,38 @@ function createConversationRequests({
     // Give a replaceable history prefix a chance to shrink before rejecting
     // the pending question. A first oversized file has no such prefix.
     const history = compactionHistory(state);
-    const range = selectCompactionRange({ items: history,
-      retained: chooseRetainedTail({ items: history, capacityTokens: budget.capacity }).items });
+    const range = compactionRange(state, history, budget.capacity);
     const needsCompaction = allowCompaction && pressure && range.balanced && range.items.length > 0;
     if (exceedsCapacity && !needsCompaction) {
       return {
         status: "capacity", blocked: true, exact: exactInput !== null,
         error: { code: "CAPACITY", message: "Context cannot fit with the answer reserve. Remove context files or increase the context window in settings." },
-        price, occupancy, budget, contributors: largestContributors(additions, price),
+        price, occupancy, budget, contributors: largestContributors(state, additions, price, pdfs),
       };
     }
     return { blocked: false, needsCompaction, price, occupancy, budget };
   }
 
-  function largestContributors(additions, price) {
-    return additions
-      .map((mutation) => ({
-        path: mutation.path,
-        kind: mutation.kind,
-        tokens: measureItems([mutation]),
-      }))
+  function largestContributors(state, additions, price, pdfs) {
+    const entries = (additions ?? []).map(mutation => ({
+      path: mutation.path, kind: mutation.kind, tokens: measureItems([mutation]),
+    }));
+    if (pdfs.length) for (const pdf of state.imageHistory.recordPdfs(currentSurface(state), pdfs)) {
+      const text = renderContextEnvelope([{ ...pdf, kind: 'pdf' }]);
+      const images = pdfImages([pdf]).reduce((sum, page) => sum + page.tokens, 0);
+      entries.push({ path: pdf.path, kind: 'pdf', tokens: measureItems([{ text }]) + images });
+    }
+    return entries
       .sort((left, right) => right.tokens - left.tokens)
       .slice(0, 3)
       .map((entry) => ({ ...entry, estimated: true, total: price.total }));
   }
 
   return {
-    requestCapacity, effortPlan, anchoredEffort,
+    requestCapacity, requestSupportsImages, effortPlan, anchoredEffort,
     searchEnabled, availableReasoningEfforts, reasoningEffort, nextSearchRoute, validateSearchForSend,
-    renderTurnInput, modelItems, wireItems, usableCompaction, currentSurface, compactionHistory,
-    trackedPaths, trackedFileReferences, buildBody, materializeImages, imageFailure, streamHistory, buildModelBody,
+    renderTurnInput, modelItems, wireItems, usableCompaction, currentSurface, compactionHistory, compactionRange,
+    trackedPaths, trackedFileReferences, pdfReferences, buildBody, materializeImages, imageFailure, streamHistory, buildModelBody,
     resolveApiKey, validateForSend, committedPrice, pricePendingRequest,
   };
 }

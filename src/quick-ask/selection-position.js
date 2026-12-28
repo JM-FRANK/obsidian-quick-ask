@@ -52,7 +52,7 @@ function withSelectionUnits(additions = [], sourceFor = () => null) {
     if (mutation.kind === 'diff' && typeof mutation.rawText === 'string') local.set(mutation.path, mutation.rawText);
   }
   return additions.map(mutation => {
-    if (mutation.kind !== 'selection') return mutation;
+    if (mutation.kind !== 'selection' || mutation.page != null) return mutation;
     const source = local.get(mutation.path) ?? sourceFor(mutation.path);
     const matches = Number.isInteger(mutation.to) && selectionMatches(source, mutation);
     const position = matches ? selectionUnitPosition(source, mutation.from, mutation.to) : null;

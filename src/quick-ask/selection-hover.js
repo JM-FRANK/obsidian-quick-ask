@@ -22,7 +22,7 @@ function createSelectionHover() {
   let closeActive = null;
   let nextId = 0;
   return {
-    bind(trigger, selection) {
+    bind(trigger, selection, pages) {
       const doc = trigger.ownerDocument;
       const owner = doc.defaultView;
       let timer = null;
@@ -59,7 +59,7 @@ function createSelectionHover() {
         if (selection.path) {
           const source = card.appendChild(doc.createElement('div'));
           source.className = 'scholar-quick-ask-selection-source';
-          source.textContent = selection.path.split('/').at(-1);
+          source.textContent = [selection.path.split('/').at(-1), pages].filter(Boolean).join(' · ');
         }
         const text = card.appendChild(doc.createElement('div'));
         text.className = 'scholar-quick-ask-selection-quote';

@@ -4,6 +4,7 @@
 // held by the context tracker, and confusing the two is exactly what this
 // module exists to prevent.
 
+const { pdfSelection } = require("./pdf-input");
 const MIN_ROWS_FOR_BAR = 2;
 
 function createPendingContext() {
@@ -32,7 +33,7 @@ function addSelection(context, selection) {
   if (!selection || typeof selection.path !== "string" || typeof selection.text !== "string") return context;
   return {
     ...context,
-    selections: [...context.selections, {
+    selections: [...context.selections, selection.page != null ? pdfSelection(selection) : {
       path: selection.path,
       text: selection.text,
       from: selection.from ?? null,
@@ -74,10 +75,7 @@ function derivePendingView(context, { expanded = false } = {}) {
   const selectionRows = context.selections.map((selection, index) => ({
     kind: "selection",
     index,
-    path: selection.path,
-    text: selection.text,
-    from: selection.from,
-    to: selection.to,
+    ...selection,
   }));
   const counts = { fileCount: fileRows.length, selectionCount: selectionRows.length };
   if (expanded || !showBar) {
@@ -100,6 +98,7 @@ function derivePendingView(context, { expanded = false } = {}) {
 // Navigation never guesses among repeated quotes or selects a stale offset.
 // A uniquely relocated quote is safe after edits before the captured range.
 function selectionRange(text, selection) {
+  if (selection.page != null) return null;
   const { from, to, text: quote } = selection;
   if (typeof quote !== "string" || !quote.length) return null;
   if (Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from && text.slice(from, to) === quote) return { from, to };

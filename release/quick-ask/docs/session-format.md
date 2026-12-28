@@ -13,7 +13,7 @@ Quick Ask keeps its data in the plugin directory, usually `.obsidian/plugins/qui
 | `data.json` | Settings, including connection profiles and the names of secrets. API keys stay in Obsidian's secret storage. |
 | `quick-ask/sessions/<session-id>.jsonl` | One append-only log per conversation. |
 | `quick-ask/index.json` | The session list: titles, activity times, order and the active session. |
-| `quick-ask/image-cache/` | Pasted and external images that have no identical file in the Vault, and images shrunk before sending. Files are named by content hash. |
+| `quick-ask/image-cache/` | Pasted and external images that have no identical file in the Vault, images shrunk before sending and rendered PDF pages. Files are named by content hash. |
 
 The index is a cache. If it is missing or invalid, Quick Ask rebuilds it from the session files. The order and the active selection may reset, but no conversation content is lost, because none is stored there.
 
@@ -90,7 +90,7 @@ Each record serves one or more readers: **replay** rebuilds the history sent to 
 | `session/withdrawn` | The last effective turn was withdrawn. Holds the turn ID and the restored draft. | replay, display |
 | `session/images` | A retained image got a permanent replacement text, or an image result from an older version got its first content hash. | replay |
 | `session/thinking-discarded` | The provider rejected earlier thinking as belonging to a different conversation. Holds the connection that reported it. Replay drops the thinking blocks that connection recorded before this point. Anthropic Messages only. | replay |
-| `session/features` | Declares a feature older readers must not ignore. Quick Ask 1.2 declares `neutral-history-v1`, `retained-images-v1` before the first record that depends on retained images, `anthropic-messages-v1` when it creates an Anthropic Messages session, and `mixed-protocols-v1` with the first switch to another protocol. | compatibility |
+| `session/features` | Declares a feature older readers must not ignore. Quick Ask 1.2 declares `neutral-history-v1`, `retained-images-v1` before the first record that depends on retained images, `anthropic-messages-v1` when it creates an Anthropic Messages session, `mixed-protocols-v1` with the first switch to another protocol and `pdf-input-v1` with the first PDF question. | compatibility |
 | `session/search-state` | The search switch, written by older versions. Still read. | replay |
 | `context/selection-removed` | Recognized by the reader. Quick Ask 1.2 does not write it. | none |
 
@@ -210,6 +210,76 @@ When the original bytes are not available, or the request would exceed 100 image
 Records from before `retained-images-v1` hold only paths. Their attachments are not added to later requests, and a question that had only images remains absent from the history. An image tool result from that time gets its hash in `session/images` the first time a request includes it.
 
 An export contains the references but no image data. After an import, an image that cannot be found gets a replacement text when the conversation continues. The preview in the conversation reads the file at the recorded path, so it can show a newer version or a placeholder.
+
+## PDF input
+
+The first `turn/started` with PDFs shares a write with a preceding `session/features` record declaring `pdf-input-v1` with `minVersion` set to `1.2.0`. Older readers that understand the header open the log read-only. Withdrawal leaves the declaration in place. A turn start lists only `pdfs: [{path, content, pages}]`, where `pages` is an ascending array of one-based physical page numbers. Its optional `removedPdfPages` counts the page images dropped for the request limits while the question was prepared, before the turn was recorded. It is for display only.
+
+The accepted `history/input` payload adds two fields alongside `event`. In this example the search state occupies block zero.
+
+```json
+{
+  "pdfIndex": 1,
+  "pdfs": [{
+    "path": "papers/a.pdf",
+    "totalPages": 80,
+    "content": "pages",
+    "outline": "Introduction p.1",
+    "pages": [
+      {"number": 3, "kind": "text", "text": "Page text"},
+      {"number": 4, "kind": "image", "images": [
+        {"part": null, "image": {"path": "papers/a.pdf#page=4", "sha256": "<64 hex digits>", "size": 43210, "storedPath": ".obsidian/plugins/quick-ask/quick-ask/image-cache/<hash>.webp"}}
+      ]}
+    ]
+  }]
+}
+```
+
+- `pdfIndex` is the zero-based index of the user block with `purpose: "context"` in `event.blocks`. The stored envelope contains the non-PDF additions only. It can be empty. Projection inserts the PDF elements between notes and selections. Empty text pages contribute no page element. The page object reserves `regions` for future region IDs, types, labels and coordinates. This version neither writes nor validates it.
+- `full` has pages and no outline field. `outline` has an empty page list. `pages` carries selected pages and includes the outline on first attachment. A null outline records that the PDF has no bookmarks. No PDF baseline or file hash is stored.
+- An image page with an empty image list, such as `{"number":4,"kind":"image","images":[]}`, records that image input was disabled for that question. This applies to attachments and tool reads, including explicit image reads. The page has no slot or cache file. Its body always reads `[Page image not included: the model used for this question cannot view images.]`. A new attachment or read can supply the image later. The setting itself lives only in the model profile. Changing it leaves earlier pages and retained images intact.
+- A whole page has one image with `part: null`. A split page has two entries with parts `"top"` and `"bottom"` in that order. The display path gains `-top` or `-bottom`. Only `storedPath` is read. Neither path grants access to `get-image`. An image already present in active context is recorded as `{"part":null,"referenceOnly":true}` (or the corresponding half). It has no slot.
+- Page images use `retained-images-v1` and share the request limits. Their `session/images` targets have a null call ID and positions starting after the last ordinary attachment, in PDF, page and part order. On the wire each label and image pair follows the envelope text in the same message. Ordinary attachments stay with the question.
+- A summary replaces compacted PDF bodies. Projection derives one reference per still-attached path from the covered inputs, with total pages and any outline, after the summary. The recent tail keeps its original content. A later question can send an omitted or compacted image again.
+- Withdrawal restores `draft.pending.pdfs` as the turn summaries with `totalPages` when the input was accepted. Export keeps the structured input and image references without image bytes.
+
+### PDF selections
+
+A PDF selection in `draft.pending.selections` and the accepted `context/selection-added` payload has this shape.
+
+```json
+{"path":"books/a.pdf","text":"was also sup-4784\nported by","page":9,"endPage":10}
+```
+
+`page` is the first physical page, starting at 1. The inclusive `endPage` is omitted for a single page. The captured text preserves line breaks and joins pages with one newline. PDF selections have no editor offsets or line positions.
+
+`turn/started.additions` carries the same fields with `kind: "selection"` and a staging ID. The context block in `history/input` keeps the selection text with a `page="9-10"` or `page="9"` attribute. A first attachment declares `pdf-input-v1` as above. Later selections alone add no PDF body. Withdrawal restores the selection with its question.
+
+### PDF tool results
+
+A successful `read-pdf-pages` writes one `history/output` with the following payload (origin shortened).
+
+```json
+{
+  "tool": true,
+  "event": {"kind": "result", "origin": {"protocol": "responses"}, "result": {
+    "kind": "result", "callId": "c1", "parts": [{"kind": "text", "text": ""}]
+  }},
+  "pdfs": [{"path": "papers/a.pdf", "totalPages": 80, "content": "pages",
+    "pages": [{"number": 3, "kind": "text", "text": "Page text"}]}],
+  "unreadTo": 5
+}
+```
+
+The single PDF holds the pages actually read, in order, including reference entries. The empty text part reserves the tool result's position. Projection generates the page elements from the recorded pages. If the read stopped at the token limit, `unreadTo` gives the last requested page, so the example reports pages 4–5 as unread.
+
+Images follow the input rules above. Their `session/images` targets use the tool call ID and count only stored images, in page and part order. A reference-only part takes no position. Responses and Messages put labeled images in the result. Chat Completions sends them after all results in the batch.
+
+A search or failed read is an ordinary text result. Search excerpts grant no access and contribute no read pages. Only accepted PDF inputs in effective history authorize the exact path. Removal and deletion end tracking but leave the grant, as for notes. An accepted rename moves the grant. Compaction retains grants, and withdrawal of the only granting input revokes access while leaving the feature declaration on disk.
+
+For display, `turn/tool-started` records the PDF path and the requested range and mode for a read, or the regular expression in `pattern` for a search. Earlier searches retain their original `query` argument and text result on replay.
+
+For a successful read, the `turn/tool-finished` summary lists `pages`, `imagePages` for those returned as images and `omittedPages` for those left out because the model has no image support. For a successful search, it records `matches` (matching pages) and `skipped` (pages without usable text). Counts per matched text and excerpts stay in the text result.
 
 ## Damaged and partial logs
 

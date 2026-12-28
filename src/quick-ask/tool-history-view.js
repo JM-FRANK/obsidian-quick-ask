@@ -1,5 +1,6 @@
 const { toolImagePath } = require('./tool-history');
 const { safeSourceUrl } = require('./web-search');
+const { formatPageList } = require('./pdf-pages');
 
 // Native details/summary supplies mouse and keyboard disclosure behavior.
 // No Markdown execution, image loads, file reads or network requests on expand.
@@ -13,10 +14,31 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
   const prefix = ui.createEl(target, 'span', { cls: 'scholar-quick-ask-tool-history-prefix', attributes: { 'aria-hidden': 'true' } });
   const prefixText = ui.createEl(prefix, 'span');
   const targetText = ui.createEl(target, 'span', { cls: 'scholar-quick-ask-tool-history-tail' });
+  // PDF pages or matches, kept outside the truncating target.
+  const detail = ui.createEl(title, 'span', { cls: 'scholar-quick-ask-tool-history-detail' });
   const status = ui.createEl(summary, 'span', { cls: 'scholar-quick-ask-tool-history-status' });
   const body = ui.createEl(element, 'div', { cls: 'scholar-quick-ask-tool-history-body' });
   let group = null, painted = null, expectedClosed = false, destroyed = false;
-  const name = call => translate(call.server ? 'tools.serverSearch' : call.name === 'get-full-file' ? 'tools.file' : call.name === 'get-image' ? 'tools.image' : 'tools.search');
+  const names = { 'get-full-file': 'tools.file', 'get-image': 'tools.image', 'read-pdf-pages': 'tools.readPdf', 'search-pdf': 'tools.searchPdf' };
+  const name = call => translate(call.server ? 'tools.serverSearch' : names[call.name] ?? 'tools.search');
+  const pageList = pages => formatPageList(pages, translate('pdf.pageSeparator'));
+  const pageLabel = pages => translate(pages.length === 1 ? 'pdf.sourcePage' : 'pdf.sourcePages', { pages: pageList(pages) });
+  const matchLabel = count => translate(count === 1 ? 'tools.matchedOne' : 'tools.matched', { count });
+  // Search failures are recorded in the model's wording.
+  function searchError(error) {
+    if (error === 'Search timed out. Use a simpler pattern.') return translate('tools.searchTimedOut');
+    // The engine repeats the pattern before its reason; the pattern has its own row.
+    const invalid = /^Invalid regular expression: (?:\/.*\/gimu: )?(.*)$/s.exec(error);
+    return invalid ? translate('tools.invalidPattern', { reason: invalid[1] }) : error;
+  }
+  // The pages actually read once known, the requested range until then.
+  function readRange(call) {
+    if (call.summary?.pages?.length) return call.summary.pages;
+    const { from, to } = call.arguments ?? {};
+    if (!(from >= 1 && to >= from)) return [];
+    // A refused request can name any range, so never expand a long one.
+    return to - from < 10000 ? Array.from({ length: to - from + 1 }, (_, i) => from + i) : [from, to];
+  }
   const row = (parent, label, value) => {
     if (!value) return;
     const line = ui.createEl(parent, 'div', { cls: 'scholar-quick-ask-tool-field' });
@@ -34,13 +56,28 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
       row(item, translate('tools.source'), args.sourcePath);
       if (call.name === 'get-image') row(item, translate('tools.imagePath'), toolImagePath(call) ?? translate('tools.pathUnknown'));
       else row(item, translate('tools.path'), args.path);
+      if (call.name === 'read-pdf-pages') {
+        row(item, translate('tools.pdfPages'), pageList(readRange(call)));
+        if (result.imagePages?.length) row(item, translate('tools.imagePages'), pageLabel(result.imagePages));
+        if (result.omittedPages?.length) row(item, translate('tools.omittedPages'),
+          translate('tools.omittedReason', { pages: pageLabel(result.omittedPages) }));
+      }
       row(item, translate('tools.query'), args.query);
+      if (call.name === 'search-pdf') {
+        row(item, translate('tools.pattern'), args.pattern);
+        if (Number.isFinite(result.matches)) row(item, translate('tools.result'), matchLabel(result.matches));
+        if (result.skipped) row(item, translate('tools.unsearched'),
+          translate(result.skipped === 1 ? 'tools.textlessPage' : 'tools.textlessPages', { count: result.skipped }));
+      }
       row(item, translate('tools.provider'), call.provider);
       if (call.server) ui.createEl(item, 'small', { text: translate('tools.serverNote') });
       if (Number.isFinite(result.characters)) row(item, translate('tools.result'), translate('tools.characters', { count: result.characters }));
       else if (result.image) row(item, translate('tools.result'), translate('tools.imageRead'));
       else if (Array.isArray(result.sources)) row(item, translate('tools.result'), translate('tools.sources', { count: result.sources.length }));
-      row(item, translate('tools.error'), ['limit', 'context'].includes(result.reason) ? translate(`tools.${result.reason}`) : result.error);
+      // For a PDF read the limit is the request's image limit, not a call count.
+      const reason = result.reason === 'limit' && call.name === 'read-pdf-pages' ? 'pdfImageLimit' : result.reason;
+      row(item, translate('tools.error'), ['limit', 'context', 'pdfImageLimit'].includes(reason) ? translate(`tools.${reason}`)
+        : call.name === 'search-pdf' ? searchError(result.error) : result.error);
       for (const source of result.sources ?? []) {
         const url = safeSourceUrl(source.url);
         if (url) ui.createEl(item, 'a', { text: source.title || url,
@@ -56,19 +93,35 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
     update(value) {
       group = value;
       const calls = group.calls;
-      ui.setIcon(icon, calls[0]?.name === 'get-image' ? 'image' : calls[0]?.name === 'web_search' ? 'globe' : 'file-text');
+      ui.setIcon(icon, calls[0]?.name === 'get-image' ? 'image' : calls[0]?.name === 'web_search' ? 'globe'
+        : calls[0]?.name === 'search-pdf' ? 'file-search' : 'file-text');
       const state = calls.some(call => call.status === 'running') ? 'running'
         : calls.some(call => call.status === 'queued') ? 'queued'
         : calls.some(call => call.status === 'failed') ? 'failed'
           : calls.some(call => call.status === 'interrupted') ? 'interrupted'
             : calls.some(call => call.status === 'cancelled') ? 'cancelled' : 'complete';
       const single = calls.length === 1 ? calls[0] : null;
-      const path = single ? single.arguments?.path ?? single.arguments?.query ?? '' : '';
+      const read = single?.name === 'read-pdf-pages', search = single?.name === 'search-pdf';
+      let path = single ? single.arguments?.path ?? single.arguments?.query ?? '' : '';
+      let extra = '';
+      if (read || search) {
+        path = single.arguments?.path?.split('/').at(-1) ?? '';
+        // Searches made before patterns recorded a query.
+        const pattern = search && (single.arguments?.pattern ?? single.arguments?.query);
+        if (pattern) path = `${path} “${pattern}”`.trim();
+        const pages = read ? readRange(single) : [];
+        if (pages.length) extra = pageLabel(pages);
+        if (search && Number.isFinite(single.summary?.matches)) extra = `· ${matchLabel(single.summary.matches)}`;
+      }
       const file = single?.name === 'get-full-file';
       const parts = file ? path.split('/') : [];
       const tail = file ? parts.slice(-2).join('/') : path;
       const before = file && parts.length > 2 ? `${parts.slice(0, -2).join('/')}/` : '';
-      ui.setText(label, single ? `${name(single)}${path ? ' ·' : ''}` : translate('tools.batch', { count: calls.length }));
+      ui.setText(label, read ? translate('tools.readVerb') : search ? translate('tools.searchVerb')
+        : single ? `${name(single)}${path ? ' ·' : ''}` : translate('tools.batch', { count: calls.length }));
+      detail.hidden = !extra;
+      title.classList.toggle('has-detail', Boolean(extra));
+      ui.setText(detail, extra);
       target.hidden = !path;
       prefix.hidden = !before;
       ui.setText(prefixText, before);

@@ -94,7 +94,7 @@ function truncateToolResult(text) {
 // The retained recent tail targets 16 percent of the configured capacity and
 // excludes stable instructions, the tool schema, the summary and separately
 // reintroduced file references. File bodies already in the tail count normally.
-function chooseRetainedTail({ items = [], capacityTokens = 0 } = {}) {
+function chooseRetainedTail({ items = [], capacityTokens = 0, pdfTokens = () => 0 } = {}) {
   // The budget excludes stable instructions, the tool schema, the compaction
   // summary, and the reintroduced file references, so none of
   // those is subtracted here.
@@ -109,7 +109,8 @@ function chooseRetainedTail({ items = [], capacityTokens = 0 } = {}) {
       let remaining = start - from;
       while (remaining > 0 && from > 0) remaining -= callsFromItem(items[--from]).length;
     }
-    const size = estimateItems(items.slice(from, start));
+    const group = items.slice(from, start);
+    const size = estimateItems(group) + pdfTokens(group);
     if (used + size > budget && start < items.length) break;
     used += size;
     start = from;
@@ -120,7 +121,7 @@ function chooseRetainedTail({ items = [], capacityTokens = 0 } = {}) {
 // Select the compactable older prefix: everything before the retained tail.
 // The tail is a contiguous newest suffix, so the prefix is the items before the
 // first retained one.
-function selectCompactionRange({ items = [], retained = [] } = {}) {
+function selectCompactionRange({ items = [], retained = [], minimumRetained = newestTurnStart(items) } = {}) {
   const keep = new Set(retained);
   let split = items.length;
   for (let index = 0; index < items.length; index += 1) {
@@ -129,7 +130,6 @@ function selectCompactionRange({ items = [], retained = [] } = {}) {
   // At least the newest complete turn is retained, so a price that fits inside
   // the 16 percent budget still leaves a boundedly older prefix to compact
   // rather than making compaction a silent no-op.
-  const minimumRetained = newestTurnStart(items);
   // The floor applies when the budget would otherwise retain the whole
   // history, which would leave nothing to compact. The newest turn always
   // stays retained, so it never enters the compacted prefix; a prefix the

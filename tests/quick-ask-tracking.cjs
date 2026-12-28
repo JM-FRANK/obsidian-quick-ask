@@ -970,3 +970,47 @@ test('a file renamed while a diff is in flight keeps its count under the new pat
   tracker.acceptTurn();
   assert.deepEqual(tracker.allowlist(), ['notes/b.md']);
 });
+
+test('a retry takes its renames and deletions from what the model has not been told', async () => {
+  const { tracker, vault } = makeTracker({ 'A.md': 'a', 'D.md': 'd' });
+  tracker.replacePending({ references: ['A.md', 'D.md'], selections: [] });
+  tracker.acceptTurn(await tracker.mutationsForSend());
+  const move = (from, to) => {
+    vault.store.set(to, vault.store.get(from));
+    vault.store.delete(from);
+    tracker.renamedFile(from, to);
+  };
+  const failed = [{ kind: 'reference', path: 'D.md' }];
+  assert.deepEqual(tracker.mutationsForRetry(failed), failed);
+
+  move('A.md', 'B.md');
+  const renamed = { kind: 'renamed', oldPath: 'A.md', newPath: 'B.md' };
+  const retried = tracker.mutationsForRetry(failed);
+  assert.deepEqual(retried, [...failed, renamed]);
+  assert.deepEqual(tracker.mutationsForRetry(retried), retried);
+
+  // Another question delivers the rename and the way back.
+  move('B.md', 'A.md');
+  tracker.acceptTurn(await tracker.mutationsForSend());
+  assert.deepEqual(tracker.mutationsForRetry(retried), failed);
+  assert.deepEqual(tracker.allowlist().sort(), ['A.md', 'D.md']);
+
+  move('A.md', 'B.md');
+  move('B.md', 'A.md');
+  move('A.md', 'B.md');
+  // In the order they happened, although the first failure already held a rename.
+  assert.deepEqual(tracker.mutationsForRetry(retried), [...failed, renamed,
+    { kind: 'renamed', oldPath: 'B.md', newPath: 'A.md' }, renamed]);
+  tracker.acceptTurn(await tracker.mutationsForSend());
+  move('B.md', 'A.md');
+  move('A.md', 'B.md');
+  assert.deepEqual(tracker.mutationsForRetry(retried), [...failed,
+    { kind: 'renamed', oldPath: 'B.md', newPath: 'A.md' }, renamed]);
+  tracker.acceptTurn(await tracker.mutationsForSend());
+
+  vault.store.delete('B.md');
+  tracker.deletedFile('B.md');
+  move('D.md', 'B.md');
+  assert.deepEqual(tracker.mutationsForRetry(failed), [...failed,
+    { kind: 'deleted', path: 'B.md' }, { kind: 'renamed', oldPath: 'D.md', newPath: 'B.md' }]);
+});

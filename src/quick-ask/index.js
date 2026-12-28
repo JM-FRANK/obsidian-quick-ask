@@ -97,6 +97,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
         const previous = view.capacityTokens;
         view.refreshTokenFacts();
         if (previous !== view.capacityTokens || patch.providerAction.type === 'reasoning-visibility') view.renderSendButton();
+        if (view.mounted) view.refreshImageSupport();
       }
     },
     network: environment.network, secrets: environment.secrets, scheduler: environment.scheduler,
@@ -138,9 +139,11 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     const views = () => [...require("./view").openViews].filter(view => view.getSettings === settings);
     return require("./image-cleanup").cleanupImages({
       store: sessionStore, deleted, deletedDraft, drafts,
-      busy: () => conversation.runningTurns() > 0 || views().some(view => view.imageImports || view.sendReservations?.size),
-      openDrafts: () => views().flatMap(view => deleted && view.activeSessionId === deleted.header.sessionId
-        ? [] : [view.captureDraft(), ...view.messages.filter(entry => entry.retry).map(entry => entry.retry)]),
+      busy: () => conversation.runningTurns() > 0 || views().some(view => view.imageImports || view.sendReservations?.size || view.pdfAttachments?.reading()),
+      // Prepared PDF pages count as draft images, whichever session is shown.
+      openDrafts: () => views().flatMap(view => [{ images: view.pdfAttachments?.heldImages() ?? [] },
+        ...(deleted && view.activeSessionId === deleted.header.sessionId
+          ? [] : [view.captureDraft(), ...view.messages.filter(entry => entry.retry).map(entry => entry.retry)])]),
     });
   }
 
@@ -235,6 +238,12 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       for (const view of openViews) if (view.getSettings === settings) view.refreshImages({ path: file?.path, oldPath, size: file?.stat?.size });
     };
     for (const name of ["create", "modify", "rename", "delete"]) on(name, refreshImages);
+    // A pending PDF row follows its file, or turns red, as soon as that happens.
+    const repaintPdfRows = (...paths) => {
+      if (!paths.some(path => /\.pdf$/i.test(path))) return;
+      const { openViews } = require("./view");
+      for (const view of openViews) if (view.getSettings === settings && view.mounted) view.renderPending();
+    };
     on("modify", (file) => {
       const path = file?.path;
       if (typeof path !== "string") return;
@@ -244,11 +253,18 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       const path = file?.path;
       if (typeof path !== "string" || typeof oldPath !== "string") return;
       for (const tracker of trackers.values()) tracker.renamedFile(oldPath, path);
+      if (/\.pdf$/i.test(path)) {
+        const { openViews, followPdfRename } = require("./view");
+        followPdfRename({ drafts, views: [...openViews].filter(view => view.getSettings === settings),
+          trackerFor: id => trackers.get(id) }, oldPath, path);
+      }
+      repaintPdfRows(path, oldPath);
     });
     on("delete", (file) => {
       const path = file?.path;
       if (typeof path !== "string") return;
       for (const tracker of trackers.values()) tracker.deletedFile(path);
+      repaintPdfRows(path);
     });
   }
   const conversation = createConversation({
@@ -269,12 +285,12 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     isEnabled: () => registered && shouldRegisterQuickAsk({ isDesktop: environment.workspace.isDesktop(), settings: settings() }),
     // Whether a complete file still fits the configured window. This is what
     // makes the context-space error reachable instead of always reading.
-    getContextBudget: (path, sessionId, capacity) => {
+    getContextBudget: (path, sessionId, capacity, resultTokens) => {
       if (!sessionId) return true;
       const snapshot = conversation.snapshot(sessionId);
       if (!Number.isInteger(capacity) || capacity <= 0) return true;
       const tracked = trackerFor(sessionId).trackedFiles().find((file) => file.path === path);
-      const estimate = tracked?.observedRawText ? estimateText(tracked.observedRawText) : 0;
+      const estimate = resultTokens ?? (tracked?.observedRawText ? estimateText(tracked.observedRawText) : 0);
       const used = snapshot?.occupancy?.tokens ?? 0;
       return used + estimate + 16384 <= capacity;
     },
@@ -329,10 +345,11 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     registrations.registerHoverLinkSource(viewType, { display: `${plugin.manifest?.name ?? "Scholar Workbench"}: Quick Ask`, defaultMod: true });
     const editorModules = loadEditorModules ? loadEditorModules() : moduleVersions;
     dragExtension = createQuickAskDragExtension({
-      ...editorModules, captureHolder,
+      ...editorModules, captureHolder, isPdfTarget: environment.pdfSelections.isPdfTarget,
       isEnabled: () => registered,
     });
     registrations.registerEditorExtension(dragExtension.extension);
+    environment.pdfSelections.register(registrations, observeWindowDocuments, captureHolder);
     selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
       observeWindowDocuments, isEnabled: () => registered, transferExploration, explorationDrag,
       // Sidebar messages are a second exploration source. The

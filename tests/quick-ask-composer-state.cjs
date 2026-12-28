@@ -5,7 +5,7 @@ const { EditorState } = require('@codemirror/state');
 const {
   fileReferenceField, referencesOf, referencesFrom, scanMarkers,
   stageReference, choosePath, questionText, referencedPaths, referenceAt, labelFor,
-  referenceDeletion, editingReferenceField, openReferenceEffect, closeReferenceEffect,
+  referenceDeletion, editingReferenceField, openReferenceEffect, closeReferenceEffect, refreshReferencesEffect,
 } = require('../src/quick-ask/composer-state');
 const { commandFromDraft, slashQuery, completeSlashCommand } = require('../src/quick-ask/composer-commands');
 
@@ -358,4 +358,29 @@ test('removing an image preview removes its chips without deleting prose or othe
   assert.deepEqual(referencedPaths(next), ['b.md']);
   assert.equal(questionText(next), 'Compare and with');
   assert.equal(next.doc.toString().includes('[[b.md]]'), true);
+});
+
+test('a chip follows a changed answer about its support without an edit', () => {
+  const { createChipPlugin } = require('../src/quick-ask/composer-view');
+  let images = false;
+  const isSupported = path => images || !path.endsWith('.png');
+  const doc = 'Long text with [[a.png]] and [[b.md]]';
+  const state = EditorState.create({ doc, extensions: [fileReferenceField, editingReferenceField] });
+  assert.deepEqual(referencedPaths(state, isSupported), ['b.md']);
+  assert.equal(questionText(state, isSupported), 'Long text with [[a.png]] and');
+  const plugin = createChipPlugin(null, isSupported, path => `no ${path}`, path => path).create({ state });
+  const chips = () => {
+    const found = [];
+    for (const cursor = plugin.decorations.iter(); cursor.value; cursor.next()) {
+      const { path, supported, unsupportedLabel } = cursor.value.spec.widget;
+      found.push([path, supported, unsupportedLabel]);
+    }
+    return found;
+  };
+  assert.deepEqual(chips(), [['a.png', false, 'no a.png'], ['b.md', true, 'no b.md']]);
+  images = true;
+  const transaction = state.update({ effects: refreshReferencesEffect.of(null) });
+  plugin.update({ startState: state, state: transaction.state, transactions: [transaction], docChanged: false, selectionSet: false });
+  assert.deepEqual(chips().map(chip => chip[1]), [true, true]);
+  assert.deepEqual(referencedPaths(transaction.state, isSupported), ['a.png', 'b.md']);
 });

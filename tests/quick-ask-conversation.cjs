@@ -179,7 +179,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, callLimit: 1, fullFileCallLimit: 1 });
     assert.equal((await f.conversation.send(id, 'Use the requested tools')).status, 'complete');
     assert.equal(requests, 9);
-    assert.ok(f.network.requests.every(request => JSON.parse(request.options.body).tools.length === 3));
+    assert.ok(f.network.requests.every(request => JSON.parse(request.options.body).tools.length === 5));
     const records = f.sessionStore.records.get(id);
     assert.equal(records.filter(record => record.kind === 'turn/tool-finished').length, 8);
   });
@@ -1523,7 +1523,7 @@ test('Vertex native search sends only documented search options and keeps citati
   const body = JSON.parse(f.network.requests[0].options.body);
   assert.equal(f.network.requests[0].url, GOOGLE_VERTEX_BASE + '/chat/completions');
   assert.deepEqual(body.web_search_options, {});
-  assert.deepEqual(body.tools.map(tool=>tool.function.name), ['get-full-file','get-image']); assert.equal(body.tool_choice, 'auto'); assert.equal(body.parallel_tool_calls, true);
+  assert.deepEqual(body.tools.map(tool=>tool.function.name), ['get-full-file','get-image','read-pdf-pages','search-pdf']); assert.equal(body.tool_choice, 'auto'); assert.equal(body.parallel_tool_calls, true);
   assert.ok(JSON.stringify(body.messages).includes('EXPLICIT_CONTEXT'));
   assert.deepEqual(result.sources.map(s => s.url), ['https://example.org/grounded']);
   assert.ok(result.displayText.includes('](https://example.org/grounded)'));
@@ -1650,7 +1650,7 @@ test('ordinary Gemini API keys use native search on relay URLs and preserve grou
   assert.equal(first.url,GEMINI_STUDIO_BASE.replace('/openai','')+'/models/'+model.replace('google/','')+':generateContent');
   assert.equal(first.options.headers['x-goog-api-key'],'sk-test');assert.equal(first.options.headers.Authorization,undefined);
   const body=JSON.parse(first.options.body);
-  assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['get-full-file','get-image']);assert.ok(body.tools.some(tool=>tool.google_search));assert.equal(body.model,undefined);assert.equal(body.stream,undefined);
+  assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['get-full-file',...(model === 'google/gemini-4-argon' ? [] : ['get-image']),'read-pdf-pages','search-pdf']);assert.ok(body.tools.some(tool=>tool.google_search));assert.equal(body.model,undefined);assert.equal(body.stream,undefined);
   assert.ok(JSON.stringify(body.contents).includes('EXPLICIT_NATIVE_CONTEXT'));
   const records=f.sessionStore.records.get(id);
   f.conversation.forget(id);await f.conversation.load(id);
@@ -1694,7 +1694,7 @@ test('CPA Gemini hosted search sends the proven Responses shape and replays opaq
  const result=await f.conversation.send(id,'Search public facts',{webSearch:true,additions:[{kind:'file',path:'fixture.md',text:'USER_CONTEXT_SENTINEL'}]});
  assert.equal(result.status,'complete');assert.ok(result.text);assert.ok(result.sources.length);
  const sent=f.network.requests[0];const body=JSON.parse(sent.options.body);
- assert.equal(sent.url,'http://127.0.0.1:8317/v1/responses');assert.deepEqual(body.tools.map(tool=>tool.name??tool.type),['get-full-file','get-image','web_search']);assert.equal(body.tool_choice,'auto');
+ assert.equal(sent.url,'http://127.0.0.1:8317/v1/responses');assert.deepEqual(body.tools.map(tool=>tool.name??tool.type),['get-full-file','get-image','read-pdf-pages','search-pdf','web_search']);assert.equal(body.tool_choice,'auto');
  assert.ok(JSON.stringify(body.input).includes('USER_CONTEXT_SENTINEL'));
  const canonical=f.sessionStore.records.get(id).filter(r=>r.kind==='item/output').flatMap(r=>r.payload.items ?? [r.payload.item]);
  assert.deepEqual(canonical,successful.output);
@@ -1711,7 +1711,7 @@ test('CPA Gemini CC searches without changing protocol and does not fabricate st
  const result=await f.conversation.send(id,'Question',{webSearch:true,additions:[{kind:'file',path:'a.md',text:'EXPLICIT_CPA_CC_CONTEXT'}]});
  assert.equal(result.status,'complete');assert.equal(f.network.requests.length,1);
  const request=f.network.requests[0],body=JSON.parse(request.options.body);
- assert.equal(request.url,'http://127.0.0.1:8317/v1/chat/completions');assert.deepEqual(body.tools.map(tool=>tool.function?.name??(tool.google_search?'google_search':'')),['get-full-file','get-image','google_search']);
+ assert.equal(request.url,'http://127.0.0.1:8317/v1/chat/completions');assert.deepEqual(body.tools.map(tool=>tool.function?.name??(tool.google_search?'google_search':'')),['get-full-file','get-image','read-pdf-pages','search-pdf','google_search']);
  assert.equal(body.web_search_options,undefined);assert.equal(body.tool_choice,'auto');assert.equal(body.parallel_tool_calls,true);
  assert.ok(JSON.stringify(body.messages).includes('EXPLICIT_CPA_CC_CONTEXT'));
  assert.deepEqual(result.sources,[]);assert.deepEqual(result.searchStatuses,[]);
@@ -1808,7 +1808,7 @@ for (const protocol of ['responses','chat-completions']) test(`${protocol}: Gemi
   assert.equal(result.status,'complete');assert.equal(attempt,2);
   for(const request of f.network.requests){
     const body=JSON.parse(request.options.body),names=body.tools.map(tool=>tool.function?.name??tool.name??tool.type??'google_search');
-    assert.ok(names.includes('get-full-file'));assert.ok(names.includes('get-image'));
+    assert.ok(names.includes('get-full-file'));assert.ok(!names.includes('get-image'));
     assert.ok(body.tools.some(tool=>tool.type==='web_search'||tool.google_search));
     assert.equal(body.tool_choice,'auto');
   }
@@ -1821,7 +1821,7 @@ for (const protocol of ['responses','chat-completions']) test(`${protocol}: Gemi
   await f.conversation.send(id,'Read without search',{webSearch:false});
   const off=JSON.parse(f.network.requests.at(-1).options.body);
   assert.equal(off.tools.some(tool=>tool.type==='web_search'||tool.google_search),false);
-  assert.equal(off.tools.length,2);
+  assert.equal(off.tools.length,3);
   assert.ok(before.includes('CURRENT_AUTHORIZED_TEXT'));
 });
 
@@ -1836,7 +1836,7 @@ test('native Gemini Google search continues local functions, replays signed resu
   for(const request of f.network.requests){
     const body=JSON.parse(request.options.body);
     assert.ok(body.tools.some(tool=>tool.google_search));
-    assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['get-full-file','get-image']);
+    assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['get-full-file','get-image','read-pdf-pages','search-pdf']);
     assert.equal(body.toolConfig.includeServerSideToolInvocations,true);
   }
   const next=JSON.parse(f.network.requests[1].options.body);
@@ -1882,7 +1882,7 @@ for(const protocol of ['responses','chat-completions']) test(`${protocol}: manua
   const result=await f.conversation.send(id,'Find public facts',{webSearch:true,additions:[{kind:'file',path:'private.md',text:'PRIVATE_NOTE_SENTINEL'}]});
   assert.equal(result.status,'complete');assert.equal(f.network.requests.length,3);
   const [first,child,last]=f.network.requests.map(request=>JSON.parse(request.options.body));
-  assert.deepEqual(first.tools.map(tool=>tool.function?.name??tool.name),['get-full-file','get-image','web_search']);
+  assert.deepEqual(first.tools.map(tool=>tool.function?.name??tool.name),['get-full-file','get-image','read-pdf-pages','search-pdf','web_search']);
   assert.equal(first.tools.some(tool=>tool.type==='web_search'||tool.google_search),false);
   assert.equal(JSON.stringify(first).includes('PRIVATE_NOTE_SENTINEL'),true);
   assert.equal(JSON.stringify(child).includes('PRIVATE_NOTE_SENTINEL'),false);assert.equal(JSON.stringify(child).includes('PRIVATE_ROLE_SENTINEL'),false);
@@ -1908,7 +1908,7 @@ for(const protocol of ['responses','chat-completions']) test(`${protocol}: manua
   assert.equal(f.network.requests.length,3);
   await f.conversation.send(id,'Without search',{webSearch:false});
   const off=JSON.parse(f.network.requests.at(-1).options.body);
-  assert.equal(off.tools.length,3);assert.equal(f.network.requests.length,4);
+  assert.equal(off.tools.length,5);assert.equal(f.network.requests.length,4);
 });
 
 test('mixed search errors carry a short manual-switch hint without probing, retrying or changing mode',async()=>{

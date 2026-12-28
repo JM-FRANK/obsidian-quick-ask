@@ -21,6 +21,8 @@ const fileReferenceField = StateField.define({
 
 const openReferenceEffect = StateEffect.define();
 const closeReferenceEffect = StateEffect.define();
+// The host's answer to "is this supported" changed without a document change.
+const refreshReferencesEffect = StateEffect.define();
 // Editing is local presentation state. The full [[Vault Path]] remains the
 // serializable document representation in both the folded and editable form.
 const editingReferenceField = StateField.define({
@@ -209,7 +211,7 @@ function referencedPaths(state, isSupported = () => true, resolvePath = path => 
 }
 
 function removeReferences(state, path, resolvePath = path => path) {
-  return { changes: referencesOf(state).filter(reference => resolvePath(reference.path) === path)
+  return { changes: referencesOf(state).filter(reference => (resolvePath(reference.path) ?? reference.path) === path)
     .map(reference => ({ from: reference.from, to: reference.to, insert: "" })) };
 }
 
@@ -241,6 +243,7 @@ module.exports = {
   editingReferenceField,
   openReferenceEffect,
   closeReferenceEffect,
+  refreshReferencesEffect,
   referencesOf,
   referencesFrom,
   scanMarkers,

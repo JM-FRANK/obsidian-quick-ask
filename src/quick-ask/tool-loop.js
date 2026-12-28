@@ -7,11 +7,12 @@ const { protocolFor } = require("./protocol");
 
 const { GET_FULL_FILE_TOOL, numberLines } = require("./prompt-renderer");
 const { responsesFunctionCallsFrom } = require("./transport");
+const { PDF_TOOLS } = require('./pdf-tools');
 const { GET_IMAGE_TOOL } = require('./tool');
 
 // Which calls Quick Ask accepts is domain policy. Reading the wire function
 // calls belongs to transport with the rest of the Responses vocabulary.
-const TOOL_NAMES = Object.freeze([GET_FULL_FILE_TOOL.name, "web_search", GET_IMAGE_TOOL.name]);
+const TOOL_NAMES = Object.freeze([GET_FULL_FILE_TOOL.name, "web_search", GET_IMAGE_TOOL.name, ...PDF_TOOLS.map(tool => tool.name)]);
 
 function functionCallsFrom(output) {
   return responsesFunctionCallsFrom(output).filter((call) => TOOL_NAMES.includes(call.name));
@@ -30,9 +31,9 @@ function wireCalls(calls) {
 
 function createToolLoop({ executor, tracker = null, config = {} }) {
 
-  function beginQuestion({ allowlist = [], imageAllowlist = [], documentAllowlist = allowlist } = {}) {
+  function beginQuestion(options = {}) {
     return {
-      state: executor.createQuestionState({ allowlist, imageAllowlist, documentAllowlist }),
+      state: executor.createQuestionState(options),
       statuses: [],
     };
   }
@@ -40,6 +41,7 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
   // Execute one batch and return the items to append plus the status UI facts.
   async function runBatch(calls, question, { normalizePath = (value) => value, fitsInContext = () => true, search = null, signal = null,
     onCallQueued = async () => {}, onCallStart = async () => {}, onCallEnd = async () => {} } = {}) {
+    question.state.pdfTools?.beginBatch();
     const results = await Promise.all(calls.map(async (call, index) => {
       await onCallQueued(call, index);
       let result;
@@ -56,11 +58,12 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
     }));
     // Native continuation results and file baselines stay in model call order,
     // regardless of completion order. One failure never cancels its siblings.
-    for (const result of results) {
+    const fileRead = (result, index) => result.ok && calls[index].name === GET_FULL_FILE_TOOL.name;
+    for (const [index, result] of results.entries()) {
       question.statuses.push(result.search ? { kind: "search", ok: result.ok, code: result.result?.code, sources: result.result?.sources ?? [] } : result.ok
         ? { kind: "read", path: result.path }
         : { kind: "error", path: result.path, output: result.output });
-      if (result.ok && !result.search && !result.image) {
+      if (fileRead(result, index)) {
         tracker?.applyFullFileResult?.(result.path, result.output);
         question.state.documentAllowlist?.add(result.path);
       }
@@ -68,7 +71,7 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
     return {
       items: protocolFor(config).toolContinuationItems({
         calls: wireCalls(calls),
-        outputs: results.map(result => config.rendererVersion >= 2 && result.ok && !result.search && !result.image ? numberLines(result.output) : result?.output ?? ""),
+        outputs: results.map((result, index) => config.rendererVersion >= 2 && fileRead(result, index) ? numberLines(result.output) : result?.output ?? ""),
       }),
       results,
     };

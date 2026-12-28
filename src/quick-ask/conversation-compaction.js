@@ -6,7 +6,7 @@ const { unknownFeatures } = require("./sessions");
 const { normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS: RESERVE } = require("./settings");
 const { capacityBudget } = require("./tokens");
 const {
-  CompactionTransaction, chooseRetainedTail, selectCompactionRange, compactionCoordinates,
+  CompactionTransaction, compactionCoordinates,
   buildSummaryInstruction, frameSummary, requestOfficialCompaction,
   measureItems, measureText, replayCompactionSurface,
 } = require("./compaction");
@@ -16,7 +16,7 @@ const {
 function createConversationCompaction({
   sessionStore, trackerFor, isEnabled, environment, getSettings, policy, stateFor, pushProjection,
   requestCapacity, anchoredEffort, modelItems, wireItems, usableCompaction, currentSurface,
-  compactionHistory, trackedPaths, trackedFileReferences, buildBody, materializeImages,
+  compactionHistory, compactionRange, trackedPaths, trackedFileReferences, pdfReferences, buildBody, materializeImages,
   imageFailure, streamHistory, resolveApiKey,
 }) {
   async function compactSession(state, { reason = "pressure", fallbackOnly = false } = {}) {
@@ -27,8 +27,7 @@ function createConversationCompaction({
     // Tracked file references are reintroduced in stable first-added order
     // and are deliberately outside the retained-tail budget.
     const history = compactionHistory(state);
-    const retained = chooseRetainedTail({ items: history, capacityTokens: capacity });
-    const range = selectCompactionRange({ items: history, retained: retained.items });
+    const range = compactionRange(state, history, capacity);
     // Replay leaves state.turn at the last effective start. Proactive
     // compaction runs after the new turn has been started and persisted.
     const turnId = state.turn?.turnId;
@@ -45,12 +44,12 @@ function createConversationCompaction({
     const count = range.to - range.from + 1;
     const transaction = new CompactionTransaction({ sessionStore, sessionId: state.sessionId, config: state.config });
     const projected = modelItems(state, range.items);
-    const estimatedBefore = measureItems(wireItems(state, projected));
     // A provider checkpoint can echo user messages. Summarize image-bearing
     // prefixes directly, including inline parts in imported history.
     const hasImages = state.imageHistory.keys(range.items).length || projected.some(item =>
       [item.content, item.output].some(parts => Array.isArray(parts) && parts.some(part => part?.type === "input_image")));
-    const mode = !fallbackOnly && !hasImages && officialSupported(state) ? "official" : "fallback";
+    const hasPdfs = range.items.some(state.contextProjection.hasPdf) || state.compactedPdfs?.length;
+    const mode = !fallbackOnly && !hasImages && !hasPdfs && officialSupported(state) ? "official" : "fallback";
     let input;
     try {
       const prefix = mode === "official"
@@ -68,7 +67,7 @@ function createConversationCompaction({
       mode,
       trigger: reason,
       shadowedIds: Array.from({ length: count }, (_, index) => `item-${range.from + index}`),
-      estimatedBefore,
+      estimatedBefore: measureItems(wireItems(state, projected)) + state.imageHistory.pdfTokens(range.items),
       provider: state.config?.baseUrl ?? null,
       model: state.config?.model ?? null,
     });
@@ -119,12 +118,14 @@ function createConversationCompaction({
       pushProjection(state, { kind: "compaction", status: "failed", reason, error: summary.error });
       return { status: "failed", reason: "summary", error: summary.error };
     }
+    const pdfs = [...(state.compactedPdfs ?? []), ...range.items.flatMap(item => state.contextProjection.pdfsOf(item) ?? [])];
+    const references = pdfReferences(state, pdfs);
     const committed = await transaction.commit({
       checkpoint: { framed: summary.framed },
-      // Count the target's summary message in mixed sessions. Single-protocol
-      // logs keep their existing text-only estimate.
-      estimatedAfter: state.mixedProtocols
-        ? measureItems(wireItems(state, [protocolFor(state.config).userMessage(summary.framed)])) : measureText(summary.framed),
+      // Include the same PDF references the next request will carry.
+      estimatedAfter: state.mixedProtocols || references.length
+        ? measureItems(wireItems(state, [protocolFor(state.config).userMessage(summary.framed), ...references]))
+        : measureText(summary.framed),
       usage: summary.usage ?? null,
       references: trackedPaths(state),
     });

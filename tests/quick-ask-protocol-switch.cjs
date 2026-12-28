@@ -9,7 +9,7 @@ const mixed = 'mixed-protocols-v1';
 const protocols = { R: 'responses', C: 'chat-completions', M: 'anthropic-messages' };
 const endpoint = { R: '/responses', C: '/chat/completions', M: '/messages' };
 const connection = (p, key = 'a') => ({ protocol: protocols[p], baseUrl: 'https://' + key + '.test/v1',
-  secretId: 'key-' + key, model: 'model-' + key, contextWindowTokens: 200000 });
+  secretId: 'key-' + key, model: key + '/gpt-5', contextWindowTokens: 200000 });
 const name = 'get-full-file', input = { path: 'a.md' }, args = JSON.stringify(input);
 const image = 'data:image/png;base64,YWJj';
 const data = value => 'data: ' + JSON.stringify(value) + '\n\n';

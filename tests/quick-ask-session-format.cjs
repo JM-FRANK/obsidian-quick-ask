@@ -14,7 +14,7 @@ const { renderTurn } = require('../src/quick-ask/prompt-renderer');
 const { citedAnswer } = require('../src/quick-ask/web-search');
 const { buildGeminiSearchBody } = require('../src/quick-ask/gemini-search');
 
-const config = { baseUrl:'https://example.test/v1', model:'m', secretId:'test', contextWindowTokens:null };
+const config = { baseUrl:'https://example.test/v1', model:'gpt-5', secretId:'test', contextWindowTokens:null };
 const draft = { version:1, composer:'ask', pending:{ files:[], selections:[] }, images:[] };
 const id = 'history';
 const jsonl = values => values.map(v => JSON.stringify(v) + '\n').join('');
@@ -955,7 +955,7 @@ test('official checkpoint, citations, image references and search display surviv
   const wire = protocolFor(options);
   const add = (kind,payload) => f.store.append(id,kind,payload);
   const change = secretId => f.runtime.configure(id,{secretId});
-  await add('item/input',{item:wire.userMessage('earlier')});
+  await add('item/input',{item:wire.userMessage('earlier question')});
   const range = {from:0,to:0};
   await add('compaction/start',{range});
   await add('compaction/checkpoint',{range,providerOutput:[{type:'compaction',encrypted_content:'A-checkpoint'}]});
@@ -976,12 +976,12 @@ test('official checkpoint, citations, image references and search display surviv
   assert.deepEqual(await display(),original);
   await f.runtime.send(id,'on B');
   assert.doesNotMatch(f.requests.at(-1),/A-checkpoint|A-reasoning|web_search_call|example.org/);
-  assert.match(f.requests.at(-1),/earlier/);
+  assert.match(f.requests.at(-1),/earlier question/);
   assert.match(f.requests.at(-1),/data:image/);
   assert.equal((await change(config.secretId)).status,'committed');
   await f.runtime.send(id,'on A');
   assert.match(f.requests.at(-1),/A-checkpoint.*A-reasoning.*data:image.*web_search_call.*example.org/);
-  assert.doesNotMatch(f.requests.at(-1),/earlier/);
+  assert.doesNotMatch(f.requests.at(-1),/earlier question/);
   assert.doesNotMatch(f.text(),/data:image/);
 });
 
@@ -1427,7 +1427,7 @@ for (const protocol of ['responses', 'chat-completions']) {
     assert.equal(sent.at(-1).body, sent.at(-2).body);
     assert.match(sent.at(-1).body, /data:image/);
     assert.equal((await runtime.withdraw(id)).status, 'committed');
-    assert.equal((await runtime.configure(id, { model: 'second' })).status, 'committed');
+    assert.equal((await runtime.configure(id, { model: 'gpt-4o' })).status, 'committed');
     assert.equal((await runtime.send(id, 'Edited', { editDraft: draft })).status, 'complete');
     assert.match(sent.at(-1).body, /data:image/);
     const count = sent.length;
@@ -1675,4 +1675,16 @@ test('a short or long read cannot permanently change a retained image', async ()
   size = 9;
   assert.equal((await f.runtime.send(id, 'retry')).status, 'complete');
   assert.match(f.requests.at(-1), /data:image/);
+});
+
+test('switching checks inline images in imported legacy input even without a turn ID', async () => {
+  for (const protocol of ['responses', 'chat-completions']) {
+    const settings = { ...config, protocol };
+    const item = protocolFor(settings).imageMessage('Look', [{ url: 'data:image/png;base64,YWJj' }]);
+    const f = fixture(jsonl([header(settings), line(0, 'item/input', { items: [item] })]));
+    await f.runtime.load(id);
+    const before = f.text();
+    assert.equal((await f.runtime.configure(id, { model: 'o3-mini' })).error.code, 'HISTORY_HAS_IMAGES');
+    assert.equal(f.text(), before);
+  }
 });

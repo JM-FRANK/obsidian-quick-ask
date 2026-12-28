@@ -3,6 +3,8 @@ const { PROCESS_VERSION, createTurnProcess } = require("./turn-process");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor, toolOutputId } = require("./protocol");
+const { pdfImages, orderedPdfs, pdfSummary, pdfDetails, renamePdfSelections } = require('./pdf-input');
+const { removedPageImages } = require('./pdf-sources');
 const { createImageTurn } = require('./image-selection');
 const { createImageHistory } = require('./image-tool-results');
 const { normalizeSearchSettings } = require("./web-search");
@@ -16,7 +18,7 @@ const { RENDERER_VERSION } = require("./prompt-renderer");
 const { createContextProjection } = require('./context-projection');
 const { withSelectionUnits } = require('./selection-position');
 const { acceptedExplorations } = require('./selection-transfer');
-const { validateQuickAskSettings, normalizeQuickAskSettings, ANSWER_RESERVE_TOKENS } = require("./settings");
+const { validateQuickAskSettings, normalizeQuickAskSettings, sessionSupportsImages, ANSWER_RESERVE_TOKENS } = require("./settings");
 const { createToolExecutor } = require("./tool");
 const { createTurnUsage, createSessionUsage } = require("./tokens");
 const { createConversationRequests } = require("./conversation-request");
@@ -47,15 +49,16 @@ function createConversation(options) {
     // The read-only tool surface. A caller without a vault still gets a valid
     // executor that answers every call with the normalized missing-file text.
     toolExecutor = createToolExecutor({ vault: options.environment?.vault ?? { readText: async () => null }, images: options.environment?.images,
+      pdfs: options.environment?.pdfs,
       getMaxConcurrent: () => normalizeQuickAskSettings(getSettings()?.quickAsk).toolConcurrency }),
     getContextBudget = () => null,
   } = options;
 
   const {
-    requestCapacity, effortPlan, anchoredEffort,
+    requestCapacity, requestSupportsImages, effortPlan, anchoredEffort,
     searchEnabled, availableReasoningEfforts, reasoningEffort, nextSearchRoute, validateSearchForSend,
-    renderTurnInput, modelItems, wireItems, usableCompaction, currentSurface, compactionHistory,
-    trackedPaths, trackedFileReferences, buildBody, materializeImages, imageFailure, streamHistory, buildModelBody,
+    renderTurnInput, modelItems, wireItems, usableCompaction, currentSurface, compactionHistory, compactionRange,
+    trackedPaths, trackedFileReferences, pdfReferences, buildBody, materializeImages, imageFailure, streamHistory, buildModelBody,
     resolveApiKey, validateForSend, committedPrice, pricePendingRequest,
   } = createConversationRequests({
     sessionStore, trackerFor, environment, getSettings, stateFor, pushProjection, SESSION_RELOAD,
@@ -63,13 +66,13 @@ function createConversation(options) {
   const { compactSession, closeInterruptedCompaction } = createConversationCompaction({
     sessionStore, trackerFor, isEnabled, environment, getSettings, policy, stateFor, pushProjection,
     requestCapacity, anchoredEffort, modelItems, wireItems, usableCompaction, currentSurface,
-    compactionHistory, trackedPaths, trackedFileReferences, buildBody, materializeImages,
+    compactionHistory, compactionRange, trackedPaths, trackedFileReferences, pdfReferences, buildBody, materializeImages,
     imageFailure, streamHistory, resolveApiKey,
   });
   const { runAttempt, processProjection, settleToolActivities, finishTurn } = createConversationTurn({
     sessionStore, trackerFor, isEnabled, environment, getSettings, policy, idleTimeoutMs,
     toolExecutor, getContextBudget, pushProjection,
-    requestCapacity, renderTurnInput, imageFailure, streamHistory, buildModelBody, resolveApiKey,
+    requestCapacity, renderTurnInput, currentSurface, imageFailure, streamHistory, buildModelBody, resolveApiKey,
   });
 
   // Draft controls stay in memory. Their request/post-send state is committed
@@ -210,6 +213,7 @@ function createConversation(options) {
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
     const controller = createAbortController(environment.network);
     state.requestCapacity = validation.settings.contextWindowTokens;
+    state.requestSupportsImages = requestSupportsImages(state);
     state.preparing = true;
     state.manualCompacting = true;
     state.imageTurn = createImageTurn();
@@ -226,6 +230,7 @@ function createConversation(options) {
     finally {
       state.imageTurn = undefined;
       state.requestCapacity = undefined;
+      state.requestSupportsImages = undefined;
       state.preparing = false;
       state.manualCompacting = false;
       state.activeController = null;
@@ -234,20 +239,23 @@ function createConversation(options) {
   }
 
   function pushProjection(state, projection) {
+    // Images dropped before a turn is recorded belong to it, see turn/started.
+    if (projection.kind === "images") state.preflightRemoved += removedPageImages(projection.changes);
     publishers.get(state.sessionId)?.push(projection);
   }
 
   // One user turn: durable pending state, then the streamed attempt.
-  async function send(sessionId, question, { signal = null, reservation = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], editDraft = null, explorations = [] } = {}) {
+  async function send(sessionId, question, { signal = null, reservation = null, additions = null, webSearch = undefined, webSearchRevision = undefined, reasoning = undefined, rendererVersion = RENDERER_VERSION, images = [], pdfs = [], editDraft = null, explorations = [] } = {}) {
     const state = stateFor(sessionId);
     if (state.readOnly) return { status: "read-only", accepted: false };
     if (reservation && state.staging === reservation) reservation.consumed = true;
     if (reservation?.controller.signal.aborted) return { status: "stopped", accepted: false };
     // Unaccepted transfers are draft-only. The accepted canonical input holds
     // everything needed to restore them if the user later withdraws this turn.
-    if (editDraft?.pending?.explorations) {
-      const { explorations: _pendingExplorations, ...pending } = editDraft.pending;
-      editDraft = { ...editDraft, pending };
+    if (editDraft?.pending?.explorations || editDraft?.pending?.pdfs || editDraft?.pdfs) {
+      const { pdfs: _pdfs, ...draft } = editDraft;
+      const { explorations: _pendingExplorations, pdfs: _pendingPdfs, ...pending } = draft.pending ?? {};
+      editDraft = { ...draft, pending };
     }
     // All asynchronous phases resolve only their owning session's tracker.
     if (!isEnabled()) return { status: "disabled" };
@@ -266,6 +274,9 @@ function createConversation(options) {
     rendererVersion = RENDERER_VERSION;
     const validation = validateForSend(state);
     if (!validation.valid) return { status: "invalid", errors: validation.errors };
+
+    const includeImages = requestSupportsImages(state);
+    if (images.length && !includeImages) return { status: "failed", accepted: false, error: { code: "IMAGE_UNSUPPORTED" } };
 
     const effort = reasoning == null ? reasoningEffort(sessionId) : normalizeReasoningEffort(reasoning, availableReasoningEfforts(sessionId));
     state.requestEffort = effort;
@@ -288,16 +299,20 @@ function createConversation(options) {
     externalSignal?.addEventListener?.("abort", abort, { once: true });
     if (externalSignal?.aborted) abort();
     state.requestCapacity = validation.settings.contextWindowTokens;
+    state.requestSupportsImages = includeImages;
     state.preparing = true;
     state.activeController = controller;
     const prepareAndRun = async () => {
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
       const turnId = `turn-${environment.scheduler.now?.() ?? Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      if (reservation) reservation.turnId = turnId;
       let paths, preparedImages;
       try {
         paths = normalizeImagePaths(images);
         preparedImages = paths.length ? await environment.images.readForSend(paths) : [];
-        state.imageTurn = createImageTurn(turnId, preparedImages);
+        pdfs = orderedPdfs(pdfs, includeImages);
+        const pages = pdfImages(pdfs).map(entry => entry.image);
+        state.imageTurn = createImageTurn(turnId, preparedImages, pages);
       } catch (error) {
         if (controller.signal.aborted) return { status: "stopped", accepted: false };
         return { status: "failed", accepted: false, error: { code: error.code ?? "IMAGE_MISSING", path: error.path, message: error.message } };
@@ -306,23 +321,27 @@ function createConversation(options) {
         ? await trackerFor(sessionId).mutationsForSend() : []);
       const selectionSources = new Map();
       for (const mutation of capturedAdditions) {
-        if (mutation.kind !== 'selection' || Number.isInteger(mutation.startUnit) || selectionSources.has(mutation.path)) continue;
+        if (mutation.kind !== 'selection' || mutation.page != null || Number.isInteger(mutation.startUnit) || selectionSources.has(mutation.path)) continue;
         try { selectionSources.set(mutation.path, await environment.vault?.readText?.(mutation.path)); }
         catch { selectionSources.set(mutation.path, null); }
       }
       const stagedAdditions = withSelectionUnits(capturedAdditions, path => selectionSources.get(path));
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
       if (!isEnabled()) return { status: "disabled" };
-      const preflight = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, images: preparedImages, explorations });
+      state.preflightRemoved = 0;
+      const preflight = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, images: preparedImages, explorations, pdfs });
+      const removedPdfPages = state.preflightRemoved;
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
       if (!isEnabled()) return { status: "disabled" };
       if (preflight.blocked) return preflight;
-      const turn = { turnId, config: { ...state.config, contextWindowTokens: state.requestCapacity }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
-      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: turn.config, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion }, { upgradeGuard: state.upgradeGuard });
+      const turn = { turnId, config: { ...state.config, contextWindowTokens: state.requestCapacity }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, pdfs, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
+      state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: turn.config, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), ...(pdfs.length ? { pdfs: pdfs.map(pdfSummary) } : {}), ...(removedPdfPages && { removedPdfPages }), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion }, { upgradeGuard: state.upgradeGuard });
+      trackerFor(sessionId).stagePdfs?.(pdfs);
       state.usage = createTurnUsage();
       state.usageSamples = [];
       state.pendingMutations = stagedAdditions;
       state.upgradeGuard = null;
+      if (pdfs.length) turn.pdfDetails = pdfs.map(pdfDetails);
       state.turn = turn;
       state.contextProjection.beginTurn(stagedAdditions, rendererVersion);
       turn.startedAt = state.editableTurn?.at;
@@ -351,7 +370,7 @@ function createConversation(options) {
         }
         // Include the checkpoint, file references AND the pending question
         // and additions. Never send an oversized request after shrinking history.
-        const after = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, allowCompaction: false, images: preparedImages, explorations });
+        const after = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, allowCompaction: false, images: preparedImages, explorations, pdfs });
         if (controller.signal.aborted || !isEnabled()) return await finishTurn(state, turn, "stopped");
         if (after.blocked) return await finishTurn(state, turn, "failed", { error: after.error });
       }
@@ -372,16 +391,21 @@ function createConversation(options) {
       if (controller.signal.aborted && state.turn?.controller !== controller) return { status: "stopped", accepted: false };
       throw error;
     } finally {
+      if (state.turn?.toolQuestion) {
+        await state.turn.toolQuestion.state.pdfTools?.release();
+        delete state.turn.toolQuestion;
+      }
       state.task = null;
-      if (state.turn?.toolQuestion) delete state.turn.toolQuestion.state.imageTurn;
       state.imageTurn = undefined;
       state.requestCapacity = undefined;
+      state.requestSupportsImages = undefined;
       state.preparing = false;
       state.activeController = null;
       externalSignal?.removeEventListener?.("abort", abort);
       if (state.turn?.controller === controller) {
         state.turn.controller = null;
         state.turn.images = [];
+        delete state.turn.pdfs;
         if (state.turn.status === "running") state.turn.status = "interrupted";
       }
       if (state.turn?.status === 'interrupted') await settleToolActivities(state, state.turn, 'interrupted');
@@ -473,10 +497,13 @@ function createConversation(options) {
       restoredDraft: state.restoredDraft ?? null,
       turnConfig: state.turn?.config ?? state.config,
       stagedEntry: state.staging?.stagedEntry ?? null,
+      // The turn that entry becomes; `turnId` is still the last one until then.
+      stagedTurnId: state.staging?.turnId ?? null,
       status: (state.staging && !state.staging.consumed) || state.preparing ? "running" : state.turn?.status ?? "idle",
       text: state.turn?.text ?? "",
       reasoning: state.turn?.reasoning ?? "",
       turnId: state.turn?.turnId,
+      ...(state.turn?.pdfDetails && { pdfs: state.turn.pdfDetails }),
       ...(state.turn ? processProjection(state.turn) : {}),
       error: state.turn?.error ?? null,
       responseId: state.turn?.responseId ?? null,
@@ -505,6 +532,7 @@ function createConversation(options) {
     const reservation = {
       done: new Promise(resolve => { finish = resolve; }),
       capacity: requestCapacity(state),
+      supportsImages: requestSupportsImages(state),
       consumed: false,
       stagedEntry: null,
       controller: createAbortController(environment.network),
@@ -542,11 +570,12 @@ function createConversation(options) {
       return { status: "committed", draft: action.payload.draft ?? null };
     } catch (error) {
       if (committed) state.reloadRequired = true;
-      if (!committed && error.message === "HISTORY_INCOMPATIBLE" && error.turnId != null) {
+      if (!committed && ["HISTORY_INCOMPATIBLE", "HISTORY_HAS_IMAGES"].includes(error.message)) {
+        if (error.turnId == null) return { status: "failed", error: { code: error.message } };
         const turnNumber = records.filter(r => r.kind === "turn/started").findIndex(r => r.payload.turnId === error.turnId) + 1;
-        return { status: "failed", error: { code: "HISTORY_INCOMPATIBLE", turnId: error.turnId, turnNumber } };
+        return { status: "failed", error: { code: error.message, turnId: error.turnId, turnNumber } };
       }
-      return { status: "failed", error: { code: committed ? "SESSION_RELOAD" : error.message === "HISTORY_INCOMPATIBLE" ? "HISTORY_INCOMPATIBLE" : "SESSION_EDIT" } };
+      return { status: "failed", error: { code: committed ? "SESSION_RELOAD" : "SESSION_EDIT" } };
     } finally { state.editing = false; }
   }
 
@@ -557,6 +586,12 @@ function createConversation(options) {
       const switching = (config.protocol ?? "responses") !== (state.config.protocol ?? "responses");
       if (sameProtocol && switching) throw new Error("HISTORY_INCOMPATIBLE");
       const portable = changedConnection(state.config, config);
+      if ((portable || config.providerProfileId !== state.config.providerProfileId) && !sessionSupportsImages(config, getSettings()?.quickAsk)) {
+        // A provider-specific checkpoint may no longer apply on the target.
+        const items = usableCompaction(state, config) ? state.compactedItems : state.items;
+        const first = items.find(state.imageHistory.hasImages);
+        if (first) throw Object.assign(new Error("HISTORY_HAS_IMAGES"), { turnId: state.itemOrigins.get(first).turnId });
+      }
       if (portable) {
         // Only a same-protocol edit can leave a legacy log writable by 1.1.x,
         // which checks call IDs across the entire history.
@@ -577,8 +612,15 @@ function createConversation(options) {
       const input = parsed.records.find(record => record.seq > turn.seq && record.kind === "item/input");
       const explorations = input ? acceptedExplorations(input.payload).map(({ index, ...transfer }) => transfer) : [];
       const draft = turn.payload.editDraft;
-      return { kind: "session/withdrawn", payload: { turnId: turn.payload.turnId,
-        draft: explorations.length ? { ...draft, pending: { ...draft.pending, explorations } } : draft } };
+      // Recorded paths are those of the time; later renames move them.
+      const renames = parsed.records.filter(record => record.kind === "context/file-renamed" && record.seq > turn.seq);
+      const pdfs = (input?.payload.pdfs?.map(pdfDetails) ?? turn.payload.pdfs)?.map(pdf => ({ ...pdf,
+        path: renames.reduce((path, { payload }) => payload.oldPath === path ? payload.newPath : path, pdf.path) }));
+      const pending = { ...draft.pending, ...(explorations.length && { explorations }), ...(pdfs && { pdfs }) };
+      for (const { payload } of renames) {
+        pending.selections = renamePdfSelections(pending.selections, payload.oldPath, payload.newPath);
+      }
+      return { kind: "session/withdrawn", payload: { turnId: turn.payload.turnId, draft: { ...draft, pending } } };
     });
   }
 

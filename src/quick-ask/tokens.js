@@ -68,6 +68,7 @@ function priceProspectiveRequest({
   instructions = "",
   tools = [],
   items = [],
+  pdfImageTokens = 0,
   additions = [],
   question = "",
   reserveTokens = 0,
@@ -75,7 +76,7 @@ function priceProspectiveRequest({
   const components = {
     instructions: estimateInstructions(instructions),
     tools: estimateItems(tools),
-    history: estimateItems(items),
+    history: estimateItems(items) + pdfImageTokens,
     additions: estimateItems(additions),
     question: estimateText(question),
     reserve: reserveTokens,

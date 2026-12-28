@@ -1,4 +1,4 @@
-const { sanitizeHTMLToDom, AbstractInputSuggest, Component, Keymap, MarkdownView, MarkdownRenderer, Modal, Notice, Platform, TFile, Menu, normalizePath, parseLinktext, prepareFuzzySearch, renderMatches, requestUrl, setIcon, setTooltip } = require("obsidian");
+const { sanitizeHTMLToDom, AbstractInputSuggest, Component, Keymap, MarkdownView, MarkdownRenderer, Modal, Notice, Platform, TFile, Menu, loadMathJax, loadPdfJs, normalizePath, parseLinktext, prepareFuzzySearch, renderMatches, requestUrl, setIcon, setTooltip } = require("obsidian");
 const { t } = require("./i18n");
 const { createImageViewer } = require("./image-viewer");
 const { createDiagramPreview } = require("./diagram-preview");
@@ -47,7 +47,7 @@ function createRoleResolver(configDirectory) {
     const dot = name.lastIndexOf(".");
     if (dot <= 0) return null;
     const extension = name.slice(dot + 1).toLowerCase();
-    return MARKDOWN_EXTENSIONS.has(extension) ? "markdown" : imageMime(path) ? "image" : null;
+    return MARKDOWN_EXTENSIONS.has(extension) ? "markdown" : extension === "pdf" ? "pdf" : imageMime(path) ? "image" : null;
   };
 }
 
@@ -199,6 +199,30 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         const { Buffer } = hostRequire("node:buffer");
         return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
       },
+    }),
+
+    pdfSelections: require("./pdf-selections").createPdfSelections({
+      workspace, metadataCache: plugin.app.metadataCache, parseLinktext, resolveRole,
+      openLink: (link, event) => internalLinks.open(link, "", Keymap.isModEvent(event)),
+    }),
+
+    pdfs: require("./pdf-files").createPdfFiles({
+      loadPdfJs,
+      async loadMathJax() {
+        await loadMathJax();
+        return globalThis.MathJax;
+      },
+      createSearchWorker(source) {
+        const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+        try { return new Worker(url, { name: "quick-ask-pdf-search" }); }
+        finally { URL.revokeObjectURL(url); }
+      },
+      readBinary(path) {
+        const file = fileOf(path);
+        return file?.path === path && !isInsideConfigDirectory(file.path, configDirectory) ? vault.readBinary(file) : null;
+      },
+      createCanvas: () => (ownerWindow() ?? globalThis).document.createElement("canvas"),
+      storeImage: (path, data) => environment.images.storePdfImage(path, data),
     }),
 
     pluginData: {
@@ -362,10 +386,10 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       setTooltip(element, tooltip, options) {
         setTooltip(element, tooltip, options);
       },
-      selectionPreview(element, selection, owner) {
+      selectionPreview(element, selection, owner, pages) {
         let cleanups = selectionCleanups.get(owner);
         if (!cleanups) { cleanups = new Set(); selectionCleanups.set(owner, cleanups); }
-        cleanups.add(selectionHover.bind(element, selection));
+        cleanups.add(selectionHover.bind(element, selection, pages));
       },
       observeStatusBarInset(element) {
         const dispose = observeStatusBarInset(element, listener => {
@@ -671,6 +695,17 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
           internalLinks.hover(event, anchor, path, sourcePath ?? "", hoverParent);
         });
         return anchor;
+      },
+      // Obsidian's page preview for text that is not a link.
+      hoverPreview(element, linktext, previewOwner) {
+        element.addEventListener("mouseover", event => {
+          let hoverParent = hoverParents.get(previewOwner);
+          if (!hoverParent) {
+            hoverParent = { hoverPopover: null };
+            hoverParents.set(previewOwner, hoverParent);
+          }
+          internalLinks.hover(event, element, linktext, "", hoverParent);
+        });
       },
       notice(message) {
         new Notice(message);

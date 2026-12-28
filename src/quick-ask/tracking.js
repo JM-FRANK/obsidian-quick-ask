@@ -11,6 +11,7 @@
 
 const { createTwoFilesPatch } = require("diff");
 const { resolveSelectionPosition } = require('./selection-position');
+const { pdfSelection } = require('./pdf-input');
 const { acceptedExplorations } = require('./selection-transfer');
 
 // The fifth effective change refreshes the complete original text.
@@ -674,6 +675,34 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
   const selections = [];
   const lifecycle = [];
   const allowlisted = new Set();
+  // PDF grants survive detachment like note grants. They have no text baseline and
+  // never grant the Markdown or image tools access to a path.
+  const pdfAllowlisted = new Set();
+  const pdfPaths = new Map();
+  const pdfSources = new WeakMap();
+  // PDFs of the question on its way: the path each was read from -> where its
+  // file is now. A rename in between still lands the accepted PDF there.
+  const sendingPdfs = new Map();
+  function stagePdfs(pdfs) {
+    sendingPdfs.clear();
+    for (const { path } of pdfs) sendingPdfs.set(path, path);
+  }
+  function acceptPdfs(pdfs) {
+    for (const pdf of pdfs) {
+      const path = sendingPdfs.get(pdf.path) ?? pdf.path;
+      sendingPdfs.delete(pdf.path);
+      pdfAllowlisted.add(path);
+      // The first addition decides whether follow-ups may pick pages.
+      if (!pdfPaths.has(path)) pdfPaths.set(path, { path, totalPages: pdf.totalPages, long: pdf.content !== 'full' });
+      pdfSources.set(pdf, pdfPaths.get(path));
+    }
+  }
+  function detachPdf(path) {
+    const source = pdfPaths.get(path);
+    if (!source) return false;
+    source.path = null;
+    return pdfPaths.delete(path);
+  }
   const transferred = new Set();
   // Paths the user removed or that left the Vault while a request carrying them
   // could still be in flight. Their content may already be canonical Context,
@@ -787,6 +816,17 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     if (index >= 0) lifecycle.splice(index, 1);
   }
 
+  // A failed question goes again as it was, except for renames and deletions.
+  // The queue is what the model has not been told by now, in order: another
+  // question may have delivered some since, and new ones may have come.
+  function mutationsForRetry(additions) {
+    const queued = mutation => mutation.kind === "renamed" || mutation.kind === "deleted";
+    const at = additions.findIndex(queued);
+    const kept = additions.filter(mutation => !queued(mutation));
+    kept.splice(at < 0 ? kept.length : at, 0, ...lifecycle.map(mutation => ({ ...mutation })));
+    return kept;
+  }
+
   // The staged Context Selections that belong to one file, in drag order.
   function pendingSelectionsFor(path) {
     const pending = [];
@@ -836,19 +876,21 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     return { path: normalized, staged: true };
   }
 
-  // Stage one dragged Context Selection. The containing file's complete content
-  // travels with the next question, so a selection from a file that is not
-  // tracked yet also stages that file.
-  function stageSelection({ path, from, to, text, startLine = null, startColumn = null, startUnit = null } = {}) {
+  // A note stages its source here. PDFs travel through the attachment rows
+  // and never acquire a text baseline.
+  function stageSelection({ path, from, to, text, page, endPage, startLine = null, startColumn = null, startUnit = null } = {}) {
     const normalized = normalizePath(path);
     if (normalized === null) return { path, staged: false, reason: "path" };
-    if (!isMarkdown(normalized)) return { path: normalized, staged: false, reason: "role" };
+    if (page != null ? capability.resolveRole?.(normalized) !== "pdf" : !isMarkdown(normalized)) {
+      return { path: normalized, staged: false, reason: "role" };
+    }
     const selected = typeof text === "string" ? text : "";
     if (selected.length === 0) return { path: normalized, staged: false, reason: "empty" };
-    ensureRecord(normalized, "stage");
+    if (page == null) ensureRecord(normalized, "stage");
     const id = `selection-${nextSelectionId}`;
     nextSelectionId += 1;
-    selections.push({ id, path: normalized, from, to, text: selected, startLine, startColumn, startUnit });
+    if (page != null) selections.push({ id, ...pdfSelection({ path: normalized, text, page, endPage }) });
+    else selections.push({ id, path: normalized, from, to, text: selected, startLine, startColumn, startUnit });
     return { path: normalized, staged: true, id };
   }
 
@@ -860,7 +902,8 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     const normalized = normalizePath(path);
     if (normalized === null) return false;
     const record = files.get(normalized);
-    const sent = allowlisted.has(normalized) || record?.tracked === true;
+    const sent = detachPdf(normalized) || pdfAllowlisted.has(normalized) || allowlisted.has(normalized) || record?.tracked === true
+      || [...pdfAllowlisted].some(from => redirects.get(from) === normalized);
     if (!record && !sent) return false;
     if (record && !sent) dropSelectionsFor(normalized);
     files.delete(normalized);
@@ -878,7 +921,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     const normalized = normalizePath(path);
     if (normalized === null) return false;
     const record = files.get(normalized);
-    const sent = allowlisted.has(normalized) || record?.tracked === true;
+    const sent = detachPdf(normalized) || pdfAllowlisted.has(normalized) || allowlisted.has(normalized) || record?.tracked === true;
     if (!record && !sent) return false;
     files.delete(normalized);
     dropReferencesFor(normalized);
@@ -899,9 +942,26 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     const to = normalizePath(newPath);
     if (from === null || to === null) return false;
     const record = files.get(from);
-    const sent = allowlisted.has(from) || record?.tracked === true;
-    if (!record && !sent) return false;
-    if (!isMarkdown(to)) return deletedFile(from);
+    const pdf = pdfPaths.get(from);
+    let onItsWay = false;
+    for (const [read, current] of sendingPdfs) {
+      if (current !== from) continue;
+      sendingPdfs.set(read, to);
+      onItsWay = true;
+    }
+    const sentPdf = Boolean(pdf) || pdfAllowlisted.has(from);
+    const sent = sentPdf || allowlisted.has(from) || record?.tracked === true;
+    if (!record && !sent) {
+      // Recorded, so a replay lands the PDF at the same path.
+      if (onItsWay) emit({ kind: "context/file-renamed", oldPath: from, newPath: to });
+      return onItsWay;
+    }
+    if (sentPdf ? !/\.pdf$/i.test(to) : !isMarkdown(to)) return deletedFile(from);
+    if (pdf) {
+      pdfPaths.delete(from);
+      pdf.path = to;
+      pdfPaths.set(to, pdf);
+    }
     // Any earlier redirect now points at the newest path, and the new path is
     // never itself stale.
     for (const [key, value] of redirects) {
@@ -914,11 +974,11 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
       record.path = to;
       files.set(to, record);
       refreshStatus(record);
-      for (const selection of selections) {
-        if (selection.path === from) selection.path = to;
-      }
       const reference = references.indexOf(from);
       if (reference >= 0) references[reference] = to;
+    }
+    for (const selection of selections) {
+      if (selection.path === from) selection.path = to;
     }
     if (sent) {
       queueLifecycle({ kind: "renamed", oldPath: from, newPath: to });
@@ -1088,7 +1148,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
       mutations.push({
         kind: "selection",
         ...selection,
-        ...resolveSelectionPosition(raw, selection),
+        ...(selection.page == null && resolveSelectionPosition(raw, selection)),
       });
     }
     pendingSend = mutations;
@@ -1140,6 +1200,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
         }
         emit({ kind: "context/file-diff", path: mutation.path, diff: mutation.diff });
       } else if (mutation.kind === "renamed") {
+        if (pdfAllowlisted.delete(mutation.oldPath)) pdfAllowlisted.add(mutation.newPath);
         if (allowlisted.has(mutation.oldPath)) {
           allowlisted.delete(mutation.oldPath);
           if (transferred.delete(mutation.oldPath) && !allowlisted.has(mutation.newPath)) transferred.add(mutation.newPath);
@@ -1155,7 +1216,8 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
       } else if (mutation.kind === "selection") {
         const index = selections.findIndex((selection) => selection.id === mutation.id);
         if (index >= 0) selections.splice(index, 1);
-        emit({
+        if (mutation.page != null) emit({ kind: "context/selection-added", ...pdfSelection(mutation) });
+        else emit({
           kind: "context/selection-added",
           path: mutation.path,
           from: mutation.from,
@@ -1201,6 +1263,8 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
       try {
         files.clear();
         allowlisted.clear();
+        pdfPaths.clear();
+        pdfAllowlisted.clear();
         transferred.clear();
         removedPaths.clear();
         redirects.clear();
@@ -1210,11 +1274,13 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
         nextOrder = 0;
         nextSelectionId = 0;
         pendingSend = null;
+        sendingPdfs.clear();
         const turns = new Map();
         for (const record of records) {
           const payload = record.payload ?? {};
           if (record.kind === "turn/started") {
             turns.set(payload.turnId, payload.additions ?? []);
+            stagePdfs(payload.pdfs ?? []);
             // Explicit re-addition starts a new tracking lifetime. Preserve
             // removals occurring later, while this accepted input is in flight.
             for (const mutation of payload.additions ?? []) {
@@ -1223,6 +1289,7 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
           }
           else if (record.kind === "turn/accepted") acceptTurn(turns.get(payload.turnId) ?? []);
           else if (record.kind === "item/input") {
+            if (payload.pdfs) acceptPdfs(payload.pdfs);
             for (const transfer of acceptedExplorations(payload)) {
               if (transfer.path) authorizeExploration(transfer.path);
             }
@@ -1258,6 +1325,12 @@ function createContextTracker({ vault, scheduler, onEvent } = {}) {
     authorizeExploration: writable(authorizeExploration),
     applyFullFileResult: writable(applyFullFileResult),
     mutationsForSend: writable(mutationsForSend),
+    mutationsForRetry,
+    stagePdfs: writable(stagePdfs),
+    acceptPdfs: writable(acceptPdfs),
+    pdfPath: pdf => pdfSources.get(pdf)?.path,
+    pdfAllowlist: () => [...pdfAllowlisted],
+    attachedPdfs: () => [...pdfPaths.values()].map(pdf => ({ ...pdf })),
     acceptTurn: writable(acceptTurn),
     rejectTurn: writable(rejectTurn),
     allowlist,

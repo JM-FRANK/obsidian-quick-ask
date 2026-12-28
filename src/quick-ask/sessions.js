@@ -1,5 +1,6 @@
 const { sessionConfigSnapshot } = require("./settings");
-const { ANTHROPIC_MESSAGES, RETAINED_IMAGES, declaresImages, NEUTRAL_HISTORY, declaration, declaresNeutral,
+const { pdfImages } = require('./pdf-input');
+const { PDF_INPUT, declaresPdfs, ANTHROPIC_MESSAGES, RETAINED_IMAGES, declaresImages, NEUTRAL_HISTORY, declaration, declaresNeutral,
   MIXED_PROTOCOLS, declaresMixed, sessionViews, encodeAppend, sessionConfig, snapshotRecord, sourceConfig } = require("./session-format");
 
 // Durable Quick Ask session storage: one append-only JSONL log per session plus
@@ -33,7 +34,7 @@ function isSupportedSession(parsed) {
     [expected, sessionSchemaVersion(config, true)].includes(parsed.version ?? schemaVersion ?? 1);
 }
 // Feature declarations apply to the entire physical log, including withdrawn turns.
-const SUPPORTED_FEATURES = new Set([NEUTRAL_HISTORY, RETAINED_IMAGES, ANTHROPIC_MESSAGES, MIXED_PROTOCOLS]);
+const SUPPORTED_FEATURES = new Set([NEUTRAL_HISTORY, PDF_INPUT, RETAINED_IMAGES, ANTHROPIC_MESSAGES, MIXED_PROTOCOLS]);
 function unknownFeatures(records = []) {
   const unknown = [];
   for (const { kind, payload } of records) {
@@ -448,9 +449,12 @@ class QuickAskSessionStore {
       // cannot authorize upgrading a legacy file restored in its place.
       if (starting && (parsed.running || (upgrade && upgradeGuard === null) || (upgradeGuard && (neutral ||
           upgradeGuard.version !== await legacyVersion(parsed.validText))))) throw changed();
-      const declareImages = (kind === "session/images" || payload?.retainedImages) && !parsed.records.some(declaresImages);
+      const declareImages = (kind === "session/images" || payload?.retainedImages ||
+        (["item/input", "item/output"].includes(kind) && payload?.pdfs && pdfImages(payload.pdfs).length)) && !parsed.records.some(declaresImages);
       const prefix = [];
       if (upgrade) prefix.push(declaration(parsed.nextSeq, timestamp));
+      if (starting && payload?.pdfs && !parsed.records.some(declaresPdfs))
+        prefix.push(declaration(parsed.nextSeq + prefix.length, timestamp, PDF_INPUT));
       if (declareImages) prefix.push(declaration(parsed.nextSeq + prefix.length, timestamp, RETAINED_IMAGES));
       const next = snapshotRecord({ seq: parsed.nextSeq + prefix.length, at: timestamp, kind, payload: payload ?? {} });
       const { record, replay } = encodeAppend(parsed.header, [...parsed.records, ...prefix], next, expectedConfig);

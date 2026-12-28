@@ -87,6 +87,39 @@ function anthropicParameters(model, effort, cap) {
   return { max_tokens: maxTokens, thinking: { type: 'adaptive', display: 'summarized' }, output_config: { effort } };
 }
 
+function modelId(model) {
+  return model?.replace(/-\d{4}-\d{2}-\d{2}$/, '');
+}
+
+function shrinksImages(model) {
+  return modelId(model) === 'deepseek-flash';
+}
+
+// A dated snapshot inherits its base model's input modalities. Relays use
+// both dots and hyphens between version digits, and often drop "-preview".
+const IMAGE_MODELS = [
+  /^gpt-6-(astra|sol|luna|cyber|1-(sol|terra)|2-(sol|astra)|3-astra)$/,
+  /^gpt-5(-(mini|nano|pro|codex|chat-latest))?$/,
+  /^gpt-5-1(-(codex(-max|-mini)?|chat-latest))?$/,
+  /^gpt-5-2(-(pro|codex|chat-latest))?$/,
+  /^gpt-5-3-(codex|chat-latest)$/,
+  /^gpt-5-4(-(pro|mini|nano))?$/,
+  /^gpt-5-5(-pro)?$/,
+  /^gpt-5-6-(sol|terra|luna|cyber)$/,
+  /^gpt-(4-1(-(mini|nano))?|4o(-mini)?|4-turbo)$/,
+  /^o([13](-pro)?|4-mini)$/,
+  /^claude-((fable|mythos)-5(-[12])?|mythos-preview|opus-(5(-[56])?|4-[5-8])|sonnet-(5(-[56])?|4-6)|haiku-(5-5|4-5))$/,
+  /^gemini-(2-0-flash(-lite)?|2-5-(pro|flash(-lite)?)|3-(flash|pro)(-preview)?|3-1-(pro(-preview)?|flash-lite)|3-5-flash(-lite)?|3-[68]-flash|4-(carbon|neon)|helium)$/,
+  /^deepseek-(flash|v4-flash(-vision-exp)?)$/,
+];
+
+function supportsImages(model, choice) {
+  if (typeof choice === 'boolean') return choice;
+  const id = (model ?? '').toLowerCase().replace(/^[^/]+\//, '').replace(/-(\d{8}|\d{4}-\d{2}-\d{2})$/, '')
+    .replace(/(\d)\.(?=\d)/g, '$1-');
+  return IMAGE_MODELS.some(pattern => pattern.test(id));
+}
+
 function knownModel(config) {
   if (config?.protocol === 'anthropic-messages' && isOfficialAnthropic(config.baseUrl)) {
     const { required, noXhigh } = anthropicModel(config.model);
@@ -94,7 +127,7 @@ function knownModel(config) {
       !(required && level === 'none' || noXhigh && level === 'xhigh')) };
   }
   const provider = officialProvider(config);
-  const model = config?.model?.replace(/-\d{4}-\d{2}-\d{2}$/, '');
+  const model = modelId(config?.model);
   return provider?.models?.includes(model) ? provider : null;
 }
 
@@ -240,6 +273,6 @@ function geminiChatUsage(usage) {
 
 module.exports = {
   BASE_URL_PRESETS, anthropicParameters, isOfficialAnthropic, knownModel, isOfficialOpenAI, generationBody, supportsEffortUpdates, usesOfficialCompaction, serverSearch, cachedInputTokens, cacheWriteUsage,
-  inputUsage, outputUsage, reasoningUsage, totalUsage, geminiChatUsage,
+  inputUsage, outputUsage, reasoningUsage, totalUsage, geminiChatUsage, shrinksImages, supportsImages,
   chatCompat, responsesCompat, chatHistoryItem, chatSearchFields, geminiThinkingConfig: providers.google.thinkingConfig,
 };

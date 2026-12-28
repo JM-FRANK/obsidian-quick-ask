@@ -58,8 +58,8 @@ test('document image tool fails on the missing exact image instead of reading a 
       } },
     });
     const call = { name: 'get-image', arguments: { sourcePath, path: `${prefix}attachments/pic01.png` } };
-    const begin = () => executor.createQuestionState({ allowlist: [sourcePath] });
-    const denied = await executor.executeCall(call, { question: executor.createQuestionState() });
+    const begin = () => executor.createQuestionState({ model: 'gpt-5', allowlist: [sourcePath] });
+    const denied = await executor.executeCall(call, { question: executor.createQuestionState({ model: 'gpt-5' }) });
     assert.equal(denied.ok, false); assert.deepEqual(textReads, []); assert.deepEqual(reads, []);
     const success = await executor.executeCall(call, { question: begin() });
     assert.deepEqual(success.imagePaths, ['file01/file11/attachments/pic01.png']);
@@ -76,7 +76,7 @@ test('only linked images inherit document permission; successful paths can be re
   let text = '![[./a.png]]';
   const reads = [];
   const executor = createToolExecutor({ vault: { readText: async () => text }, images: { readForSend: async ([path]) => { reads.push(path); return [{ path }]; } } });
-  const question = executor.createQuestionState({ allowlist: [sourcePath], callLimit: 6 });
+  const question = executor.createQuestionState({ model: 'gpt-5', allowlist: [sourcePath], callLimit: 6 });
   const run = args => executor.executeCall({ name: 'get-image', arguments: args }, { question });
   assert.equal((await run({ sourcePath, path: './secret.png' })).ok, false);
   assert.equal((await run({ sourcePath, path: './a.png' })).ok, true);

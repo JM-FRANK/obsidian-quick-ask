@@ -4,6 +4,7 @@ const { normalizeSearchSettings } = require("./web-search");
 const { DEFAULT_LANGUAGE, LANGUAGES, t } = require("./i18n");
 const { DEFAULT_CONTEXT_WINDOW_TOKENS, CONNECTION_FIELDS, normalizeProviderProfiles, providerValues, providerPatch, activeProvider, selectedModel, providerForConnection } = require('./provider-profiles');
 const { REASONING_LEVELS } = require("./reasoning");
+const { supportsImages } = require('./provider-compat');
 const DISPLAY_FIELDS = {
   fontSize: { default: 14, min: 12, max: 24, step: 1 },
   lineHeight: { default: 1.5, min: 1.2, max: 2, step: 0.1 },
@@ -261,6 +262,13 @@ function sessionContextWindow(config, quickAsk) {
   return normalizeQuickAskSettings(quickAsk).contextWindowTokens;
 }
 
+// Image support is never part of the session snapshot. A missing or ambiguous
+// connection leaves only the name-based default.
+function sessionSupportsImages(config, quickAsk) {
+  const model = providerForConnection(config, quickAsk)?.models.find(item => item.id === config.model);
+  return supportsImages(config?.model, model?.supportsImages);
+}
+
 function sessionConfigSnapshot(settings, { createdAt } = {}) {
   const values = normalizeQuickAskSettings(settings);
   const provider = activeProvider(values);
@@ -340,6 +348,7 @@ module.exports = {
   validateQuickAskSettings,
   sessionConfigSnapshot,
   sessionContextWindow,
+  sessionSupportsImages,
   redactQuickAskSettings,
 };
 

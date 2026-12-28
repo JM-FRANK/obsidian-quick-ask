@@ -1,7 +1,8 @@
 // quick-ask-suite: portable
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { normalizeQuickAskSettings, applyQuickAskPatch, sessionConfigSnapshot, sessionContextWindow, redactQuickAskSettings } = require('../src/quick-ask/settings');
+const { t } = require('../src/quick-ask/i18n');
+const { normalizeQuickAskSettings, applyQuickAskPatch, sessionConfigSnapshot, sessionContextWindow, sessionSupportsImages, redactQuickAskSettings } = require('../src/quick-ask/settings');
 const { activeProvider, selectedModel } = require('../src/quick-ask/provider-profiles');
 const { discoverModels, createProviderManager } = require('../src/quick-ask/model-discovery');
 const { QuickAskSettings } = require('../release/quick-ask/settings-store');
@@ -33,7 +34,7 @@ test('legacy connection migrates once without losing blank capacity, protocol, k
   const saved = normalizeQuickAskSettings(input), profile = activeProvider(saved);
   assert.equal(profile.baseUrl, 'https://one.test/v1');
   assert.equal(profile.secretId, 'named');
-  assert.deepEqual(selectedModel(profile), { id: 'legacy', protocol: 'chat-completions', contextWindowTokens: null, contextWindowSource: 'user' });
+  assert.deepEqual(selectedModel(profile), { id: 'legacy', protocol: 'chat-completions', contextWindowTokens: null, contextWindowSource: 'user', supportsImagesSource: 'default' });
   assert.equal(saved.systemPrompt, input.systemPrompt);
   assert.deepEqual(normalizeQuickAskSettings(JSON.parse(JSON.stringify(saved))), saved);
   assert.equal(input.providerProfiles, undefined);
@@ -310,6 +311,37 @@ test('editing the context window on the settings page saves it on the selected m
   f.manager.dispose();
 });
 
+test('the image switch shows the effective value and its source for the selected model', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const f = fixture(), host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager } };
+  const rows = providerSettings(host, class {}).flatMap(group => group.items);
+  const at = rows.findIndex(item => item.name === 'Supports images');
+  assert.equal(rows[at - 1].name, 'Context window tokens');
+  let toggle, desc;
+  const setting = { settingEl: { isConnected: true }, setDesc(value) { desc = value; }, addToggle(callback) {
+    // Like the native control, a programmatic change also reports itself.
+    toggle = { value: false, onChange(change) { this.change = change; return this; },
+      setValue(value) { if (value !== this.value) { this.value = value; this.change(value); } return this; } };
+    callback(toggle);
+  } };
+  rows[at].render(setting);
+  const id = activeProvider(f.store.values().quickAsk).id;
+  const model = () => selectedModel(activeProvider(f.store.values().quickAsk));
+  const shows = (value, source) => assert.deepEqual([toggle.value, desc], [value, t('en', `providers.supportsImages${source}`)]);
+  for (const [modelId, value] of [['gpt-5', true], ['my-model', false]]) {
+    await f.manager.run({ type: 'model-add', id, modelId });
+    shows(value, 'Default');
+    assert.equal(model().supportsImages, undefined, 'showing a default does not save it');
+  }
+  toggle.setValue(true);
+  await flush();
+  shows(true, 'User');
+  assert.equal(model().supportsImages, true);
+  await f.manager.run({ type: 'model-select', id, modelId: 'gpt-5' });
+  shows(true, 'Default');
+  f.manager.dispose();
+});
+
 test('typing a decimal capacity keeps the decimal point across a save between keystrokes', async () => {
   const { providerSettings } = require('../src/quick-ask/provider-settings');
   const f = fixture(), host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager } };
@@ -442,7 +474,7 @@ test('refresh updates default and provider windows but preserves edits, includin
   assert.equal(model().contextWindowSource, 'provider');
   await edit({ protocol: 'chat-completions' });
   await refresh(1000000);
-  assert.deepEqual(model(), { id: 'old', protocol: 'chat-completions', contextWindowTokens: 1000000, contextWindowSource: 'provider' });
+  assert.deepEqual(model(), { id: 'old', protocol: 'chat-completions', contextWindowTokens: 1000000, contextWindowSource: 'provider', supportsImagesSource: 'default' });
   await refresh(undefined);
   assert.equal(model().contextWindowTokens, 1000000);
   for (const contextWindowTokens of [200000, 128000, null]) {
@@ -452,7 +484,7 @@ test('refresh updates default and provider windows but preserves edits, includin
     assert.equal(model().contextWindowSource, 'user');
   }
   await f.manager.run({ type: 'model-add', id: 'default', modelId: 'manual' });
-  assert.deepEqual(model(), { id: 'manual', protocol: 'chat-completions', contextWindowTokens: 200000, contextWindowSource: 'default' });
+  assert.deepEqual(model(), { id: 'manual', protocol: 'chat-completions', contextWindowTokens: 200000, contextWindowSource: 'default', supportsImagesSource: 'default' });
 });
 
 test('legacy model windows infer their source once and keep it through refresh and reload', () => {
@@ -498,4 +530,66 @@ test('official GPT-6.3 Astra offers only the efforts it accepts and supports eff
   const relay = { ...config, baseUrl: 'https://relay.test/v1' };
   assert.ok(providerReasoningEfforts(relay, {}).includes('none'), 'relays keep every choice');
   assert.equal(supportsEffortUpdates(relay), false);
+});
+
+test('image input matches whole model IDs, one prefix, dated snapshots and relay versions', () => {
+  const { supportsImages } = require('../src/quick-ask/provider-compat');
+  const known = [
+    'gpt-6-cyber', 'gpt-6.1-terra', 'gpt-6-2-astra', 'gpt-6.3-astra', 'gpt-5', 'gpt-5-mini',
+    'gpt-5.1-codex-max', 'gpt-5-2-pro', 'gpt-5.3-chat-latest', 'gpt-5-4-nano', 'gpt-5.5-pro',
+    'gpt-5.6-luna', 'gpt-4.1-mini', 'gpt-4o-mini', 'gpt-4-turbo', 'o1', 'o3-pro', 'o4-mini',
+    'claude-fable-5-2', 'claude-mythos-preview', 'claude-mythos-5', 'claude-opus-4.8',
+    'claude-sonnet-4-6', 'claude-opus-5.6', 'claude-haiku-4-5', 'claude-haiku-5.5',
+    'gemini-2.0-flash-lite', 'gemini-2-5-pro', 'gemini-3-pro-preview', 'gemini-3-flash', 'gemini-3.1-flash-lite',
+    'gemini-3.5-flash', 'gemini-3-6-flash', 'gemini-3.8-flash', 'gemini-4-neon', 'gemini-helium',
+    'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-flash-vision-exp',
+  ];
+  for (const id of known) {
+    assert.equal(supportsImages(id), true, id);
+    assert.equal(supportsImages('relay/' + id.toUpperCase() + '-2026-12-27'), true, id);
+    assert.equal(supportsImages('relay/' + id + '-20261227'), true, id);
+    assert.equal(supportsImages(id, false), false);
+  }
+  for (const id of ['unknown', 'a/b/gpt-5', 'not-gpt-5', 'o1-mini', 'o3-mini', 'o1-preview',
+    'gpt-6.2-cyber', 'gpt-4', 'gpt-4-turbo-preview', 'gpt-oss', 'gpt-5.6', 'gpt-5.3-codex-spark',
+    'gpt-5-search-api', 'gpt-4o-search-preview', 'claude-sonnet-4-5', 'claude-opus-4-1', 'claude-opus-4',
+    'claude-sonnet-4', 'gemini-flash-latest', 'deepseek-v4-pro', 'deepseek-chat', 'deepseek-reasoner']) {
+    assert.equal(supportsImages(id), false, id);
+    assert.equal(supportsImages(id, true), true);
+  }
+});
+
+test('old models get live defaults and discovery preserves only explicit choices', async () => {
+  for (const id of ['gpt-5', 'custom']) {
+    const f = fixture({ baseUrl: 'https://one.test/v1', secretId: 'key-one', model: id });
+    const config = sessionConfigSnapshot(f.store.values().quickAsk);
+    const saved = () => normalizeQuickAskSettings(JSON.parse(JSON.stringify(f.store.values().quickAsk)));
+    const model = () => selectedModel(activeProvider(saved()));
+    assert.equal(model().supportsImagesSource, 'default');
+    assert.ok(!Object.hasOwn(model(), 'supportsImages'));
+    assert.equal(sessionSupportsImages(config, saved()), id === 'gpt-5');
+    for (const value of [false, true]) {
+      await f.manager.run({ type: 'model-edit', id: 'default', modelId: id, patch: { supportsImages: value } });
+      f.responses.push({ status: 200, json: { data: [{ id, supportsImages: !value }, { id: 'new', supportsImages: true }] } });
+      await f.manager.refresh();
+      assert.equal(model().supportsImagesSource, 'user');
+      assert.equal(sessionSupportsImages(config, saved()), value);
+      assert.equal(sessionSupportsImages({ ...config, model: 'new' }, saved()), false);
+      assert.ok(!JSON.stringify(sessionConfigSnapshot(saved())).includes('supportsImages'));
+      assert.equal(sessionSupportsImages(config, redactQuickAskSettings(saved())), value);
+    }
+  }
+});
+
+test('image support follows the session connection even when another profile is selected', () => {
+  const profile = { id: 'p', baseUrl: 'https://one.test/v1', secretId: 'key', models: [
+    { id: 'gpt-5', supportsImages: false }, { id: 'custom', supportsImages: true },
+  ] };
+  const settings = { providerProfiles: [{ ...profile, id: 'other', models: [{ id: 'custom' }] }, profile] };
+  const config = { baseUrl: profile.baseUrl, secretId: 'key', model: 'custom' };
+  assert.equal(sessionSupportsImages(config, settings), false);
+  assert.equal(sessionSupportsImages({ ...config, providerProfileId: 'p' }, settings), true);
+  assert.equal(sessionSupportsImages({ ...config, providerProfileId: 'p', secretId: 'changed' }, settings), false);
+  assert.equal(sessionSupportsImages({ ...config, model: 'gpt-5' }, settings), true);
+  assert.equal(sessionSupportsImages(config, { providerProfiles: [profile] }), true);
 });

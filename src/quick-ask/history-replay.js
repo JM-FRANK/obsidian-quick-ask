@@ -3,6 +3,8 @@ const { PROCESS_VERSION, createTurnProcess, restoreProcess } = require("./turn-p
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor, messageText, isToolOutput, isUserMessage, callsFromItem, toolOutputId } = require("./protocol");
+const { pdfDetails, renamePdfSelections } = require('./pdf-input');
+const { renamePdfDraft } = require('./pdf-attachments');
 const { createImageHistory } = require("./image-tool-results");
 const { occupancyAnchor } = require("./occupancy");
 const { toolHistory, UNKNOWN_OUTCOME } = require("./tool-history");
@@ -70,6 +72,7 @@ function applyCompactedSurface(state, checkpoint, source = state.config, history
   // Live commits and replay resolve the same durable cut against the full log.
   const end = historyEnd ?? compactionCoordinates(state.items, state.portablePrefixLength).toFull(checkpoint.range?.to ?? -1) + 1;
   state.compactedItems = state.items.slice(end);
+  state.compactedPdfs = state.items.slice(0, end).flatMap(item => state.contextProjection.pdfsOf(item) ?? []);
   // A successful compaction is an explicit prefix discontinuity and resets
   // the exact occupancy anchor.
   state.occupancyAnchor = null;
@@ -141,12 +144,20 @@ function applyRecord(state, record) {
       const items = payload.items ?? (payload.item ? [payload.item] : []);
       if (record.kind === 'item/input') {
         rememberImages(state, payload.images);
-        state.imageHistory.rememberInput(items, payload.images, state.turn?.turnId, payload.retainedImages);
+        if (payload.pdfs) {
+          state.turn.pdfDetails = payload.pdfs.map(pdfDetails);
+          state.contextProjection.bindPdfs(items[payload.pdfIndex], payload.pdfs, state.turn.additions, state.turn.rendererVersion);
+        }
+        state.imageHistory.rememberInput(items, payload.images, state.turn?.turnId, payload.retainedImages, payload.pdfs, payload.pdfIndex);
       }
       // Context projection and omission of legacy image-only questions follow session-format.
       const questionIndex = items.findLastIndex(isUserMessage);
       for (const [position, item] of items.entries()) {
         if (record.kind === 'item/output' && payload.tool === true && isToolOutput(item)) {
+          if (payload.pdfs) {
+            state.contextProjection.bindPdfResult(item, payload.pdfs[0], payload.unreadTo);
+            state.imageHistory.bindPages(item, payload.pdfs, state.turn.turnId);
+          }
           state.imageHistory.remember(item, payload.imagePaths ?? payload.images, payload.turnId ?? state.turn?.turnId, payload.retainedImages);
           rememberImages(state, payload.imagePaths ?? payload.images);
         }
@@ -175,6 +186,11 @@ function applyRecord(state, record) {
     case "turn/accepted":
       if (state.turn?.turnId === payload.turnId) state.effortAnchor = effortAnchorFor(state.turn);
       break;
+    case "context/file-renamed":
+      // A retry reads the PDFs of the last question where they are now.
+      if (state.turn?.pdfDetails) state.turn.pdfDetails = state.turn.pdfDetails
+        .map(pdf => pdf.path === payload.oldPath ? { ...pdf, path: payload.newPath } : pdf);
+      break;
     case "turn/usage":
       recordUsage(state, [payload]);
       break;
@@ -192,6 +208,7 @@ function applyRecord(state, record) {
         question: payload.question ?? "",
         additions: payload.additions ?? [],
         imagePaths: payload.images ?? [],
+        pdfDetails: payload.pdfs,
         rendererVersion: payload.rendererVersion ?? 1,
         // Older turns sent their requested effort at request level.
         reasoningAnchor: payload.reasoningAnchor ?? payload.reasoningEffort ?? null,
@@ -249,6 +266,7 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.compactedSurface = null;
   state.compactedConnection = null;
   state.compactedItems = [];
+  state.compactedPdfs = [];
   state.itemOrigins = new WeakMap();
   state.searchStates = new WeakMap();
   state.effortAnchor = null;
@@ -270,6 +288,23 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.sessionUsage = replaySessionUsage(rawRecords);
   state.restoredDraft = restoredDraft(rawRecords);
   state.editableTurn = latestTurn(rawRecords);
+  // Only the editable copies follow renames. The bound request envelopes
+  // above keep the original selection paths, even for an in-flight rename.
+  if (state.turn?.additions.some(item => item.page != null) || state.restoredDraft?.pending.selections.some(item => item.page != null)) {
+    const withdrawal = rawRecords.findLast(record => record.kind === 'session/withdrawn');
+    for (const { kind, payload, seq } of records) {
+      if (kind !== 'context/file-renamed') continue;
+      const { oldPath, newPath } = payload;
+      if (seq > state.editableTurn?.seq) {
+        state.turn.additions = renamePdfSelections(state.turn.additions, oldPath, newPath);
+        const draft = state.turn.editDraft;
+        if (draft) state.turn.editDraft = { ...draft, pending: renamePdfDraft(draft.pending, oldPath, newPath) };
+      }
+      if (state.restoredDraft && seq > withdrawal.seq) {
+        state.restoredDraft = { ...state.restoredDraft, pending: renamePdfDraft(state.restoredDraft.pending, oldPath, newPath) };
+      }
+    }
+  }
   state.toolGroups = toolHistory(records);
   if (draftSearch !== undefined) state.searchEnabled = draftSearch;
   if (draftEffort !== undefined) state.reasoningEffort = draftEffort;

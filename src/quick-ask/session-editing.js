@@ -88,10 +88,11 @@ function modelChoices(settings, protocol = 'responses', defaultName = 'Default c
 function selectionLabel(model, effort, mode = 'effort') {
   return mode === 'model' ? model : mode === 'both' ? `${model} · ${effort}` : effort;
 }
-function hasPendingDraft(draft, trackedFiles = []) {
+function hasPendingDraft(draft, trackedFiles = [], attachedPdfs = []) {
   const tracked = new Set(trackedFiles.filter(file => file.status !== 'staged').map(file => file.path));
   return Boolean(draft?.composer || draft?.pending?.selections?.length || draft?.pending?.explorations?.length || draft?.images?.length || draft?.pending?.images?.length ||
-    draft?.pending?.files?.some(file => !tracked.has(file.path)) || trackedFiles.some(file => file.status === 'staged'));
+    draft?.pending?.files?.some(file => !tracked.has(file.path)) ||
+    draft?.pending?.pdfs?.some(entry => !entry.chip && !entry.sent && (entry.pages || !attachedPdfs.some(pdf => pdf.path === entry.path))) || trackedFiles.some(file => file.status === 'staged'));
 }
 function inheritSessionRole(defaults, current) {
   if (!current) return { ...defaults };

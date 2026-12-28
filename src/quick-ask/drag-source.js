@@ -1,7 +1,5 @@
-// The editor drag source. A Context Selection always ships with its containing
-// file, so the drag is captured at its origin inside the editor extension:
-// only the issuing editor can resolve the authoring Vault Path. Nothing here
-// acts on another editor, and no Obsidian private API is used.
+// The shared selection capture and the editor drag source. A note's issuing
+// editor identifies its Vault Path. PDF selections come from pdf-selections.
 //
 // The host side supplies this module with the public `editorInfoField` and
 // registers the returned extension through `registerEditorExtension()`.
@@ -9,10 +7,14 @@
 const DRAG_MIME = "application/x-scholar-quick-ask-selection";
 const { selectionUnitPosition } = require('./selection-position');
 
-// A drag capture is host-independent data: Vault Path, the captured range, the
-// exact text, and the file text at drag time.
-function createDragCapture({ path, from, to, text, fileText }) {
+function createDragCapture({ path, from, to, text, fileText, page, endPage, incomplete }) {
   if (typeof path !== "string" || path.length === 0) return null;
+  if (page != null) {
+    if (!Number.isSafeInteger(page) || page < 1 ||
+        (endPage != null && (!Number.isSafeInteger(endPage) || endPage < page))) return null;
+    if (!incomplete && (typeof text !== "string" || !text.length)) return null;
+    return { path, text, page, ...(endPage > page && { endPage }), ...(incomplete && { incomplete: true }) };
+  }
   if (typeof text !== "string" || text.length === 0) return null;
   return {
     path,
@@ -52,6 +54,7 @@ function captureFromState({ state, info, readText }) {
 // text dragged in from another application or an Obsidian internal drag type
 // carries no editor origin and is rejected.
 function serializeCapture(capture) {
+  if (capture.page != null) return JSON.stringify(capture);
   return JSON.stringify({
     path: capture.path,
     from: capture.from,
@@ -73,12 +76,15 @@ function deserializeCapture(dataTransfer) {
   return createDragCapture(parsed);
 }
 
-// A drop is accepted only for a captured editor drag whose exact text is still
-// present in the Vault file. Re-reading at drop time is what makes a stale
-// range detectable without a hash or a poller.
+// Only note selections have offsets to verify against current file text.
 async function validateDrop({ capture, vault, normalizePath }) {
   if (!capture) return { accepted: false, reason: "no-capture" };
   const path = typeof normalizePath === "function" ? normalizePath(capture.path) : capture.path;
+  if (capture.page != null) {
+    if (capture.incomplete) return { accepted: false, reason: "incomplete-pdf" };
+    if (vault.resolveRole(path) !== "pdf" || !vault.exists(path)) return { accepted: false, reason: "missing-file" };
+    return { accepted: true, selection: { ...capture, path } };
+  }
   if (vault.resolveRole && vault.resolveRole(path) !== "markdown") return { accepted: false, reason: "unsupported-file" };
   let current;
   try { current = await vault.readText(path); }
@@ -101,13 +107,17 @@ async function validateDrop({ capture, vault, normalizePath }) {
   };
 }
 
-// The one capture holder shared by the registered editor extensions and the
-// sidebar's drop target. It holds at most one capture and clears on dragend.
+// One capture shared by the editor, PDF documents and the sidebar.
 function createCaptureHolder() {
   let current = null;
   return {
-    set(capture) {
+    set(capture, dataTransfer) {
       current = capture;
+      try {
+        dataTransfer?.setData?.(DRAG_MIME, serializeCapture(capture));
+      } catch {
+        // A refused MIME write still leaves the in-memory capture.
+      }
     },
     get() {
       return current;
@@ -133,7 +143,8 @@ function isAcceptedDropTarget(target, { pendingArea, composerArea } = {}) {
 // The CodeMirror extension. `view.state.field(editorInfoField)` is the public
 // way to reach the authoring file and the live-preview flag.
 function createQuickAskDragExtension({
-  EditorView = require("@codemirror/view").EditorView, editorInfoField, captureHolder = createCaptureHolder(), isEnabled = () => true,
+  EditorView = require("@codemirror/view").EditorView, editorInfoField, captureHolder = createCaptureHolder(),
+  isEnabled = () => true, isPdfTarget,
 }) {
   const handlers = {
     dragstart(event, view) {
@@ -142,19 +153,15 @@ function createQuickAskDragExtension({
         captureHolder.clear();
         return false;
       }
+      // An unresolved Live Preview embed must not pick up the note's selection.
+      if (isPdfTarget?.(event.target)) return false;
       const info = editorInfoField ? view.state.field(editorInfoField, false) : null;
       const capture = captureFromState({ state: view.state, info });
       if (!capture) {
         captureHolder.clear();
         return false;
       }
-      captureHolder.set(capture);
-      try {
-        event?.dataTransfer?.setData?.(DRAG_MIME, serializeCapture(capture));
-      } catch {
-        // A dataTransfer that refuses writes still leaves the in-memory
-        // capture; the drop handler prefers it.
-      }
+      captureHolder.set(capture, event?.dataTransfer);
       return false;
     },
     dragend() {

@@ -1,19 +1,35 @@
 const { submissionSelections } = require("./history-selections");
+const { settlePdfDraft } = require("./pdf-attachments");
+
+const pdfChoices = entries => JSON.stringify((entries ?? []).map(({ path, pages }) => [path, pages]));
 
 // The submitted draft and the next editable draft have different lifetimes.
-function clearSubmittedDraft(draft) {
-  return { ...draft, ...(draft.images ? { images: [] } : {}), composer: "", pending: { ...draft.pending, selections: [], ...(draft.pending.images ? { images: [] } : {}) } };
+// PDF rows stay, with empty page fields, while their question is on its way.
+function clearSubmittedDraft(draft, pdfs) {
+  return { ...draft, ...(draft.images ? { images: [] } : {}), composer: "", pending: { ...draft.pending, selections: [], ...(draft.pending.images ? { images: [] } : {}),
+    ...(pdfs?.length ? { pdfs: pdfs.map(({ path }) => ({ path, pages: "", sent: true })) } : {}) } };
 }
 
 function recoverSubmittedDraft(current, submission, { restoreDraft = true } = {}) {
-  const untouched = restoreDraft && !current.composer && current.pending.selections.length === 0 && !(current.pending.images?.length);
+  const pending = settlePdfDraft(current.pending);
+  // A selection dropped during the failed send still needs its PDF row.
+  for (const row of current.pending.pdfs ?? []) {
+    if (row.sent && pending.selections.some(item => item.page != null && item.path === row.path)) {
+      pending.pdfs.push({ path: row.path, pages: "" });
+    }
+  }
+  const typedPages = pending.pdfs?.some(entry => entry.pages && !entry.chip);
+  const untouched = restoreDraft && !current.composer && current.pending.selections.length === 0 && !(current.pending.images?.length) && !typedPages;
+  const pdfs = untouched ? submission.pending.pdfs : pending.pdfs;
   return {
     ...current,
+    pending,
     ...(untouched ? { composer: submission.draft, ...(current.images ? { images: [...(submission.images ?? [])] } : {}), pending: {
       files: current.pending.files,
       ...(current.pending.explorations ? { explorations: current.pending.explorations } : {}),
       selections: [...submission.pending.selections],
       ...(submission.images?.length ? { images: [...submission.images] } : {}),
+      ...(pdfs ? { pdfs: [...pdfs] } : {}),
     } } : {}),
     failedSubmission: { submission, restored: untouched },
   };
@@ -34,9 +50,11 @@ function prepareSubmission(messages, current, submission, retry = false) {
   const restored = failed?.restored && failed.submission === submission && current.composer === submission.draft &&
     selections.length === current.pending.selections.length && selections.every((item, at) => item === current.pending.selections[at]) &&
     (submission.images ?? []).length === (current.pending.images ?? []).length &&
-    (submission.images ?? []).every((path, at) => path === current.pending.images[at]);
-  const draft = !retry || restored ? clearSubmittedDraft(current) : current;
-  return { messages: next, entry, draft: { ...draft, failedSubmission: null } };
+    (submission.images ?? []).every((path, at) => path === current.pending.images[at]) &&
+    pdfChoices(current.pending.pdfs) === pdfChoices(submission.pending.pdfs);
+  const draft = !retry || restored ? clearSubmittedDraft(current, submission.pdfs) : current;
+  // `cleared`: this retry took the restored draft, so a failure hands it back.
+  return { messages: next, entry, cleared: Boolean(retry && restored), draft: { ...draft, failedSubmission: null } };
 }
 
 module.exports = { clearSubmittedDraft, recoverSubmittedDraft, prepareSubmission };

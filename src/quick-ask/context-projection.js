@@ -1,12 +1,13 @@
-const { renderContextEnvelope, RENDERER_VERSION } = require('./prompt-renderer');
+const { renderContextEnvelope, renderPdfResult, RENDERER_VERSION } = require('./prompt-renderer');
 const { isUserMessage, messageText } = require('./protocol');
 const { withSelectionUnits } = require('./selection-position');
 
-// Canonical records remain untouched. Rebuild only renderer-owned selection
+// Canonical records remain untouched. Rebuild PDF envelopes and legacy selection
 // headers from their structured mutations; a regex over message bodies would
 // corrupt quoted text containing XML-like examples.
 function createContextProjection() {
   const projected = new WeakMap(), unavailable = new WeakSet(), sources = new Map();
+  const envelopes = new WeakMap();
   let additions = [], version = 1;
   return {
     sourceRecord(record) {
@@ -28,6 +29,14 @@ function createContextProjection() {
         if (mutation.kind === 'deleted') sources.delete(mutation.path);
       }
     },
+    bindPdfs(item, pdfs, mutations, rendererVersion) {
+      envelopes.set(item, { pdfs, mutations, rendererVersion });
+    },
+    bindPdfResult(item, pdf, unreadTo) {
+      envelopes.set(item, { pdf, unreadTo });
+    },
+    hasPdf: item => envelopes.has(item),
+    pdfsOf(item) { return envelopes.get(item)?.pdfs; },
     add(item, contextInput = false) {
       if (!isUserMessage(item) || version >= 7) return;
       const before = messageText(item);
@@ -47,10 +56,22 @@ function createContextProjection() {
       else projected.set(item, { ...item, content: item.content.map(block => block.text === before ? { ...block, text: after } : block) });
     },
     replace(item, replacement) { projected.set(item, replacement); },
-    items(items = []) {
+    items(items = [], copy) {
       return items.map(item => {
         if (unavailable.has(item)) throw new Error('Legacy selection context cannot be projected without editor offsets. Its structured source metadata is missing or inconsistent.');
-        return projected.get(item) ?? item;
+        const envelope = envelopes.get(item);
+        if (envelope?.pdf) {
+          const text = renderPdfResult(envelope.pdf, envelope.unreadTo);
+          const next = { ...item, [item.type === 'function_call_output' ? 'output' : 'content']: text };
+          copy?.(item, next);
+          return next;
+        }
+        if (!envelope?.pdfs) return projected.get(item) ?? item;
+        const { mutations, pdfs, rendererVersion } = envelope;
+        const text = renderContextEnvelope([...mutations, ...pdfs.map(pdf => ({ ...pdf, kind: 'pdf' }))], { rendererVersion });
+        const next = { ...item, content: typeof item.content === 'string' ? text : [{ ...item.content[0], text }] };
+        copy?.(item, next);
+        return next;
       });
     },
   };

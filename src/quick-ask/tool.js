@@ -8,6 +8,8 @@ const CONTEXT_SPACE_EXHAUSTED = "上下文空间不足，无法读取完整文�
 
 const { createToolScheduler, DEFAULT_TOOL_CONCURRENCY } = require('./tool-scheduler');
 const MAX_CONCURRENT_CALLS = DEFAULT_TOOL_CONCURRENCY;
+const { createPdfTools, PDF_TOOLS } = require('./pdf-tools');
+const { supportsImages } = require('./provider-compat');
 const { imagePaths } = require('./images');
 const { imageReadFailure } = require('./image-tool-results');
 const { documentImagePath, exactMarkdownPath } = require('./image-link');
@@ -27,6 +29,7 @@ const GET_IMAGE_TOOL = Object.freeze({
 function createToolExecutor({
   vault,
   images = null,
+  pdfs,
   t = null,
   maxConcurrent = MAX_CONCURRENT_CALLS,
   getMaxConcurrent = () => maxConcurrent,
@@ -35,8 +38,10 @@ function createToolExecutor({
   void t;
   const scheduler = createToolScheduler(getMaxConcurrent);
 
-  function createQuestionState({ allowlist = [], imageAllowlist = [], documentAllowlist = allowlist } = {}) {
+  function createQuestionState({ allowlist = [], imageAllowlist = [], pdfAllowlist = [], pdfPageKeys, model, includeImages = supportsImages(model), documentAllowlist = allowlist } = {}) {
     return { allowlist: new Set(allowlist), imageAllowlist: new Set(imageAllowlist), documentAllowlist: new Set(documentAllowlist),
+      pdfTools: createPdfTools({ files: pdfs, allowlist: pdfAllowlist, pageKeys: pdfPageKeys, model, includeImages }),
+      includeImages,
       reads: new Map(), pendingReads: new Map() };
   }
 
@@ -79,8 +84,12 @@ function createToolExecutor({
   // Execute one tool call from the model. `normalizePath` comes from the host's
   // public normalizePath so the requested path matches the allowlist exactly.
   async function executeNow(call, { question, normalizePath = (value) => value, fitsInContext = () => true, search = null, signal = null } = {}) {
+    if (PDF_TOOLS.some(tool => tool.name === call?.name)) {
+      return question.pdfTools.execute(call, question, fitsInContext, signal);
+    }
     if (call?.name === GET_IMAGE_TOOL.name) {
       const failure = (output, path) => ({ ok: false, image: true, output, ...(path ? { path } : {}) });
+      if (!question.includeImages) return failure('Image unavailable or not authorized in this session.');
       if (signal?.aborted) return failure('Image read cancelled.');
       let path;
       // Validate before normalization so traversal/absolute paths cannot

@@ -24,7 +24,7 @@ function imageBlock(image) {
 }
 
 function imageContent(text, images) {
-  return [...(text ? [textBlock(text)] : []), ...images.map(imageBlock)];
+  return [...(text ? [textBlock(text)] : []), ...images.flatMap(image => image.label ? [textBlock(image.label), imageBlock(image)] : [imageBlock(image)])];
 }
 
 function imageToolResults(items, results) {

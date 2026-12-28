@@ -127,6 +127,8 @@ function managedFiles({ source, ref, worktree = false }) {
   for (const name of ['scripts/quick-ask-runtime.cjs', 'scripts/quick-ask-export.cjs', 'scripts/quick-ask-release.cjs', 'scripts/quick-ask-suites.cjs', 'src/window-events.js', ...tests]) {
     put(name, name);
   }
+  // The offline DOM that portable suites share. An older ref may predate it.
+  if (available.has('tests/dom-shim.cjs')) put('tests/dom-shim.cjs', 'tests/dom-shim.cjs');
   for (const name of ['package-lock.json', 'manifest.json', 'versions.json', 'README.md', 'README_zh.md', 'ui-showcase.png', 'CHANGELOG.md']) {
     put(name, `release/quick-ask/${name}`);
   }

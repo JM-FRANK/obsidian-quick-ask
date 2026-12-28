@@ -16,10 +16,10 @@ const {
 // model. Expected values are literal contracts, including historical golden
 // instructions; none are recomputed using the production renderer.
 
-test('the default rendering keeps the original version 1 bytes and the latest version is 11', () => {
+test('the default rendering keeps the original version 1 bytes and the latest version is 12', () => {
   // Version 1 stays reachable for callers that predate the line-numbering
   // follow-up; new requests select the latest explicitly.
-  assert.equal(RENDERER_VERSION, 11);
+  assert.equal(RENDERER_VERSION, 12);
   const legacy = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 1 });
   assert.equal(legacy[0].content[0].text.includes('1 | alpha'), false);
   const latest = renderTurn({ mutations: [{ kind: 'file', path: 'a.md', text: 'alpha' }], question: 'q', rendererVersion: 2 });
@@ -426,7 +426,7 @@ test('opening and manager-driven refresh preserve defaults with eager control ca
 test('renderer 4 appends the requested default role rule and preserves custom roles', () => {
   const sentence = 'Unless explicitly requested by the user, you must not include any line-number-related information in your responses.';
   const { DEFAULT_ROLE_INSTRUCTIONS } = require('../src/quick-ask/prompt-renderer');
-  assert.equal(RENDERER_VERSION, 11);
+  assert.equal(RENDERER_VERSION, 12);
   assert.equal(DEFAULT_ROLE_INSTRUCTIONS, `${expectedRole} ${sentence}`);
   const instructions = buildInstructions({ rendererVersion: 4 });
   assert.ok(instructions.includes(`${expectedRole} ${sentence}`));

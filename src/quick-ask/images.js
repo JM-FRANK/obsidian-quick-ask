@@ -86,16 +86,16 @@ async function readImage(source, path) {
   }
 }
 
-async function preparedImage(path, data, source, storedPath) {
+async function preparedImage(path, data, source, storedPath, mime) {
   const sha256 = await imageHash(data);
   // Projection reads the URL only after verification, limits and commit.
   // Keep just one representation for later requests in this turn.
   let url;
-  return { path, size: data.byteLength, sha256, ...(storedPath && storedPath !== path && { storedPath }),
+  return { path, size: data.byteLength, sha256, ...(mime && { mime }), ...(storedPath && storedPath !== path && { storedPath }),
     get url() {
       if (!url) {
         const encoded = source.encodeBase64 ? source.encodeBase64(data) : base64(data);
-        url = `data:${imageMime(path)};base64,${encoded}`;
+        url = `data:${mime ?? imageMime(path)};base64,${encoded}`;
         data = null;
       }
       return url;

@@ -47,4 +47,4 @@ async function resizeImage(bytes, path, owner) {
   } finally { bitmap.close(); }
 }
 
-module.exports = { resizeImage };
+module.exports = { resizeImage, MAX_SIDE };

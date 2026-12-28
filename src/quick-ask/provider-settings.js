@@ -4,6 +4,7 @@ const { contextWindowControlTokens, validContextWindowControl, quickAskControlVa
 const { baseUrlError, normalizeBaseUrl } = require('./settings');
 const { t } = require('./i18n');
 const { isOfficialOpenAI } = require('./provider-adapter');
+const { supportsImages } = require('./provider-compat');
 
 function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
   setting.settingEl.classList.add('scholar-quick-ask-effort-setting');
@@ -298,6 +299,18 @@ function providerSettings(host, SecretComponent) {
         // typing "128.5"; rewriting it would drop the decimal point.
         if (!editing && input.getValue() !== text && contextWindowControlTokens(input.getValue()) !== tokens) input.setValue(text);
         setting.setErrorMessage(validContextWindowControl(input.getValue()) ? '' : tr('settings.quickAsk.validation.contextWindow'));
+      });
+    } },
+    { name: tr('providers.supportsImages'), desc: tr('providers.supportsImagesDefault'), render: setting => {
+      let input;
+      setting.addToggle(control => {
+        input = control;
+        control.onChange(value => { void run({ type: 'model-edit', id: profile().id, modelId: profile().selectedModelId, patch: { supportsImages: value } }); });
+      });
+      watch(setting, () => {
+        const model = selectedModel(profile());
+        input.setValue(supportsImages(model.id, model.supportsImages));
+        setting.setDesc(tr(model.supportsImagesSource === 'user' ? 'providers.supportsImagesUser' : 'providers.supportsImagesDefault'));
       });
     } },
   ];

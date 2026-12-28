@@ -1,11 +1,19 @@
 const responses = require("./transport");
 const chat = require("./chat-completions");
 const messages = require("./anthropic-messages");
+
 // Each descriptor defines the wire adapter the shared transport shell
 // runs (endpoint, streaming extras, frame and payload folding, partial output),
 // the request body and message shapes, the tool wire shape, the continuation
 // items, and the supported-capability flags. Adding a protocol means adding a
 // descriptor here, not editing the transport or the conversation.
+
+// A PDF label is its own text part immediately before the corresponding image.
+function imageParts(images, text, picture) {
+  return images.flatMap(image => image.placeholder ? [text(image.placeholder)]
+    : [...(image.label ? [text(image.label)] : []), picture(image)]);
+}
+
 const RESPONSE_PROTOCOL = Object.freeze({
   ...responses.RESPONSES_WIRE,
   remoteCompaction: true, inputTokens: true, serverSearch: true,
@@ -20,8 +28,7 @@ const RESPONSE_PROTOCOL = Object.freeze({
   userMessage: responses.responsesUserMessage,
   imageMessage: (text, images) => ({ type: "message", role: "user", content: [
     ...(text ? [{ type: "input_text", text }] : []),
-    ...images.map(image => image.placeholder ? { type: "input_text", text: image.placeholder }
-      : { type: "input_image", image_url: image.url }),
+    ...imageParts(images, text => ({ type: "input_text", text }), image => ({ type: "input_image", image_url: image.url })),
   ] }),
   assistantMessage: responses.responsesAssistantMessage,
   buildRequestBody: responses.buildRequestBody,
@@ -32,8 +39,7 @@ const RESPONSE_PROTOCOL = Object.freeze({
     if (!result) return item;
     return { ...item, output: [
       { type: 'input_text', text: item.output ?? '' },
-      ...result.images.map(image => image.placeholder ? { type: 'input_text', text: image.placeholder }
-        : { type: 'input_image', image_url: image.url }),
+      ...imageParts(result.images, text => ({ type: 'input_text', text }), image => ({ type: 'input_image', image_url: image.url })),
     ] };
   }),
 });
@@ -49,8 +55,7 @@ const CHAT_PROTOCOL = Object.freeze({
   userMessage: chat.userMessage, assistantMessage: chat.assistantMessage,
   imageMessage: (text, images) => chat.userMessage([
     ...(text ? [{ type: "text", text }] : []),
-    ...images.map(image => image.placeholder ? { type: "text", text: image.placeholder }
-      : { type: "image_url", image_url: { url: image.url } }),
+    ...imageParts(images, text => ({ type: "text", text }), image => ({ type: "image_url", image_url: { url: image.url } })),
   ]),
   buildRequestBody: chat.buildRequestBody, functionTool: chat.functionTool,
   toolContinuationItems: chat.toolContinuationItems,
@@ -59,7 +64,8 @@ const CHAT_PROTOCOL = Object.freeze({
     let pending = [];
     const flush = () => {
       if (!pending.length) return;
-      output.push(CHAT_PROTOCOL.imageMessage(`Images requested via get-image: ${JSON.stringify(pending.map(image => image.path))}`, pending));
+      const paths = pending.filter(image => !image.label).map(image => image.path);
+      output.push(CHAT_PROTOCOL.imageMessage(paths.length ? `Images requested via get-image: ${JSON.stringify(paths)}` : '', pending));
       pending = [];
     };
     for (const item of items) {

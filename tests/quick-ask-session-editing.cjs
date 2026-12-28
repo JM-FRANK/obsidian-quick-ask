@@ -278,6 +278,9 @@ for (const protocol of ['responses', 'chat-completions']) {
 
   test(`${protocol}: configuration, retry, withdrawal and reload preserve billing and current choice`, async () => {
     const h = await setup(protocol);
+    h.settings.quickAsk.providerProfiles = ['one', 'two'].map((id, index) => ({
+      id, baseUrl: index ? 'https://second.test/v1' : config.baseUrl, secretId: 'key', models: [{ id, protocol, supportsImages: true }],
+    }));
     const original = draft('first [[a.md]]');
     original.pending = { files: ['a.md'], selections: [{ path: 'a.md', text: 'original', startLine: 1 }] };
     original.images = ['figure.png'];
@@ -578,7 +581,9 @@ test('withdrawn image-tool permissions and baselines disappear; migrated tool im
   await h.store.append(h.id, 'context/tool-baseline', { path: 'a.md', text: 'tool baseline' });
   await h.runtime.load(h.id);
   assert.equal(h.runtime.stateFor(h.id).authorizedImagePaths.has('figure.png'), true);
-  assert.equal((await h.runtime.configure(h.id, { model: 'vision-two' })).status, 'committed');
+  assert.deepEqual((await h.runtime.configure(h.id, { model: 'o3-mini' })).error,
+    { code: 'HISTORY_HAS_IMAGES', turnId: (await h.store.readLog(h.id)).records.find(r => r.kind === 'turn/started').payload.turnId, turnNumber: 1 });
+  assert.equal((await h.runtime.configure(h.id, { model: 'gpt-4o' })).status, 'committed');
   await h.runtime.send(h.id, 'follow up', { editDraft: draft('follow up') });
   assert.match(JSON.stringify(h.requests.at(-1).body), /data:image\/png/);
   await h.runtime.withdraw(h.id);

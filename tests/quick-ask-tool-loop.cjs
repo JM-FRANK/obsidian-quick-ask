@@ -32,7 +32,7 @@ test('only get-full-file calls are collected from a completed attempt', () => {
 
 test('the accepted tool-name policy has one immutable exported source', () => {
   assert.equal(Object.isFrozen(TOOL_NAMES), true);
-  assert.deepEqual(TOOL_NAMES, ['get-full-file', 'web_search', 'get-image']);
+  assert.deepEqual(TOOL_NAMES, ['get-full-file', 'web_search', 'get-image', 'read-pdf-pages', 'search-pdf']);
 });
 
 test('a malformed argument payload becomes an empty object instead of throwing', () => {

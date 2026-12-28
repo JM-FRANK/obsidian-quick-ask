@@ -13,6 +13,8 @@ const { explorationTitle, explorationTurnCount, hasExplorationBranches } = requi
 const { REASONING_LEVELS } = require("./reasoning");
 const { STUDY_PROFILE_ID } = require("./profiles");
 const { PROTOCOL_NAMES } = require("./provider-profiles");
+const { renderPdfNotes, renderRemovedPages } = require("./pdf-sources");
+const { selectionPages } = require("./pdf-pages");
 
 let messageLabelId = 0;
 
@@ -72,6 +74,7 @@ function createConversationRenderer({
         view.update(entry);
         continue;
       }
+      if (entry.kind === "pdf-removed") { renderRemovedPages(area, entry.count, { ui, translate }); continue; }
       if (entry.kind === "compaction") { renderCompactionDivider(area, entry); continue; }
       if (entry.kind === "switch") { renderSwitchDivider(area, entry); continue; }
       if (entry.kind === "tools") {
@@ -117,6 +120,7 @@ function createConversationRenderer({
         }).then(() => {
           if (generation === historyGeneration) onLayout();
         }));
+        renderPdfNotes(bubble, entry, { ui, translate, previewOwner: area });
         // Copy, the usage pill and the finish time share one quiet row.
         if (text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
         if (text) renderCopyButton(actions, text);
@@ -223,11 +227,22 @@ function createConversationRenderer({
   function renderHistorySelections(area, parent, selections) {
     const group = ui.createEl(parent, "div", { cls: "scholar-quick-ask-history-selections" });
     for (const selection of selections) {
+      const pages = selectionPages(selection, translate);
       const row = ui.createEl(group, "div", { cls: "scholar-quick-ask-history-selection", attributes: { tabindex: "0" } });
       const icon = ui.createEl(row, "span", { cls: "scholar-quick-ask-history-selection-icon", attributes: { "aria-hidden": "true" } });
       ui.setIcon(icon, "quote");
       ui.createEl(row, "span", { cls: "scholar-quick-ask-history-selection-preview", text: selection.text.replace(/\s+/g, " ").trim() });
-      ui.selectionPreview(row, selection, area);
+      ui.selectionPreview(row, selection, area, pages);
+      if (!pages) continue;
+      ui.createEl(row, "span", { cls: "scholar-quick-ask-selection-pages", text: pages });
+      group.classList.add("has-pages");
+      row.classList.add("is-link");
+      row.setAttribute("role", "button");
+      const open = event => environment.pdfSelections.open(selection, event);
+      row.addEventListener("click", open);
+      row.addEventListener("keydown", event => {
+        if (event.key === "Enter" || event.key === " ") { event.preventDefault(); open(event); }
+      });
     }
   }
 
@@ -323,7 +338,9 @@ function createConversationRenderer({
     parts.retry.hidden = hasRetry;
     parts.error.hidden = !["failed", "interrupted"].includes(stream.status);
     if (!parts.error.hidden) {
-      const message = stream.error?.code === "CAPACITY" ? translate("composer.capacityFailed")
+      const message = stream.error?.code === "PDF_CAPACITY" ? translate("pdf.capacity")
+        : stream.error?.code === "PDF_BLOCKED" ? translate("pdf.blocked")
+        : stream.error?.code === "CAPACITY" ? translate("composer.capacityFailed")
         : stream.error?.code === "COMPACTION" ? translate("compaction.failed")
           : stream.error?.message ?? translate("composer.failed");
       const display = stream.error?.hint === "search.switchIndependent" ? `${message} ${translate("search.switchIndependent")}` : message;
