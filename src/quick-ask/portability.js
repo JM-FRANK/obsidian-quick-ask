@@ -179,8 +179,9 @@ function parseExport(text) {
 
 // Clearing Quick Ask data removes only the stored secret-ID reference. The
 // referenced Obsidian Secret is shared and is never deleted.
-async function clearQuickAskData({ pluginData, sessionsDirectory, indexPath }) {
-  const removed = [];
+async function clearQuickAskData({ pluginData, sessionsDirectory, indexPath, explorations }) {
+  const storage = explorations ?? require("./exploration-storage").createExplorationStorage({ pluginData, notice() {} });
+  const removed = await storage.clear();
   let listed = { files: [] };
   try {
     listed = await pluginData.dataAdapter.list(sessionsDirectory);

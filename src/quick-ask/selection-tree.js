@@ -115,7 +115,7 @@ function treeHint(translate, { selected, implied, mac }) {
 // of nodes between it and the last one picked in pre-order, and Space
 // toggles the focused node. The popup's Esc clears the selection first. A plain click on a lighter
 // implied ancestor selects it instead of opening it.
-function createExplorationTreeView({ parent, ui, translate, onOpen, onSelectionChange = () => {} }) {
+function createExplorationTreeView({ parent, ui, translate, onOpen, selectedIds = [], anchor = null, onSelectionChange = () => {} }) {
   const doc = parent.ownerDocument;
   const mac = /Mac|iPhone|iPad/.test(doc.defaultView?.navigator?.platform ?? "");
   const pane = ui.createEl(parent, "div", { cls: "scholar-quick-ask-exploration-tree",
@@ -130,9 +130,8 @@ function createExplorationTreeView({ parent, ui, translate, onOpen, onSelectionC
   let canvas = null;
   let elements = new Map();
   let history = null;
-  let selected = new Set();
+  let selected = new Set(selectedIds);
   let implied = new Set();
-  let anchor = null;
   let current = null;
   // The selection a marquee started from: it adds to this, or replaces it.
   let marqueeBase = null;
@@ -277,8 +276,9 @@ function createExplorationTreeView({ parent, ui, translate, onOpen, onSelectionC
 
   return {
     root: pane,
+    get anchor() { return anchor; },
     // Pre-order ids of the selected nodes; empty means none are selected.
-    selectedIds: () => [...elements.keys()].filter(id => selected.has(id)),
+    selectedIds: () => elements.size ? [...elements.keys()].filter(id => selected.has(id)) : [...selected],
     clearSelection: () => setSelection([]),
     // Turns are only ever appended, never moved or removed, so the shape
     // changes exactly when the count does. Rebuilding only then keeps focus

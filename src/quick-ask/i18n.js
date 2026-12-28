@@ -1,10 +1,7 @@
 // Quick Ask owns its sidebar and settings translations in both releases.
-const { SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES } = require("./selection-state");
 
 const DEFAULT_LANGUAGE = "en";
 const LANGUAGES = ["en", "zh-CN"];
-const treeLimitMiB = SELECTION_TREE_BYTES / (1024 * 1024);
-const totalLimitMiB = SELECTION_TOTAL_BYTES / (1024 * 1024);
 
 const EN = {
   "settings.quickAsk.selectionAskButton.name": "Show Quick Ask button next to selections",
@@ -69,8 +66,10 @@ const EN = {
   "explore.sourceInAnswer": "Jump to the passage in the parent answer",
   "explore.quote": "Quote in follow-up",
   "explore.removeQuote": "Remove quote",
-  "explore.full.total": `Selection explorations have reached the ${totalLimitMiB} MiB memory limit. Close some explorations to ask again.`,
-  "explore.full.tree": `This exploration has reached its ${treeLimitMiB} MiB limit. Close it or start a new exploration to ask again.`,
+  "explore.deleteFailed": "This exploration couldn't be deleted from disk. It will be retried the next time Quick Ask is enabled.",
+  "explore.openFailed": "This exploration can't be opened. Its file is damaged or missing.",
+  "explore.readOnly": "This exploration uses features from a newer Quick Ask, so this version can only show it. Update Quick Ask to continue.",
+  "explore.saveFailed": "This exploration couldn't be saved to disk. It is still in memory.",
   "explore.copy": "Copy answer",
   "explore.copySelection": "Copy",
   "explore.followup": "Ask a follow-up",
@@ -270,7 +269,7 @@ const EN = {
   "settings.quickAsk.data.export": "Export Quick Ask data to the clipboard",
   "settings.quickAsk.data.import": "Import Quick Ask data from the clipboard",
   "settings.quickAsk.data.clear": "Clear all Quick Ask data",
-  "settings.quickAsk.data.clearConfirm": "Delete all Quick Ask conversations and unused cached images? Draft images, Vault files, settings, exports and preserved copies are kept. This cannot be undone.",
+  "settings.quickAsk.data.clearConfirm": "Delete all Quick Ask conversations, selection explorations and unused cached images? Draft images, Vault files, settings, exports and preserved copies are kept. This cannot be undone.",
   "main.quickAskInitFailed": "Quick Ask initialization failed. See the developer console for details.",
   "common.cancel": "Cancel",
   "common.save": "Save",
@@ -578,8 +577,10 @@ const ZH_CN = {
   "explore.sourceInAnswer": "回到父回答中的原句",
   "explore.quote": "引用追问",
   "explore.removeQuote": "移除引用",
-  "explore.full.total": `选区探索已占满 ${totalLimitMiB} MiB 内存上限。请关闭部分探索后再提问。`,
-  "explore.full.tree": `这组探索已达 ${treeLimitMiB} MiB 上限。请关闭它，或发起新的探索后再提问。`,
+  "explore.deleteFailed": "选区探索没能从磁盘删除，下次启用时会重试。",
+  "explore.openFailed": "这组选区探索的文件已损坏或不存在，无法打开。",
+  "explore.readOnly": "这组选区探索用到了新版快速提问的功能，当前版本只能查看。更新快速提问后可以继续提问。",
+  "explore.saveFailed": "选区探索没能保存到磁盘，内容仍保留在内存中。",
   "explore.copy": "复制回答",
   "explore.copySelection": "复制",
   "explore.followup": "输入追问",
@@ -778,7 +779,7 @@ const ZH_CN = {
   "settings.quickAsk.data.export": "导出快速提问数据到剪贴板",
   "settings.quickAsk.data.import": "从剪贴板导入快速提问数据",
   "settings.quickAsk.data.clear": "清除所有快速提问数据",
-  "settings.quickAsk.data.clearConfirm": "删除所有快速提问会话及未使用的缓存图片？草稿图片、Vault 原文件、设置、导出文件和保留副本都会保留。此操作无法撤销。",
+  "settings.quickAsk.data.clearConfirm": "删除所有快速提问会话、选区探索及未使用的缓存图片？草稿图片、Vault 原文件、设置、导出文件和保留副本都会保留。此操作无法撤销。",
   "main.quickAskInitFailed": "快速提问初始化失败，详情见开发者控制台。",
   "common.cancel": "取消",
   "common.save": "保存",

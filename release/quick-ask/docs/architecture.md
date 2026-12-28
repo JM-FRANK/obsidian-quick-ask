@@ -73,7 +73,9 @@ Selection exploration is a separate path that shares only the transport, protoco
 
 Each exploration binds its own connection snapshot and builds every request from its source and the branch being continued. An exploration started from a sidebar message freezes the conversation's questions and answers once, when it starts.
 
-Explorations stay in memory and write nothing to disk. Moving one into a conversation adds it to the sidebar draft. It becomes part of the session only when the next question is accepted, like any other staged context.
+Each exploration is an append-only log of its own under `quick-ask/explorations/`, in the event format of sessions plus records for the tree. `exploration-log.js` reads and writes the logs, `exploration-index.js` keeps a rebuildable list of cards, and `exploration-storage.js` decides when to save. A card can exist without its content in memory: the content is read when a card is opened, and beyond 32 MiB the least recently used content is released.
+
+Moving one into a conversation adds it to the sidebar draft. It becomes part of the session only when the next question is accepted, like any other staged context.
 
 ## Rules the code keeps
 

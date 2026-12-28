@@ -276,16 +276,23 @@ Details:
 - **Copy answer** copies the answer you are viewing.
 - **Stop** in the title bar stops only the answer you are viewing. Text received so far stays, and you can retry.
 - **−** minimizes the popup to a tray in the note's lower-right corner while answers keep generating. Esc does the same when focus is in the popup or outside an editor, so editor shortcuts such as Vim keys still work. A tray card shows a spinner while generating and a marker when an answer finished while hidden. Click the card to restore the popup.
-- **×** closes the exploration and clears it at once, without confirmation. Turn on **Return to the original passage when closing an exploration** in **Selection exploration** settings to scroll the note back to where the exploration started. Minimizing never moves the note.
+- **×** closes the exploration and deletes it, also from disk, at once and without confirmation. Turn on **Return to the original passage when closing an exploration** in **Selection exploration** settings to scroll the note back to where the exploration started. Minimizing never moves the note.
 - You can keep several explorations, including several per note. Switching notes hides a note's popups while answers continue, and they reappear when you return. **Pin** in the title bar keeps a popup on screen in other notes and shows which note it came from; once minimized, a pinned exploration appears in every note's tray. Unpin it to send it back to its note.
 
 #### Data and limits
 
-Explorations themselves stay in memory and are never written to disk; quitting Obsidian or disabling Quick Ask clears them. Closing a secondary Obsidian window moves its explorations to the tray, where you can restore them in another window. To keep an answer, export it or copy it into a note.
+Explorations are saved automatically. After you restart Obsidian, open the note or conversation and its explorations are back as cards. Click a card to continue where you left off, with the same branch, position, drafts and popup place. Nothing is sent until you ask. An answer that was still generating shows as stopped, and you can retry it. Pins do not survive a restart.
+
+- Each exploration keeps one copy of the whole note as the model first read it, or the conversation it started from. Follow-ups use that copy even after you change the note.
+- When you rename or move a note in Obsidian, its explorations follow. When you delete a note, they stay saved but hidden, and return once a note exists at the same path again.
+- **×**, deleting the conversation an exploration started from, and **Clear all Quick Ask data** also delete the saved files. Disabling Quick Ask keeps them.
+- Data exports and preserved copies do not include explorations. To keep an answer outside Quick Ask, export it or copy it into a note.
+- Closing a secondary Obsidian window stops the answers still generating there and moves its explorations to the tray, where you can restore them in another window.
+- If an exploration cannot be saved, Quick Ask tells you and keeps it in memory. The next change tries again.
 
 A transfer waits above the sidebar input until you send a question. You can remove it there. If it exceeds the conversation’s context window, the full card stays pending. Once the request is accepted and saved, the transfer becomes part of local conversation history. For a note exploration, the model can then also read the original note on demand. Withdrawing that question restores the pending card and removes any access granted by that transfer. A card from a sidebar exploration shows the title its conversation had when you dragged it, and grants no access to files or to that conversation.
 
-Each exploration holds up to **8 MiB** of text, and all explorations together up to **32 MiB**. At either limit, new questions are refused with a message until you close an exploration. A draft you were typing is kept.
+There is no limit on the number or size of explorations. Quick Ask keeps the ones you used last in memory and reads the others from disk when you need them.
 
 ### Updates and compatibility
 
@@ -345,7 +352,7 @@ Opening or enabling the sidebar alone does not submit note content. The plugin h
 #### Local data
 
 - `data.json` stores preferences and **references to named secrets**, not the API keys themselves; keys come from Obsidian's secret storage.
-- Conversations and added text context are readable, append-only JSONL files in the plugin directory's `quick-ask/` subfolder. This plugin does not encrypt local history.
+- Conversations, selection explorations and added text context are readable, append-only JSONL files in the plugin directory's `quick-ask/` subfolder. This plugin does not encrypt local history.
 - **Data and backups** offers conversation export/import, data removal and optional plaintext preserved copies in a Vault folder you choose. Exports omit secrets and image files.
 - The file picker lists Vault paths outside the configuration directory. Quick Ask may read same-size image files locally to find a moved or duplicate image.
 - Clipboard access happens only when you act: pasting images reads the paste, importing reads clipboard text, and copy/export writes what you chose. Quick Ask never watches the clipboard in the background, and imported conversations are not sent to a provider on their own.

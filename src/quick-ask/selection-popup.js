@@ -4,7 +4,7 @@ const { captureExploration, explorationTitle } = require("./selection-transfer")
 const { createSelectionHistory, createByteMeter } = require("./selection-state");
 const { createProcessView } = require("./process-view");
 const { createScrollFollow, updateStreamText } = require("./stream-presentation");
-const { createAbortController } = require("./transport");
+const { createSelectionRequests } = require("./selection-requests");
 const { createExplorationTreeView, treeIcon } = require("./selection-tree");
 const { createExportButton } = require("./selection-export-button");
 const { resolveExportScope, renderExplorationNote, blockIdSuffix, rootOffsetFor, turnTitle: exportTurnTitle } = require("./selection-note-export");
@@ -59,7 +59,10 @@ function passageAt(body, range) {
   const prefix = body.ownerDocument.createRange();
   prefix.selectNodeContents(body);
   prefix.setEnd(range.startContainer, range.startOffset);
-  return { text, offset: prefix.toString().length };
+  const offset = prefix.toString().length;
+  const end = offset + text.length;
+  const rendered = body.textContent;
+  return { text, offset, before: rendered.slice(Math.max(0, offset - 80), offset), after: rendered.slice(end, end + 80) };
 }
 
 // Quotes store text offsets in the rendered answer. Prefer the recorded
@@ -114,21 +117,24 @@ function highlightSlot(win, name) {
 
 function createSelectionPopup({
   path = null, readNote, sidebar = null, sourceName = null, sessionTitle, text, capture, anchor, doc, environment, settings, translate, saved,
-  onMinimize, onClose, onTransfer = null, explorationDrag, onPin = () => {},
-  container = doc.body, admit = () => null, onChange = () => {}, onActivate = () => {},
+  explorationId = saved?.explorationId ?? globalThis.crypto.randomUUID(), persistence,
+  onMinimize, onClose, onTransfer = null, explorationDrag, isPinned = () => false, onPin = () => {},
+  container = doc.body, focusOnOpen = true, panelState, onChange = () => {}, onActivate = () => {},
 }) {
   const { ui, network, secrets, scheduler } = environment;
   const win = doc.defaultView;
   // A sidebar exploration passes its session source instead of a note.
   const runtime = createSelectionExploration({ path, readNote, sidebar, getSettings: () => settings().quickAsk, secrets, network, scheduler,
-    snapshot: saved?.request });
-  // Panel ids restart with the plugin. Transfer identities live in session logs.
-  const explorationId = sidebar ? saved?.explorationId ?? globalThis.crypto.randomUUID() : null;
+    snapshot: panelState ? { ...saved.request, nonStreaming: panelState.nonStreaming } : saved?.request });
   const history = createSelectionHistory(text, saved?.history, capture);
   const markBranchRanges = highlightSlot(win, BRANCH_HIGHLIGHT);
   const markFocus = highlightSlot(win, FOCUS_HIGHLIGHT);
   const meter = createByteMeter();
-  const stops = new Map();
+  const requests = createSelectionRequests({ runtime, network, history, persistence,
+    current: () => current, repaint, branchChanged, paintTree, onChange });
+  const { send, suggest } = requests;
+  const readOnly = saved?.readOnly === true;
+  const changed = () => persistence?.changed();
   const create = (parent, tag, cls, text, attributes) => ui.createEl(parent, tag, { cls, text, attributes });
   const button = (parent, text, action, attributes = {}, cls) => {
     const control = create(parent, "button", cls, text, { type: "button", ...attributes });
@@ -178,7 +184,7 @@ function createSelectionPopup({
   // panel and keeps its requests running; close ends the exploration.
   // Taking content out lives at the end of the path, the model beside the
   // question box.
-  const stopButton = iconButton(controls, "square", translate("explore.stop"), () => stops.get(current?.turn.id)?.abort());
+  const stopButton = iconButton(controls, "square", translate("explore.stop"), () => requests.stop(current?.turn.id));
   stopButton.hidden = true;
   // Model and effort belong to this exploration. The button sits beside the
   // question box, or beside retry when an answer failed or stopped: the
@@ -193,7 +199,7 @@ function createSelectionPopup({
     // A model can disappear or lose its key between opening and choosing.
     const pick = (change, failure) => {
       if (closed) return;
-      if (change()) describeSelection();
+      if (change()) { describeSelection(); changed(); }
       else if (failure) ui.notice(translate(failure));
     };
     closeModelMenu = ui.modelMenu(modelButton, [
@@ -221,14 +227,13 @@ function createSelectionPopup({
   }
   // Pinned, the panel stays on screen when its note does not, for example to
   // drag an export into another note or to write beside the answers.
-  let pinned = false;
   const pinButton = iconButton(controls, "pin", translate("explore.pin"), () => {
-    setPinned(!pinned);
-    onPin(pinned);
+    onPin(!isPinned());
+    paintPin();
   }, "scholar-quick-ask-exploration-pin");
-  pinButton.setAttribute("aria-pressed", "false");
-  function setPinned(value) {
-    pinned = value;
+  paintPin();
+  function paintPin() {
+    const pinned = isPinned();
     pinButton.setAttribute("aria-pressed", String(pinned));
     pinButton.classList.toggle("is-active", pinned);
     const label = translate(pinned ? "explore.unpin" : "explore.pin");
@@ -272,7 +277,8 @@ function createSelectionPopup({
   // keeps rendering and keeps its scroll position underneath.
   const stage = create(panel, "div", "scholar-quick-ask-exploration-stage");
   const content = create(stage, "div", "scholar-quick-ask-exploration-content");
-  const tree = createExplorationTreeView({ parent: stage, ui, translate, onSelectionChange: () => describeExport(), onOpen: id => {
+  const tree = createExplorationTreeView({ parent: stage, ui, translate, selectedIds: saved?.selectedIds, anchor: panelState?.anchor,
+    onSelectionChange: () => { describeExport(); changed(); }, onOpen: id => {
     if (id === current?.turn.id) {
       setTree(false);
       current.focusTitle();
@@ -312,6 +318,7 @@ function createSelectionPopup({
     left = clamp(origin.left + dx, EDGE, win.innerWidth - origin.width - EDGE);
     top = clamp(origin.top + dy, EDGE, win.innerHeight - origin.height - EDGE);
     layout();
+    changed();
   });
   pointerGesture(resize, () => true, () => panel.getBoundingClientRect(), (origin, dx, dy) => {
     left = origin.left;
@@ -319,6 +326,7 @@ function createSelectionPopup({
     width = clamp(origin.width + dx, Math.min(280, win.innerWidth - 2 * EDGE), win.innerWidth - 2 * EDGE);
     height = clamp(origin.height + dy, Math.min(220, win.innerHeight - 2 * EDGE), win.innerHeight - 2 * EDGE);
     layout();
+    changed();
   });
 
   function repaint(turn) {
@@ -350,96 +358,25 @@ function createSelectionPopup({
       content.inert = open;
       if (open) tree.reveal(history.active.id);
       describeExport();
+      changed();
     }
     if (!focus) return;
     if (open) tree.reveal(history.active.id, { focus: true });
     else treeButton.focus({ preventScroll: true });
   }
 
-  async function suggest(turn) {
-    if (closed || turn.suggesting) return;
-    turn.suggesting = true;
-    repaint(turn);
-    let suggestions;
-    try { suggestions = await runtime.suggest(turn, usage => addUsage(turn, usage)); }
-    catch { suggestions = []; }
-    if (closed) return;
-    turn.suggestions = suggestions;
-    turn.suggesting = false;
-    repaint(turn);
-  }
-
-  // Every billed request of an answer counts toward it, including earlier
-  // attempts before a retry and a fallback suggestion request.
-  function addUsage(turn, usage) {
-    if (closed || !usage?.samples?.length) return;
-    turn.usageSamples = [...(turn.usageSamples ?? []), ...usage.samples];
-    turn.usageModel = usage.model ?? turn.usageModel ?? null;
-    // Inactive turns skip repaint(), but their usage changes the open total.
-    if (current && current.turn !== turn) current.paintUsage();
-  }
-
   function explorationUsage() {
     return history.view().turns.reduce((total, turn) => total + (usageTotals(turn.usageSamples).total ?? 0), 0);
   }
 
-  async function send(turn) {
-    if (closed || turn.status === "running") return;
-    Object.assign(turn, { status: "running", answer: "", refusalExplanation: undefined, reasoning: "", detail: "", error: null, suggestions: [] });
-    const stop = createAbortController(network);
-    stops.set(turn.id, stop);
-    current?.turn === turn ? current.paint() : branchChanged(turn);
-    paintTree();
-    onChange();
-    let result;
-    try {
-      result = await runtime.answer(turn, history.ancestors(turn.parentId), answer => {
-        if (closed) return;
-        turn.answer = answer;
-        repaint(turn);
-      }, reasoning => {
-        if (closed) return;
-        turn.reasoning = reasoning;
-        repaint(turn);
-      }, stop.signal);
-    } catch (error) {
-      // The runtime reports its own failures; this only keeps an unexpected
-      // rejection from leaving the turn running, without hiding its message.
-      result = { status: "failed", error: "request", text: turn.answer, reasoning: turn.reasoning,
-        detail: error instanceof Error ? error.message : String(error) };
-    } finally { if (stops.get(turn.id) === stop) stops.delete(turn.id); }
-    if (closed) return;
-    if (result.status === "aborted") {
-      // Only a reader stop reaches here; closing returns above.
-      if (!stop.signal.aborted) return;
-      Object.assign(turn, { status: "stopped", error: null, detail: "" });
-    } else {
-      Object.assign(turn, { status: result.status, answer: result.text ?? "", reasoning: result.reasoning ?? turn.reasoning,
-        refusalExplanation: result.refusalExplanation, detail: result.detail, error: result.error, suggestions: result.suggestions ?? [] });
-    }
-    addUsage(turn, result.usage);
-    repaint(turn);
-    branchChanged(turn);
-    paintTree();
-    onChange(turn);
-    if (turn.status === "completed" && !turn.suggestions.length) void suggest(turn);
+  function writable() {
+    if (readOnly) ui.notice(translate("explore.readOnly"));
+    return !readOnly;
   }
 
-  // Limits are checked only when a request would start; running answers are
-  // never cut off, even when they carry a tree past its limit.
-  function admitted() {
-    const reason = admit();
-    if (reason) ui.notice(translate(`explore.full.${reason}`));
-    return !reason;
-  }
-
-  // Returns the new turn, or null when nothing was sent (closed, over a
-  // limit, or the parent is unfinished); callers keep their draft then.
-  // onAccepted runs once the turn exists but before it is sent, so a draft
-  // moved into the new turn is never counted twice by the limit check that
-  // sending triggers.
+  // Clear a submitted draft before saving the new turn.
   function followUp(kind, text, quote, onAccepted) {
-    if (closed || !admitted()) return null;
+    if (closed || !writable()) return null;
     const turn = history.followUp(history.active.id, kind, text, quote);
     if (!turn) return null;
     onAccepted?.();
@@ -535,7 +472,7 @@ function createSelectionPopup({
 
   function leave() {
     if (!current) return;
-    current.turn.scroll = content.scrollTop;
+    current.turn.scroll = current.scroll();
     current.dispose();
     if (frame !== null) win.cancelAnimationFrame(frame);
     frame = null;
@@ -543,9 +480,11 @@ function createSelectionPopup({
   }
 
   function show(id, { focus = false, passage = null } = {}) {
+    if (current) onActivate();
     setTree(false);
     leave();
     const turn = history.select(id);
+    changed();
     const parent = history.get(turn.parentId);
     renderPath(turn);
     ui.clear(content);
@@ -566,7 +505,8 @@ function createSelectionPopup({
     labelWithHiddenText(ui, pagerSlot, translate("explore.sameSource"), heading);
 
     const follow = createScrollFollow();
-    const process = createProcessView(content, { ui, translate, onToggle: () => follow.pause() });
+    const process = createProcessView(content, { ui, translate, onToggle: () => follow.pause(),
+      reasoningScroll: panelState?.reasoning ? panelState.processTop : null });
     const status = create(content, "div", "scholar-quick-ask-exploration-status", "", { role: "status" });
     const statusText = create(status, "span");
     const statusDetail = create(status, "small", "scholar-quick-ask-exploration-detail");
@@ -577,7 +517,8 @@ function createSelectionPopup({
         .catch(() => ui.notice(translate("composer.copyFailed")));
     });
     const retry = iconButton(actions, "rotate-ccw", translate("common.retry"), () => {
-      if (!admitted()) return;
+      if (!writable()) return;
+      onActivate();
       follow.submit();
       void send(turn);
     });
@@ -615,7 +556,7 @@ function createSelectionPopup({
     };
     const syncInput = () => { submit.disabled = !input.value.trim(); fitInput(); };
     input.value = turn.draft;
-    input.addEventListener("input", () => { turn.draft = input.value; syncInput(); });
+    input.addEventListener("input", () => { turn.draft = input.value; syncInput(); changed(); });
     // Enter sends; Shift+Enter adds a line. Never submit while an IME is composing.
     input.addEventListener("keydown", event => {
       if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
@@ -636,7 +577,10 @@ function createSelectionPopup({
 
     let readerMoved = false;
     const moved = () => { readerMoved = true; follow.pause(); };
-    const observeScroll = () => follow.scroll({ top: content.scrollTop, height: content.scrollHeight, viewport: content.clientHeight });
+    const observeScroll = () => {
+      follow.scroll({ top: content.scrollTop, height: content.scrollHeight, viewport: content.clientHeight });
+      if (turn.status !== "running") changed();
+    };
     const wheel = event => { if (event.deltaY < 0) moved(); else readerMoved = true; };
     content.addEventListener("scroll", observeScroll, { passive: true });
     content.addEventListener("wheel", wheel, { passive: true });
@@ -723,6 +667,7 @@ function createSelectionPopup({
       create(draftQuote, "span", "scholar-quick-ask-exploration-draft-text", turn.draftQuote.text, { title: turn.draftQuote.text });
       iconButton(draftQuote, "x", translate("explore.removeQuote"), () => {
         turn.draftQuote = null;
+        changed();
         paintQuote();
         input.focus();
       });
@@ -756,7 +701,7 @@ function createSelectionPopup({
         paintUsage();
       }
       actions.hidden = copy.hidden && retry.hidden && usageButton.hidden;
-      const stoppable = running && stops.has(turn.id);
+      const stoppable = running && requests.running(turn.id);
       // A hidden button cannot keep focus; leave it on the panel instead.
       if (!stoppable && stopButton.contains(doc.activeElement)) panel.focus({ preventScroll: true });
       stopButton.hidden = !stoppable;
@@ -814,7 +759,7 @@ function createSelectionPopup({
       ui.clear(suggestions);
       if (!completed) return;
       if (turn.suggesting) create(suggestions, "small", null, translate("explore.suggesting"), { role: "status" });
-      else if (!turn.suggestions.length) button(suggestions, translate("explore.retrySuggestions"), () => void suggest(turn),
+      else if (!turn.suggestions.length) button(suggestions, translate("explore.retrySuggestions"), () => { if (writable()) void suggest(turn); },
         {}, "scholar-quick-ask-exploration-suggestion-retry");
       else for (const question of turn.suggestions) {
         const asked = history.askedFollowUp(turn.id, "question", question) !== null;
@@ -828,10 +773,17 @@ function createSelectionPopup({
 
     current = {
       turn, paint, paintBranches, paintUsage,
+      panelState: () => ({ usage: !usagePanel.hidden, siblings: siblingSlot.querySelector("details")?.open,
+        process: process.element.open, processTop: process.scrollTop,
+        reasoning: process.element.querySelector("details")?.open, inputTop: input.scrollTop }),
+      // Markdown may still be laying out when a save or branch switch
+      // happens. Keep the intended offset until the body can scroll.
+      scroll: () => renderedRoot && !bodyReady && !readerMoved ? turn.scroll : content.scrollTop,
       focusTitle() { title.focus({ preventScroll: true }); },
       quoteAt(range) { return bodyReady && turn.status === "completed" ? passageAt(renderedRoot, range) : null; },
       draftQuote(quote) {
         turn.draftQuote = quote;
+        changed();
         paintQuote();
         input.focus();
       },
@@ -848,22 +800,39 @@ function createSelectionPopup({
     };
     paintQuote();
     paintBranches();
+    const siblings = siblingSlot.querySelector("details");
+    if (siblings && panelState?.siblings) siblings.open = true;
+    if (panelState?.usage) showUsagePanel(true);
     content.scrollTop = turn.scroll;
     if (focus) title.focus({ preventScroll: true });
     paint();
+    if (panelState?.process != null) {
+      input.scrollTop = panelState.inputTop;
+      process.element.open = panelState.process;
+      if (panelState.reasoning) {
+        paint();
+        const reasoning = process.element.querySelector("details");
+        if (reasoning) reasoning.open = true;
+      }
+    }
   }
 
   show(history.active.id);
-  panel.focus({ preventScroll: true });
-  if (history.active.status === "new") void send(history.active);
+  if (saved?.treeOpen) setTree(true);
+  if (panelState && treeOpen) {
+    tree.root.scrollTop = panelState.top;
+    tree.root.scrollLeft = panelState.left;
+  }
+  panelState = null;
+  if (focusOnOpen) panel.focus({ preventScroll: true });
+  if (!saved?.history && history.active.status === "new") void send(history.active);
 
   function close() {
     if (closed) return;
     closed = true;
     closeModelMenu?.();
     exportButton.dispose();
-    runtime.close();
-    stops.clear();
+    requests.close();
     leave();
     tree.dispose();
     win.removeEventListener("resize", layout);
@@ -872,12 +841,19 @@ function createSelectionPopup({
   }
 
   function snapshot(historySnapshot) {
-    return { ...(sidebar ? { explorationId } : {}), request: runtime.snapshot(), history: historySnapshot, geometry: { left, top, width, height } };
+    return { explorationId, ...(readOnly && { readOnly }), request: runtime.snapshot(), history: historySnapshot,
+      treeOpen, selectedIds: tree.selectedIds(),
+      geometry: { left, top, width, height } };
   }
 
   return {
     root: panel,
-    path,
+    rename(next) {
+      path = next;
+      runtime.rename(next);
+      origin.textContent = translate("explore.pinnedFrom", { name: explorationTitle({ path }) });
+      persistence?.rename(next);
+    },
     quoteAt(range) { return current?.quoteAt(range) ?? null; },
     followUp(quote) { followUp("selection", quote.text, quote); },
     draftQuote(quote) { current?.draftQuote(quote); },
@@ -889,6 +865,7 @@ function createSelectionPopup({
     // Minimizing only hides the panel. Requests, streaming and layout carry
     // on, so restoring shows the answer as far as it has come.
     minimize() {
+      persistence?.saveView();
       // A hidden panel would leave its open menu invisible but still open.
       closeModelMenu?.();
       panel.classList.add("is-minimized");
@@ -909,20 +886,24 @@ function createSelectionPopup({
       if (away) origin.classList.toggle("is-truncated", origin.scrollWidth > origin.clientWidth);
     },
     title: rootText,
-    running: () => stops.size > 0,
+    running: () => requests.running(),
+    busy: () => requests.running() || history.view().turns.some(turn => turn.suggesting),
+    panelState: () => ({ ...current.panelState(), nonStreaming: runtime.snapshot().nonStreaming,
+      anchor: tree.anchor, top: tree.root.scrollTop, left: tree.root.scrollLeft }),
     bytes: () => meter({ explorationId, request: runtime.snapshot(), history: history.view() }),
-    position: () => ({ left, top }),
     moveBy(dx, dy) {
       left += dx;
       top += dy;
       layout();
+      changed();
     },
     snapshot() {
       const { activeId, turns } = history.view();
-      return snapshot({ activeId, turns: turns.map(turn => turn.id === activeId ? { ...turn, scroll: content.scrollTop } : turn) });
+      return snapshot({ activeId, turns: turns.map(turn => turn.id === activeId ? { ...turn, scroll: current.scroll() } : turn) });
     },
     suspend() {
-      history.active.scroll = content.scrollTop;
+      requests.suspend();
+      history.active.scroll = current.scroll();
       const saved = snapshot(history.suspend());
       close();
       return saved;

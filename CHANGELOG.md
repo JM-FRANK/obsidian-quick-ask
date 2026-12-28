@@ -13,11 +13,14 @@
 - With web search set to the model provider's search, Claude models on this protocol search in a separate request.
 - If the provider rejects earlier Claude reasoning after the conversation changed, Quick Ask drops that reasoning and sends the request once more.
 - Token usage lists **Cache writes** when the provider reports them.
+- **Selection explorations survive a restart.** They are saved automatically, and quitting Obsidian or disabling Quick Ask no longer clears them. Open the note or conversation again and its explorations are back as cards. Click one to continue from the same branch, position and draft. They follow a renamed or moved note. **×** also deletes the saved exploration, and deleting a conversation deletes the explorations started from it. Each one stores a copy of the whole note, unencrypted like conversations.
 - **Drag a sidebar exploration into a conversation.** Explorations started from a sidebar message can now be dropped on any conversation, as note explorations could. They wait as a card above the input and go with your next question.
 
 ### Changed
 
 - New attachments and `get-image` results stay in the conversation for follow-ups. Requests allow up to 100 images and 45 MB of base64 image data. Changed, missing or excess older images leave permanent text notes, and their thumbnails show why.
+- Selection explorations no longer have a size limit. The 8 MiB and 32 MiB limits on asking are gone.
+- **Clear all Quick Ask data** also deletes saved explorations.
 - Removed **Keep cached images**. If you had it off, restarting Obsidian now keeps your images. Deleting or clearing conversations removes unused cached images and preserves draft images.
 - Conversations are saved in a new format that does not depend on the provider or request protocol. New conversations use it from the start. Older conversations are not rewritten when you open them, though Quick Ask may append recovery records after an interruption. A conversation upgrades when you send its first new question in 1.2, once the question passes the initial checks and is recorded, even if the provider then rejects it. Renaming, switching the role or a model of the same protocol, withdrawing a question and manual compaction alone do not upgrade it. Switching to another protocol does.
 - Exporting Quick Ask data normally writes conversations in the new format without changing your local conversations. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Import accepts the old format, the new format and conversations that mix both.
@@ -33,6 +36,7 @@
 - Compaction no longer accepts a summary from a reply that asks to use a tool. It reports a failure and leaves the history as it was.
 - Quick Ask recognizes common token rate limit wording such as “TPM”, “per minute” and “in the last minute” to avoid unnecessary compaction. An explicit context overflow code takes priority over this wording.
 - On Responses connections, reasoning, answers and refusals that a provider sends only in the final stream event are now kept, as long as the stream identifies the output they belong to.
+- When a provider's error message repeats your API key, Quick Ask replaces the key before showing or saving the message.
 
 ### Compatibility
 
@@ -41,6 +45,7 @@
 - 1.2.0-beta.2 shows a card from a sidebar exploration as an ordinary message, and withdrawing its question there loses the card. Do not go back to it with such a conversation.
 - Quick Ask 1.1.x and 1.2.0-beta.1 cannot open or continue conversations that started on Anthropic Messages.
 - Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open a conversation that has switched protocols read-only. Do not use 1.1.0 with one.
+- Quick Ask 1.1.x does not show explorations saved by 1.2 and leaves their files alone. They are back when you return to 1.2.
 - Requires desktop Obsidian 1.13.7 or later.
 - Once you continue a conversation in 1.2, Quick Ask 1.1.1 to 1.1.3 open it read-only. They may show only part of the conversation. Deleting and exporting still work. Conversations you have neither continued nor switched to another protocol in 1.2 keep working normally in 1.1.x.
 - Quick Ask 1.1.1 to 1.1.3 open conversations exported in the new format read-only.

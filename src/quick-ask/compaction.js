@@ -10,7 +10,7 @@ const { isUserMessage, callsFromItem, isToolOutput, toolOutputId } = require("./
 
 const { estimateItems, estimateText } = require("./tokens");
 const {
-  responsesCompactUrl, responsesInputTokensUrl, responsesResponseUrl,
+  redactApiKey, responsesCompactUrl, responsesInputTokensUrl, responsesResponseUrl,
   isResponsesMessage, responsesMessageText, responsesInputTokenCount,
 } = require("./transport");
 
@@ -341,7 +341,10 @@ async function requestOfficialCompaction({ network, baseUrl, apiKey, body, signa
   const ok = typeof status === "number" && status >= 200 && status < 300;
   const capability = capabilityFromResponse(status, response?.text ?? response?.json);
   if (capability === false) return { supported: false, status };
-  if (!ok) return { supported: capability, status, error: safeParse(response?.text) };
+  if (!ok) {
+    const error = safeParse(response?.text, (_, value) => redactApiKey(value, apiKey));
+    return { supported: capability, status, error };
+  }
   const parsed = typeof response.json === "object" && response.json !== null ? response.json : safeParse(response.text);
   if (!Array.isArray(parsed?.output) || parsed.output.length === 0 || parsed.output.some(item => !item || typeof item.type !== "string")) {
     return { supported: null, status, error: { code: "PROTOCOL", message: "Compaction returned no valid replacement items" } };
@@ -349,9 +352,9 @@ async function requestOfficialCompaction({ network, baseUrl, apiKey, body, signa
   return { supported: true, output: parsed.output, usage: parsed.usage ?? null, raw: parsed };
 }
 
-function safeParse(text) {
+function safeParse(text, reviver) {
   if (typeof text !== "string" || text.length === 0) return null;
-  try { return JSON.parse(text); } catch { return null; }
+  try { return JSON.parse(text, reviver); } catch { return null; }
 }
 
 // Retrieve a stored Response. Only an explicit not-found answer means the turn

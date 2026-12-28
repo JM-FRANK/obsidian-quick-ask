@@ -241,15 +241,15 @@ test("the suffix sampler rejects the last four byte values and maps every symbol
   assert.match(blockIdSuffix(), /^[0-9a-z]{3}$/);
 });
 
-test("askedAt survives suspend, JSON storage and reopening, while legacy turns stay undated", ({ mock }) => {
+test("askedAt survives suspend, JSON storage and reopening, while legacy turns stay undated", async ({ mock }) => {
   const clock = mock.method(Date, "now", () => askedAt);
   const history = createSelectionHistory("Passage");
   history.active.status = "completed";
   clock.mock.mockImplementation(() => askedAt + 1250);
   history.followUp(0, "question", "Why?").status = "running";
   const store = createSelectionStore();
-  store.save(1, "Note.md", "Passage", { history: history.suspend() });
-  const saved = store.take(1).snapshot.history;
+  store.save(store.add({ id: 1, path: "Note.md", title: "Passage" }), { history: history.suspend() });
+  const saved = (await store.inspect(1)).snapshot.history;
   const reopened = createSelectionHistory("Passage", saved);
   assert.equal(reopened.get(0).askedAt, askedAt);
   assert.equal(reopened.get(1).askedAt, askedAt + 1250);

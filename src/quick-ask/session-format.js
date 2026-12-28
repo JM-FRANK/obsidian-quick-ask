@@ -71,11 +71,18 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  * @typedef {{code:string,message:string,status?:number|null,hint?:string}} Failure
  * @typedef {{source:string,usage:JsonObject,attemptId?:string,scope?:'search'}} Sample
  * @typedef {{version:1,inputTokens:number,localTokens:number,imageKeys:string[],transientImages:number}} Anchor
- * @typedef {{turnId:string,config?:Config,editDraft?:Draft,processVersion?:1,question:string,
+ * @typedef {{offset:number,text:string,before:string,after:string}} ExplorationQuote
+ * @typedef {{nodeId:number,parentId:number|null,kind:'selection'|'question',quote:ExplorationQuote|null}} ExplorationNode
+ * @typedef {{kind:'note',path:string}|({kind:'sidebar',sessionId:string,messageKey:string}&
+ *   ({conversation:string,selection:string}|{frozen:false,text:string,before:string,after:string}))} ExplorationSource
+ * @typedef {{activeId:number,nodes:{scroll:number,draft:string,draftQuote:ExplorationQuote|null}[],
+ *   geometry?:{left:number,top:number,width:number,height:number},treeOpen:boolean,selectedIds:number[],
+ *   sourcePosition?:{mode:string,top:number,left:number,line?:number}|null,config?:Config}} ExplorationView
+ * @typedef {Partial<ExplorationNode>&{turnId:string,config?:Config,editDraft?:Draft,processVersion?:1,question:string,
  *   images?:string[],pdfs?:PdfSummary[],removedPdfPages?:number,additions?:Mutation[],webSearch?:boolean,searchExecution?:'mixed'|'independent',
  *   nextSearchEnabled?:boolean,reasoningEffort?:Effort,reasoningAnchor?:Effort,rendererVersion?:number}} Started
  * @typedef {{turnId:string,config?:Config,state:string,text:string,reasoning?:string,error?:Failure|null,
- *   incompleteReason?:'refusal',refusalExplanation?:string,
+ *   incompleteReason?:'refusal',refusalExplanation?:string,suggestions?:string[],
  *   usageSamples?:Sample[],occupancyAnchor?:Anchor|JsonObject|null,sources?:Source[],searchSuggestions?:string[],
  *   searchStatuses?:SearchStatus[],displayText?:string}} Finished
  * @typedef {{id:string,order:number}&({kind:'text'|'reasoning',text:string}|{kind:'tool',groupId:string,callId:string})} Step
@@ -111,6 +118,10 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   'item/output':ItemPayload|LegacyItems,
  *   'history/input':ItemPayload,
  *   'history/output':ItemPayload,
+ *   'exploration/source':ExplorationSource,
+ *   'exploration/asked':ExplorationNode & {turnId:string,question:string,config:Config,additions?:Mutation[]},
+ *   'exploration/view':ExplorationView,
+ *   'exploration/suggestions':{turnId:string,suggestions:string[],model?:string|null,usageSamples?:Sample[]},
  *   'turn/started':Started,
  *   'turn/response-created':{turnId:string,responseId:string|null,stored?:boolean},
  *   'turn/accepted':{turnId:string},

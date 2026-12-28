@@ -2,7 +2,7 @@ const { reasoningSummary } = require('./turn-process');
 
 // The disclosure owns a lazily rendered, throttled Markdown body. Collapsed
 // reasoning never invokes MarkdownRenderer; copying always uses the full source.
-function createReasoningView(parent, { ui, label, labels, onLayout = () => {}, onToggle = () => {} }) {
+function createReasoningView(parent, { ui, label, labels, onLayout = () => {}, onToggle = () => {}, onRendered }) {
   const element = ui.createEl(parent, 'details', { cls: 'scholar-quick-ask-reasoning scholar-quick-ask-process-row' });
   const summary = ui.createEl(element, 'summary');
   ui.setIcon(ui.createEl(summary, 'span', { cls: 'scholar-quick-ask-process-icon', attributes: { 'aria-hidden': 'true' } }), 'brain');
@@ -31,7 +31,10 @@ function createReasoningView(parent, { ui, label, labels, onLayout = () => {}, o
     catch { if (current === generation && !disposed && element.open) ui.setText(target, source); }
     finally {
       painting = false;
-      if (current === generation && !disposed && element.open) onLayout();
+      if (current === generation && !disposed && element.open) {
+        onRendered?.();
+        onLayout();
+      }
       schedule();
     }
   }

@@ -1,9 +1,4 @@
-const MIB = 1024 * 1024;
-// Admission limits, not truncation limits: a request may start while its tree
-// is below SELECTION_TREE_BYTES and the whole store below SELECTION_TOTAL_BYTES.
-// An answer that is already running always finishes, even past either limit.
-const SELECTION_TREE_BYTES = 8 * MIB;
-const SELECTION_TOTAL_BYTES = 32 * MIB;
+const CACHE_BYTES = 32 * 1024 * 1024;
 
 // Native counting where the host provides it (Node's Buffer in Electron);
 // the loop below matches it, counting a lone surrogate as U+FFFD (3 bytes).
@@ -28,18 +23,8 @@ function countUtf8Bytes(text) {
   return bytes;
 }
 
-// UTF-8 bytes of every string an exploration keeps: the note copy, questions,
-// answers, reasoning, drafts and quotes. Live trees are measured on demand.
-function measureBytes(value) {
-  if (typeof value === "string") return utf8Length(value);
-  if (!value || typeof value !== "object") return 0;
-  let bytes = 0;
-  for (const item of Array.isArray(value) ? value : Object.values(value)) bytes += measureBytes(item);
-  return bytes;
-}
-
 // A per-tree meter. Strings are immutable, so a field whose value is the same
-// string as last time keeps its cached size: repeated limit checks only count
+// string as last time keeps its cached size: repeated budget checks only count
 // text that changed (a growing answer, a new turn), not the whole note again.
 // The cache holds each measured string until the next check, so fields the
 // reader edits between checks (drafts) are measured fresh and never cached;
@@ -71,65 +56,184 @@ function createByteMeter() {
   };
 }
 
-// Tracks every exploration tree: live ones measure themselves, saved ones are
-// kept as encoded snapshots. Nothing is evicted; the reader closes trees.
-function createSelectionStore({ treeLimit = SELECTION_TREE_BYTES, totalLimit = SELECTION_TOTAL_BYTES } = {}) {
-  const saved = new Map();
-  const live = new Map();
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
+// Window ownership and panel state survive eviction. Only resident bodies
+// participate in the LRU, including snapshots left by closed windows.
+function createSelectionStore({ budget = CACHE_BYTES, read, verify, hasPending } = {}) {
+  const cards = new Map();
+  const bySource = new Map();
+  const byWindow = new Map();
+  let trayOrder = 0;
+  const resident = new Set();
+  let checking = false, requested = false;
+  const key = card => card.sessionId ? "session:" + card.sessionId : "note:" + card.path;
 
-  function treeBytes(id) {
-    if (live.has(id)) return live.get(id)();
-    return saved.get(id)?.data.byteLength ?? 0;
+  function include(index, key, card) {
+    const group = index.get(key) ?? new Set();
+    group.add(card);
+    index.set(key, group);
   }
 
-  function totalBytes() {
-    let bytes = 0;
-    for (const entry of saved.values()) bytes += entry.data.byteLength;
-    for (const measure of live.values()) bytes += measure();
-    return bytes;
+  function exclude(index, key, card) {
+    const group = index.get(key);
+    group.delete(card);
+    if (!group.size) index.delete(key);
   }
 
-  function peek(id) {
-    const entry = saved.get(id);
-    return entry ? { path: entry.path, ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), title: entry.title,
-      snapshot: JSON.parse(decoder.decode(entry.data)) } : null;
+  function add(summary) {
+    const card = { ...summary, trayOrder: 0, body: null, doc: null,
+      minimized: true, away: false, pinned: false, unread: false, z: 0 };
+    cards.set(card.id, card);
+    include(bySource, key(card), card);
+    return card;
+  }
+
+  function detach(card) {
+    if (card.doc) exclude(byWindow, card.doc, card);
+    Object.assign(card, { doc: null, minimized: true, away: false, pinned: false, unread: false, z: 0, beforePopup: null });
+  }
+
+  function remove(id) {
+    const card = cards.get(id);
+    if (!card) return;
+    detach(card);
+    resident.delete(card);
+    card.body = null;
+    cards.delete(id);
+    exclude(bySource, key(card), card);
+  }
+
+  function touch(card) {
+    resident.delete(card);
+    resident.add(card);
+  }
+
+  function canUnload(card) {
+    const { entry, snapshot } = card.body;
+    return !card.fixture && !snapshot?.readOnly && !hasPending(card.id)
+      && (!entry || (entry.persistence && !entry.shown && !entry.popup.busy()));
+  }
+
+  function trim() {
+    if (!hasPending) return;
+    requested = true;
+    if (checking) return;
+    checking = true;
+    queueMicrotask(checkBudget);
+  }
+
+  async function checkBudget() {
+    requested = false;
+    try {
+      let bytes = 0;
+      for (const { body } of resident) {
+        if (body.entry) body.bytes = body.entry.popup.bytes();
+        bytes += body.bytes;
+      }
+      for (const card of resident) {
+        if (bytes <= budget) break;
+        if (!canUnload(card)) continue;
+        const body = card.body;
+        const { entry, snapshot } = body;
+        // A changed view enters the log queue. Start again in current LRU
+        // order after the write, since the panel may have reopened meanwhile.
+        const saving = entry?.persistence.saveView();
+        if (saving) {
+          // Successful writes already schedule a check in storage.
+          void saving.then(ok => { if (!ok) trim(); });
+          return;
+        }
+        const current = await verify(card);
+        // Recompute the budget and save any scroll change that arrived
+        // during the read. Never release a replacement body on this result.
+        if (requested || card.body !== body || !resident.has(card) || entry?.persistence.viewPending) {
+          requested = true;
+          return;
+        }
+        if (!current || !canUnload(card)) continue;
+        bytes -= body.bytes;
+        if (entry) {
+          card.panel = entry.popup.panelState();
+          entry.popup.close();
+        } else card.panel = { nonStreaming: snapshot.request?.nonStreaming };
+        card.body = null;
+        resident.delete(card);
+      }
+    } finally {
+      checking = false;
+      if (requested) trim();
+    }
+  }
+
+  function trayCards(source, doc) {
+    const group = bySource.get(key(source)) ?? [];
+    const items = [...group].filter(card => card.minimized && (card.doc ?? card.body?.loading ?? doc) === doc);
+    if (source.path) {
+      for (const card of byWindow.get(doc) ?? []) {
+        if (card.path && card.path !== source.path && card.minimized && card.pinned) items.push(card);
+      }
+    }
+    return items.sort((a, b) => a.trayOrder - b.trayOrder);
   }
 
   return {
-    treeLimit, totalLimit, totalBytes, treeBytes,
-    track(id, measure) {
-      live.set(id, measure);
-      return () => { if (live.get(id) === measure) live.delete(id); };
+    trayCards, touch, trim,
+    toFront(card) { card.trayOrder = ++trayOrder; },
+    all: () => cards.values(),
+    get: id => cards.get(id),
+    hasSource: source => bySource.has(key(source)),
+    group: source => [...(bySource.get(key(source)) ?? [])],
+    add,
+    mount(card, doc, entry) {
+      card.doc = doc;
+      card.minimized = false;
+      card.body = { entry };
+      include(byWindow, doc, card);
+      touch(card);
+      trim();
     },
-    // Saving never rejects: a tree that grew past its limit while answering
-    // keeps everything it received. The owner is a note path, or
-    // { sessionId } for an exploration of a sidebar message; a session is
-    // never stored as a path.
-    save(id, owner, title, snapshot) {
-      const source = typeof owner === "string" ? { path: owner } : { path: null, sessionId: owner.sessionId };
-      saved.set(id, { ...source, title, data: encoder.encode(JSON.stringify(snapshot)) });
+    windowCards: doc => byWindow.get(doc) ?? [],
+    entries: doc => Array.from(byWindow.get(doc) ?? [], card => card.body?.entry).filter(Boolean),
+    rename(card, path) {
+      exclude(bySource, key(card), card);
+      card.path = path;
+      include(bySource, key(card), card);
     },
-    peek,
-    take(id) {
-      const entry = peek(id);
-      if (entry) saved.delete(id);
-      return entry;
+    save(card, snapshot) {
+      detach(card);
+      card.body = { snapshot, bytes: createByteMeter()(snapshot) };
+      resident.add(card);
+      trim();
     },
-    listSaved: () => Array.from(saved, ([id, { path, sessionId, title }]) => ({ id, path, ...(sessionId ? { sessionId } : {}), title })),
-    savedFor: path => [...saved].filter(([, entry]) => entry.path === path).map(([id, entry]) => ({ id, title: entry.title })),
-    savedForSession: sessionId => [...saved].filter(([, entry]) => entry.sessionId === sessionId)
-      .map(([id, entry]) => ({ id, title: entry.title })),
-    delete(id) { saved.delete(id); },
-    // null when a new request may start, otherwise the limit that blocks it.
-    admit(id = null) {
-      if (totalBytes() >= totalLimit) return "total";
-      if (id !== null && treeBytes(id) >= treeLimit) return "tree";
-      return null;
+    async inspect(id) {
+      const card = cards.get(id);
+      if (!card || card.body?.entry) return null;
+      const saved = card.body?.snapshot ?? await read(id);
+      return saved && { path: card.path, title: card.title, snapshot: saved };
     },
-    full: () => totalBytes() >= totalLimit,
-    clear() { saved.clear(); live.clear(); },
+    async restore(id, doc, mount) {
+      const card = cards.get(id);
+      if (!card || (card.doc && card.doc !== doc) || card.body?.entry || card.body?.loading) return;
+      const cached = card.body?.snapshot;
+      if (cached) return mount(card, cached);
+      const claim = { loading: doc };
+      card.body = claim;
+      try {
+        const snapshot = await read(id);
+        if (cards.get(id) !== card || card.body !== claim) return;
+        if (snapshot) mount(card, snapshot);
+        else card.minimized = true;
+      } finally {
+        if (card.body === claim) card.body = null;
+      }
+    },
+    release(doc) {
+      for (const card of cards.values()) if (card.body?.loading === doc) card.body = null;
+      for (const card of byWindow.get(doc) ?? []) detach(card);
+    },
+    listSaved: () => [...cards.values()].filter(card => card.minimized && !card.body?.entry)
+      .map(({ id, title, path, sessionId }) => ({ id, title, path, sessionId })),
+    delete: remove,
+    clear() { resident.clear(); cards.clear(); bySource.clear(); byWindow.clear(); },
   };
 }
 
@@ -217,6 +321,5 @@ function createSelectionHistory(text, snapshot, capture) {
 }
 
 module.exports = {
-  createSelectionStore, createSelectionHistory, sourceKey, measureBytes, createByteMeter, utf8Length, countUtf8Bytes,
-  SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES,
+  createSelectionStore, createSelectionHistory, sourceKey, createByteMeter,
 };

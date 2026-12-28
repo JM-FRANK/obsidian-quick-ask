@@ -147,7 +147,7 @@ function createIdGenerator({ now, random }) {
 // A first upgrade is a concurrency boundary for permissions and withdrawn
 // content. Retain only a digest of the exact legacy prefix until that write,
 // never a second copy of an open conversation or a cache of decoded data.
-async function legacyVersion(text) {
+async function logRevision(text) {
   const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return new Uint8Array(bytes).join(",");
 }
@@ -420,7 +420,7 @@ class QuickAskSessionStore {
       this.legacyGuards.delete(id);
       return null;
     }
-    const guard = { version: await legacyVersion(log.validText) };
+    const guard = { version: await logRevision(log.validText) };
     this.legacyGuards.set(id, guard);
     return guard;
   }
@@ -448,7 +448,7 @@ class QuickAskSessionStore {
       // A null guard means the loaded history was already declared. It
       // cannot authorize upgrading a legacy file restored in its place.
       if (starting && (parsed.running || (upgrade && upgradeGuard === null) || (upgradeGuard && (neutral ||
-          upgradeGuard.version !== await legacyVersion(parsed.validText))))) throw changed();
+          upgradeGuard.version !== await logRevision(parsed.validText))))) throw changed();
       const declareImages = (kind === "session/images" || payload?.retainedImages ||
         (["item/input", "item/output"].includes(kind) && payload?.pdfs && pdfImages(payload.pdfs).length)) && !parsed.records.some(declaresImages);
       const prefix = [];
@@ -476,8 +476,8 @@ class QuickAskSessionStore {
       else if (guard && !neutral && (kind.startsWith("context/") || kind === "session/renamed" ||
           kind.startsWith("compaction/") || expectedText !== undefined || kind === "turn/finished" ||
           upgradeGuard === guard) &&
-          guard.version === await legacyVersion(parsed.validText)) {
-        guard.version = await legacyVersion(parsed.validText + suffix);
+          guard.version === await logRevision(parsed.validText)) {
+        guard.version = await logRevision(parsed.validText + suffix);
       }
       // The JSONL remains immediate. Only its derived activity cache waits for
       // the turn boundary; standalone Context changes still flush immediately.
@@ -717,6 +717,8 @@ function parseLog(raw) {
 
 module.exports = {
   QuickAskSessionStore,
+  sessionSchemaVersion,
+  logRevision,
   CURRENT_SCHEMA_VERSION,
   CHAT_SCHEMA_VERSION,
   isSupportedSession,

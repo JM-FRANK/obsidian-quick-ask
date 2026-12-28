@@ -3,7 +3,7 @@ const { createToolHistoryView } = require('./tool-history-view');
 const { createScrollFollow } = require('./stream-presentation');
 
 // One ordered process list per turn. Inner disclosures always start closed.
-function createProcessView(parent, { ui, translate, onLayout = () => {}, onToggle = () => {} }) {
+function createProcessView(parent, { ui, translate, onLayout = () => {}, onToggle = () => {}, reasoningScroll }) {
   const element = ui.createEl(parent, 'details', { cls: 'scholar-quick-ask-process' });
   const summary = ui.createEl(element, 'summary');
   ui.setIcon(ui.createEl(summary, 'span', { cls: 'scholar-quick-ask-process-chevron', attributes: { 'aria-hidden': 'true' } }), 'chevron-right');
@@ -28,6 +28,11 @@ function createProcessView(parent, { ui, translate, onLayout = () => {}, onToggl
   body.addEventListener('wheel', event => { if (event.deltaY < 0) follow.pause(); }, { passive: true });
   body.addEventListener('touchstart', () => follow.pause(), { passive: true });
   function collapseRows() { for (const row of rows.values()) row.collapse?.(); }
+  function restoreScroll() {
+    if (reasoningScroll == null) return;
+    body.scrollTop = reasoningScroll;
+    reasoningScroll = null;
+  }
   function paint() {
     if (!element.open || !value) return;
     const visible = new Set();
@@ -35,7 +40,7 @@ function createProcessView(parent, { ui, translate, onLayout = () => {}, onToggl
       visible.add(step.id);
       let row = rows.get(step.id);
       if (!row) {
-        if (step.kind === 'reasoning') row = createReasoningView(body, { ui, label: translate('composer.reasoning'),
+        if (step.kind === 'reasoning') row = createReasoningView(body, { ui, label: translate('composer.reasoning'), onRendered: restoreScroll,
           labels: { copy: translate('reasoning.copy'), copyFailed: translate('composer.copyFailed') }, onLayout: layout, onToggle: pause });
         else if (step.kind === 'tool') row = createToolHistoryView(body, { ui, translate, onLayout: layout, onToggle: pause });
         else {
@@ -74,6 +79,7 @@ function createProcessView(parent, { ui, translate, onLayout = () => {}, onToggl
   });
   return {
     element,
+    get scrollTop() { return reasoningScroll ?? body.scrollTop; },
     update(next) {
       value = next;
       element.hidden = !value.steps.length;

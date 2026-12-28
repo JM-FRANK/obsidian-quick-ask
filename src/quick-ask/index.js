@@ -13,6 +13,7 @@ const { createContextTracker } = require("./tracking");
 const { createPreservedCopy, buildExport, parseExport, planImport, clearQuickAskData } = require("./portability");
 const { requestResponseDeletion, requestResponseRetrieval } = require("./compaction");
 const { createQuickAskDragExtension, createCaptureHolder } = require("./drag-source");
+const { createExplorationStorage } = require("./exploration-storage");
 const { registerSelectionExploration } = require("./selection-entry");
 const { addExploration, createPendingContext, derivePendingView, removeExplorations } = require("./pending-context");
 const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, prepareExploration } = require("./selection-transfer");
@@ -297,6 +298,8 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
   });
   let dragExtension = null;
   let registrations = null;
+  const explorationStorage = createExplorationStorage({ ...environment,
+    notice: key => environment.ui.notice(t(settings(), key)) });
   let selectionExploration = null;
 
   let registered = false;
@@ -350,7 +353,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     });
     registrations.registerEditorExtension(dragExtension.extension);
     environment.pdfSelections.register(registrations, observeWindowDocuments, captureHolder);
-    selectionExploration = registerSelectionExploration(registrations, { environment, settings, ...editorModules,
+    selectionExploration = registerSelectionExploration(registrations, { environment, settings, storage: explorationStorage, ...editorModules,
       observeWindowDocuments, isEnabled: () => registered, transferExploration, explorationDrag,
       // Sidebar messages are a second exploration source. The
       // exploration reads the log once and freezes its material.
@@ -469,6 +472,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     plugin.app.workspace.detachLeavesOfType(viewType);
     if (registrations) plugin.removeChild(registrations);
     registrations = null;
+    explorationStorage.stop();
     selectionExploration = null;
     registeredCreator = null;
   }
@@ -583,8 +587,15 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
         });
         if (!result.ok) remoteFailures += 1;
       }
-      await sessionStore.delete(sessionId);
-      selectionExploration?.forgetSession(sessionId);
+      try { await sessionStore.delete(sessionId); }
+      catch (error) {
+        // The session file is removed before the derived index is written.
+        if (!await environment.pluginData.dataAdapter.exists(sessionStore.adapterPathFor(sessionId))) {
+          await explorationStorage.forgetSession(sessionId);
+        }
+        throw error;
+      }
+      await explorationStorage.forgetSession(sessionId);
       trackers.delete(sessionId);
       const deletedDraft = drafts.get(sessionId);
       drafts.delete(sessionId);
@@ -613,6 +624,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     clearData: async () => {
       const result = await clearQuickAskData({
         pluginData: environment.pluginData,
+        explorations: explorationStorage,
         sessionsDirectory: sessionStore.sessionsDirectory,
         indexPath: sessionStore.indexPath,
       });

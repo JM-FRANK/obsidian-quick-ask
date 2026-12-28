@@ -13,6 +13,7 @@ Quick Ask keeps its data in the plugin directory, usually `.obsidian/plugins/qui
 | `data.json` | Settings, including connection profiles and the names of secrets. API keys stay in Obsidian's secret storage. |
 | `quick-ask/sessions/<session-id>.jsonl` | One append-only log per conversation. |
 | `quick-ask/index.json` | The session list: titles, activity times, order and the active session. |
+| `quick-ask/explorations/<exploration-id>.jsonl` | One append-only log per selection exploration, described [below](#selection-explorations). `index.json` beside them is a cache of the cards. |
 | `quick-ask/image-cache/` | Pasted and external images that have no identical file in the Vault, images shrunk before sending and rendered PDF pages. Files are named by content hash. |
 
 The index is a cache. If it is missing or invalid, Quick Ask rebuilds it from the session files. The order and the active selection may reset, but no conversation content is lost, because none is stored there.
@@ -280,6 +281,29 @@ A search or failed read is an ordinary text result. Search excerpts grant no acc
 For display, `turn/tool-started` records the PDF path and the requested range and mode for a read, or the regular expression in `pattern` for a search. Earlier searches retain their original `query` argument and text result on replay.
 
 For a successful read, the `turn/tool-finished` summary lists `pages`, `imagePages` for those returned as images and `omittedPages` for those left out because the model has no image support. For a successful search, it records `matches` (matching pages) and `skipped` (pages without usable text). Counts per matched text and excerpts stay in the text result.
+
+## Selection explorations
+
+An exploration log has the header, record layout and history events of a session, but holds a tree of questions instead of one line. It declares `exploration-tree-v1` next to `neutral-history-v1` in its first record. The sidebar does not support that feature, so it would open such a log read-only rather than read the branches as one conversation. `exploration-log.js` reads and writes these logs.
+
+| Record | Content |
+|---|---|
+| `exploration/source` | Where the exploration started: a note path, or a session with the selected message and the frozen conversation. A later record replaces it, for example after a rename. |
+| `exploration/asked` | Written when a question is asked: attempt `turnId`, `nodeId`, `parentId`, `kind` (`selection` or `question`), text, quote and connection. The first one that has the note also carries its text and the selection in `additions`. |
+| `turn/started`, `history/input`, `history/output`, `turn/finished` | One attempt, appended together when the answer completes, fails or is stopped. |
+| `exploration/suggestions` | Suggested questions that arrived after the answer, with their usage. |
+| `exploration/view` | Active branch, scroll positions, drafts, popup place and tree view. The latest record counts. History stays correct without it. |
+
+Rules that later versions must keep:
+
+- Node IDs are permanent, start at 0 and follow question order without gaps. A retry is a new attempt on the same node, and the last attempt is the one shown.
+- An `exploration/asked` record without a finished attempt reads as a stopped question that can be retried.
+- Quote offsets count UTF-16 units in the rendered answer. The stored text before and after the quote is for finding it again if rendering changes.
+- An attempt has exactly one input and one output. A version that needs more must declare a feature.
+- An unknown source or question kind makes the log read-only, not damaged.
+- A view record is replaced whole, and older versions drop fields they do not know. New lasting data needs its own record kind.
+
+Before each write, Quick Ask compares the log with what it last read or wrote, and refuses to write over a change made elsewhere. A write that failed is retried from memory with the next one.
 
 ## Damaged and partial logs
 

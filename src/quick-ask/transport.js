@@ -4,8 +4,8 @@
 // The module is pure Node-compatible CommonJS. It never requires `obsidian`,
 // never reads the global `fetch`, and never touches `document` or `window`: the
 // caller injects the `network` and `scheduler` capability slices built by
-// src/quick-ask/environment.js. The API key is resolved by the caller and used
-// only to build a request header; it is never stored here.
+// src/quick-ask/environment.js. The caller resolves the API key for request
+// headers and error redaction. It is never stored here.
 //
 // Vocabulary: one "attempt" is one request/stream
 // cycle; the retry budget is shared across both native fetch and the
@@ -275,6 +275,15 @@ function errorMessage(error, fallback) {
     return error.message;
   }
   return fallback;
+}
+
+function redactApiKey(text, apiKey) {
+  apiKey = apiKey?.trim();
+  if (!apiKey || typeof text !== "string") return text;
+  // HTTP errors without a message or code can fall back to the raw JSON body.
+  const escaped = JSON.stringify(apiKey).slice(1, -1);
+  if (escaped !== apiKey) text = text.replaceAll(escaped, "[API key]");
+  return text.replaceAll(apiKey, "[API key]");
 }
 
 function statusOrNull(value) {
@@ -1412,9 +1421,13 @@ async function streamAttempt(options = {}) {
         protocol,
         summary,
       });
-    if (result.ok || result.status === "aborted" || attempt >= MAX_ATTEMPTS) return result;
-    const decision = policy.decide({ error: result.error, attempt, accepted: result.accepted });
-    if (!decision.retry) return result;
+    if (result.ok || result.status === "aborted") return result;
+    const decision = attempt >= MAX_ATTEMPTS ? { retry: false }
+      : policy.decide({ error: result.error, attempt, accepted: result.accepted });
+    if (!decision.retry) {
+      result.error.message = redactApiKey(result.error.message, apiKey);
+      return result;
+    }
     if (decision.delayMs > 0) {
       const waited = await waitForDelay(scheduler, signal, decision.delayMs);
       if (!waited) return abortedAttempt(attempt, useRequestTransport);
@@ -1427,6 +1440,7 @@ async function streamAttempt(options = {}) {
 
 module.exports = {
   normalizeError,
+  redactApiKey,
   isContextOverflow,
   buildRequestBody,
   parseSseEvents,

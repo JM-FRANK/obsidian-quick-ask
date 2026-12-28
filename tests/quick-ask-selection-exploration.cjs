@@ -5,7 +5,7 @@ const { EditorState } = require("@codemirror/state");
 const { captureFromState, validateDrop } = require("../src/quick-ask/drag-source");
 const { createSelectionExploration } = require("../src/quick-ask/selection-exploration");
 const { usageTotals } = require("../src/quick-ask/usage-pill");
-const { createSelectionStore, createSelectionHistory, measureBytes, createByteMeter, utf8Length, countUtf8Bytes, SELECTION_TREE_BYTES, SELECTION_TOTAL_BYTES } = require("../src/quick-ask/selection-state");
+const { createSelectionStore, createSelectionHistory, createByteMeter } = require("../src/quick-ask/selection-state");
 const { highlightSlot } = require("../src/quick-ask/selection-popup");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS } = require("../src/quick-ask/selection-prompts");
 const { buildInstructions, renderContextEnvelope, RENDERER_VERSION } = require("../src/quick-ask/prompt-renderer");
@@ -436,10 +436,10 @@ test("suspending cancels the old stream and restoring keeps its note snapshot", 
 
   source = "Edited after opening the popup";
   const store = createSelectionStore();
-  store.save(1, PATH, "Root", { request: exploration.snapshot(), history: history.suspend() });
+  store.save(store.add({ id: 1, path: PATH, title: "Root" }), { request: exploration.snapshot(), history: history.suspend() });
   exploration.close();
   assert.equal(requests[1].signal.aborted, true);
-  const { snapshot } = store.take(1);
+  const { snapshot } = await store.inspect(1);
   assert.equal(Object.hasOwn(snapshot.request.connection, "apiKey"), false);
   assert.deepEqual(snapshot.request.rootPosition, { startLine: 3, startColumn, startUnit: 5, lineOrigin: "current" });
   const resumed = setup("chat-completions", fetch, read, snapshot.request);
@@ -628,7 +628,7 @@ test("closing an exploration stays in place unless return-to-note is turned on",
 });
 
 
-test("branch navigation restores the active answer, parent lineage, draft and stopped turn", () => {
+test("branch navigation restores the active answer, parent lineage, draft and stopped turn", async () => {
   const history = createSelectionHistory("Original passage");
   const root = history.active;
   assert.equal(history.followUp(root.id, "question", "Too early"), null);
@@ -652,8 +652,8 @@ test("branch navigation restores the active answer, parent lineage, draft and st
   history.select(nested.id);
 
   const store = createSelectionStore();
-  store.save(1, PATH, "Root", history.suspend());
-  const restored = createSelectionHistory(null, store.take(1).snapshot);
+  store.save(store.add({ id: 1, path: PATH, title: "Root" }), history.suspend());
+  const restored = createSelectionHistory(null, (await store.inspect(1)).snapshot);
   assert.equal(restored.active.id, nested.id);
   assert.equal(restored.select(root.id).reasoning, PRIVATE);
   assert.equal(restored.select(second.id).status, "stopped");
@@ -663,13 +663,10 @@ test("branch navigation restores the active answer, parent lineage, draft and st
 });
 
 test("exploration sizes count UTF-8 bytes of every kept string", () => {
-  assert.equal(SELECTION_TREE_BYTES, 8 * 1024 * 1024);
-  assert.equal(SELECTION_TOTAL_BYTES, 32 * 1024 * 1024);
   for (const text of ["a", "é", "选区", "😀", "\ud800x", "x\udc00", "mixed 选区 😀"]) {
-    assert.equal(utf8Length(text), Buffer.byteLength(text, "utf8"));
-    assert.equal(countUtf8Bytes(text), Buffer.byteLength(text, "utf8"));
+    assert.equal(createByteMeter()(text), Buffer.byteLength(text, "utf8"));
   }
-  assert.equal(measureBytes({ note: "选区", turns: [{ answer: "ab", status: "done", scroll: 4 }, null] }), 6 + 2 + 4);
+  assert.equal(createByteMeter()({ note: "选区", turns: [{ answer: "ab", status: "done", scroll: 4 }, null] }), 6 + 2 + 4);
 });
 
 test("a tree meter reuses sizes of unchanged strings and follows changes", () => {
@@ -717,52 +714,39 @@ test("popups share each highlight and remove only their own ranges", () => {
   assert.equal(registry.has("branch"), false);
 });
 
-test("one note keeps several explorations, and saving never drops a tree", () => {
-  const store = createSelectionStore({ treeLimit: 10, totalLimit: 30 });
-  store.save(1, "note.md", "First", { text: "x".repeat(40) });
-  store.save(2, "note.md", "Second", { text: "y" });
-  store.save(3, "other.md", "Other", { text: "z" });
-  assert.deepEqual(store.savedFor("note.md"), [{ id: 1, title: "First" }, { id: 2, title: "Second" }]);
-  assert.equal(store.take(1).snapshot.text.length, 40);
-  assert.deepEqual(store.savedFor("note.md"), [{ id: 2, title: "Second" }]);
+test("one note keeps several explorations, and saving never drops a tree", async () => {
+  const store = createSelectionStore();
+  const first = store.add({ id: 1, path: "note.md", title: "First" });
+  store.save(first, { text: "x".repeat(40) });
+  store.save(store.add({ id: 2, path: "note.md", title: "Second" }), { text: "y" });
+  store.save(store.add({ id: 3, path: "other.md", title: "Other" }), { text: "z" });
+  const doc = {};
+  const titles = () => store.trayCards({ path: "note.md" }, doc).map(card => card.title);
+  assert.deepEqual(titles(), ["First", "Second"]);
+  await store.restore(1, doc, (card, snapshot) => {
+    assert.equal(snapshot.text.length, 40);
+    store.mount(card, doc, {});
+  });
+  assert.deepEqual(titles(), ["Second"]);
   store.delete(2);
-  assert.deepEqual(store.savedFor("note.md"), []);
+  assert.deepEqual(titles(), []);
   store.clear();
-  assert.equal(store.totalBytes(), 0);
+  assert.equal(store.get(1), undefined);
 });
 
 test("a session owns its saved explorations separately from note paths", () => {
-  const store = createSelectionStore({ treeLimit: 10, totalLimit: 100 });
-  store.save(1, "note.md", "Note", { text: "a" });
-  store.save(2, { sessionId: "s1" }, "Sidebar", { text: "b" });
-  store.save(3, { sessionId: "note.md" }, "Lookalike", { text: "c" });
-  assert.deepEqual(store.savedFor("note.md"), [{ id: 1, title: "Note" }]);
-  assert.deepEqual(store.savedForSession("s1"), [{ id: 2, title: "Sidebar" }]);
-  assert.deepEqual(store.savedForSession("note.md"), [{ id: 3, title: "Lookalike" }]);
+  const store = createSelectionStore();
+  store.add({ id: 1, path: "note.md", title: "Note" });
+  store.add({ id: 2, path: null, sessionId: "s1", title: "Sidebar" });
+  store.add({ id: 3, path: null, sessionId: "note.md", title: "Lookalike" });
+  const titles = source => store.trayCards(source, {}).map(card => card.title);
+  assert.deepEqual(titles({ path: "note.md" }), ["Note"]);
+  assert.deepEqual(titles({ sessionId: "s1" }), ["Sidebar"]);
+  assert.deepEqual(titles({ sessionId: "note.md" }), ["Lookalike"]);
   assert.deepEqual(store.listSaved().map(({ id, path, sessionId }) => [id, path, sessionId]),
     [[1, "note.md", undefined], [2, null, "s1"], [3, null, "note.md"]]);
-  assert.equal(store.take(2).sessionId, "s1");
-  assert.deepEqual(store.savedForSession("s1"), []);
-});
-
-test("limits gate only new requests: a tree under its limit may grow past it", () => {
-  const store = createSelectionStore({ treeLimit: 64, totalLimit: 256 });
-  let size = 63;
-  const untrack = store.track(1, () => size);
-  assert.equal(store.admit(1), null);
-  size = 90;
-  assert.equal(store.treeBytes(1), 90);
-  assert.equal(store.admit(1), "tree");
-  assert.equal(store.admit(2), null);
-  assert.equal(store.full(), false);
-  store.save(2, "note.md", "Saved", { text: "s".repeat(170) });
-  assert.equal(store.totalBytes(), 90 + JSON.stringify({ text: "s".repeat(170) }).length);
-  assert.equal(store.full(), true);
-  assert.equal(store.admit(), "total");
-  assert.equal(store.admit(3), "total");
-  untrack();
-  assert.equal(store.totalBytes(), JSON.stringify({ text: "s".repeat(170) }).length);
-  assert.equal(store.admit(), null);
+  store.delete(2);
+  assert.deepEqual(titles({ sessionId: "s1" }), []);
 });
 
 test("inline reasoning stays separate even if the opening and closing tags are split", async () => {
@@ -828,10 +812,10 @@ test("restored explorations count retries and suggestions separately from retain
   const answer = await runtime.answer(history.active);
   assert.equal(answer.status, "failed");
   Object.assign(history.active, { answer: answer.text, status: answer.status, usageSamples: answer.usage.samples });
-  store.save(1, PATH, "Root", { request: runtime.snapshot(), history: history.suspend() });
+  store.save(store.add({ id: 1, path: PATH, title: "Root" }), { request: runtime.snapshot(), history: history.suspend() });
   runtime.close();
 
-  const { snapshot } = store.take(1);
+  const { snapshot } = await store.inspect(1);
   const turn = createSelectionHistory(null, snapshot.history).active;
   const restored = open("Retry", 80, snapshot.request);
   const retry = await restored.answer(turn);

@@ -1,4 +1,5 @@
 const { sessionConfigSnapshot, sessionContextWindow, validateQuickAskSettings } = require("./settings");
+const { providerForConnection } = require("./provider-profiles");
 const { protocolFor, isMessage, messageText } = require("./protocol");
 const { createAbortController, createRetryPolicy, normalizeError, streamAttempt } = require("./transport");
 const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS, parseSuggestions, splitSelectionAnswer, selectionPrompt, suggestionPrompt } = require("./selection-prompts");
@@ -30,6 +31,9 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
   const fromSidebar = Boolean(material);
   const initial = snapshot?.connection ?? (sidebar ? sidebar.connection : sessionConfigSnapshot(getSettings()));
   let connection = bind(initial, snapshot?.nonStreaming === true);
+  if (snapshot?.connection?.providerProfileId && !providerForConnection(initial, getSettings())) {
+    connection.protocol = null;
+  }
   let effort = (snapshot ? snapshot.reasoningEffort : sidebar?.reasoningEffort) ?? null;
   const policy = createRetryPolicy();
   const suggestionRequests = new WeakMap();
@@ -137,14 +141,12 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
     } };
   }
 
-  // Restored turns still carry the attempt IDs of their earlier requests.
-  let requests = snapshot?.requests ?? 0;
   async function request(bound, reasoningEffort, instructions, input, signal, onText, onReasoning) {
     const { config, apiKey, protocol, nonStreaming } = bound;
     // One request is one attempt, as in a sidebar turn.
-    const attemptId = `request-${++requests}`;
+    const attemptId = globalThis.crypto.randomUUID();
     let raw = "";
-    let refusalExplanation;
+    let incompleteReason, refusalExplanation;
     let reasoning = "";
     let inlineReasoning = "";
     const result = await streamAttempt({
@@ -153,7 +155,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       body: protocol.buildRequestBody({ model: config.model, instructions, input, store: false, reasoningEffort: reasoningEffort ?? undefined }),
       onEvent(event) {
         if (signal.aborted) return;
-        if (event.type === "terminal") refusalExplanation = event.refusalExplanation;
+        if (event.type === "terminal") ({ incompleteReason, refusalExplanation } = event);
         if (event.type === "reasoning-text-delta" || event.type === "reasoning-summary-delta") {
           reasoning += event.delta;
           onReasoning?.(reasoning);
@@ -173,13 +175,14 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       samples: (result.usageSamples ?? []).map(sample => ({ source: sample.source, usage: sample.usage, attemptId })) };
     if (signal.aborted) return usage.samples.length ? { status: "aborted", usage } : { status: "aborted" };
     const output = result.output?.filter(item => isMessage(item) && item.role === "assistant").map(messageText).join("");
-    return { status: result.status, text: result.text || output || raw, refusalExplanation, detail: result.error && errorDetail(result.error),
+    return { status: result.status, text: result.text || output || raw, incompleteReason, refusalExplanation, detail: result.error && errorDetail(result.error),
       reasoning: result.reasoning || reasoning, usage };
   }
 
   return {
     modelOptions, selectModel, setReasoningEffort, selection,
-    async answer(turn, ancestors = [], onText, onReasoning, stop) {
+    rename(next) { path = next; },
+    async answer(turn, ancestors = [], onText, onReasoning, stop, onSource) {
       if (controller.signal.aborted) return { status: "aborted" };
       const bound = connection;
       const selectedEffort = currentEffort();
@@ -214,6 +217,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
           if (signal.aborted) return { status: "aborted" };
           input = selectionPrompt(bound.protocol, note, turn, ancestors, rootPosition);
         }
+        onSource?.();
         const instructions = fromSidebar ? CONVERSATION_INSTRUCTIONS : ANSWER_INSTRUCTIONS;
         const result = await request(bound, selectedEffort, instructions, input, signal, onText, onReasoning);
         if (result.status === "aborted") return result;
@@ -222,7 +226,8 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
           suggestionRequests.set(turn, { bound, effort: selectedEffort });
         }
         return { text, suggestions, reasoning: result.reasoning || reasoning, detail: result.detail, usage: result.usage,
-          ...(result.refusalExplanation && { refusalExplanation: result.refusalExplanation }),
+          ...(result.status === "incomplete" && result.incompleteReason === "refusal" &&
+            { incompleteReason: "refusal", refusalExplanation: result.refusalExplanation }),
           status: result.status === "completed" && text.trim() ? "completed" : "failed",
           error: result.status === "incomplete" ? "incomplete" : "request" };
       } catch (error) {
@@ -247,7 +252,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       return result.status === "completed" ? parseSuggestions(splitSelectionAnswer(result.text).text) : [];
     },
     snapshot() {
-      return { noteText, rootPosition, requests, ...(material ? { sidebar: { ...material } } : {}), nonStreaming: connection.nonStreaming, ...selection() };
+      return { noteText, rootPosition, ...(material ? { sidebar: { ...material } } : {}), nonStreaming: connection.nonStreaming, ...selection() };
     },
     close() { controller.abort(); sidebar = null; material = null; notePromise = null; noteText = null; rootPosition = null; },
   };

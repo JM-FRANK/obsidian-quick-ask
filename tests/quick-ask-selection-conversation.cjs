@@ -4,7 +4,6 @@ const assert = require("node:assert/strict");
 const { createSelectionExploration } = require("../src/quick-ask/selection-exploration");
 
 const { projectConversationMessages, freezeConversation } = require("../src/quick-ask/selection-conversation-source");
-const { createSelectionStore, createByteMeter, measureBytes } = require("../src/quick-ask/selection-state");
 const { conversationFromRecords } = require("../src/quick-ask/conversation-messages");
 const { renderMessage, conversationEnvelope, selectionEnvelope } = require("../src/quick-ask/selection-conversation-prompts");
 const { prepareExploration } = require("../src/quick-ask/selection-transfer");
@@ -258,10 +257,6 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.equal(messages(bodies[0])[0].role, "system");
     const snapshot = JSON.parse(JSON.stringify(runtime.snapshot()));
     assert.doesNotMatch(JSON.stringify(snapshot), /private|turn\/started|readRecords/);
-    const store = createSelectionStore({ treeLimit: measureBytes(snapshot.sidebar) });
-    const meter = createByteMeter();
-    store.track(1, () => meter({ request: runtime.snapshot() }));
-    assert.equal(store.admit(1), "tree");
     assert.deepEqual(session, before);
     records.length = 0;
     await runtime.answer({ kind: "question", text: "Sibling?" }, [ancestor]);
