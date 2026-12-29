@@ -106,26 +106,27 @@ A provider can reuse cached input only up to the first difference between two re
 - **The tool list** stays the same when you turn web search on or off for a search service the plugin runs (DuckDuckGo or a dedicated API, or provider search in independent mode). The switch is sent as a `<web_search enabled="…">` message added to the history instead ([ADR 0017](adr/0017-snapshot-request-reasoning-and-search-controls.md)).
 - **History items** are rebuilt from the log the same way every time, whether the conversation stayed open or was reopened. Edits to tracked files add diffs at the end instead of rewriting earlier content.
 - **Summary requests** for compaction repeat the beginning of a normal request and keep the last request-level reasoning effort.
-- **GPT-6 effort changes** keep the prefix when **Keep the cache when changing GPT-6 effort** is on. The request-level effort stays the same and the change is sent as an update message ([ADR 0028](adr/0028-preserve-request-prefixes-on-effort-changes.md)). This applies only to supported GPT-6 models on the official OpenAI endpoint.
+- **GPT-6 effort changes** keep the prefix. The request-level effort stays the same and the change is sent as an update message ([ADR 0028](adr/0028-preserve-request-prefixes-on-effort-changes.md)). This applies only to supported GPT-6 models on the official OpenAI endpoint with the Responses protocol.
 
 These actions change the beginning of the request, so the next request reuses less or nothing:
 
 - **Changing the role** changes the instructions.
 - **Updating Quick Ask** may change the instructions or tool descriptions if the new version uses a newer prompt renderer.
 - **Switching the model or connection.** A different model has its own cache. History is also converted for the new connection, which drops content private to the previous one ([ADR 0027](adr/0027-project-history-for-the-target-connection.md)). This includes a switch to another protocol ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)).
-- **Changing the reasoning effort**, without the GPT-6 setting above.
+- **Changing the reasoning effort**, except in the GPT-6 case above.
 - **Turning provider search on or off in mixed mode** adds or removes the provider's search tool.
 - **Compaction** replaces the older history.
 - **Continuing a conversation from 1.1.x** upgrades its format. The first request afterwards may reuse less, because the rebuilt history can differ in insignificant fields ([ADR 0026](adr/0026-store-sessions-as-a-neutral-event-log.md)).
 - **Replacing an image** with text, as described in step 5, changes the history from that image onward.
 - **Withdrawing a turn** removes that turn. The part of the conversation before it is unchanged.
 
-Quick Ask sends two kinds of cache setting:
+Quick Ask sends three kinds of cache setting:
 
 - **To the official OpenAI endpoint**, `prompt_cache_key`, set to the ID of the connection profile. It helps OpenAI route related requests to the same cache and contains no note content.
+- **To the official OpenAI endpoint with [Extend prompt cache](user-guide.md#extend-prompt-cache) on**, `prompt_cache_options: {"ttl": "12h"}`, for GPT-5.6 and later on the Responses protocol. It raises the minimum lifetime from 30 minutes to 12 hours at twice the write price. A conversation cached for 30 minutes is written again in full on the first request after you turn this on. After you turn it off, requests can still read what is cached for 12 hours.
 - **On Anthropic Messages**, `cache_control` marks. The Messages API caches nothing without them. Quick Ask puts one at the end of the instructions and one at the end of the conversation, with the provider's default lifetime of five minutes.
 
-Neither changes what the request says. Whether a request is cached, for how long and at what price is up to the provider.
+None of them changes what the request says. Whether a request is cached, for how long and at what price is up to the provider.
 
 ## Thinking on Anthropic Messages
 

@@ -25,12 +25,16 @@ function configOf({ connection, reasoningEffort }) {
   return sessionConfig({ ...connection, ...(reasoningEffort != null && { reasoningEffort }) });
 }
 
-function sidebarSource({ sessionId, messageKey, conversation, selection, frozen, text, before, after }) {
+function sidebarSource({ sessionId, messageKey, messageNumber, frozen, text, before, after }) {
   check(typeof sessionId === "string" && sessionId && typeof messageKey === "string" && messageKey);
   const source = { kind: "sidebar", sessionId, messageKey };
-  if (frozen === false) return { ...source, frozen, text, before, after };
-  check(typeof conversation === "string" && typeof selection === "string");
-  return { ...source, conversation, selection };
+  check(typeof before === "string" && typeof after === "string");
+  if (frozen === false) {
+    check(typeof text === "string");
+    return { ...source, frozen, text, before, after };
+  }
+  check(Number.isSafeInteger(messageNumber) && messageNumber > 0);
+  return { ...source, messageNumber, before, after };
 }
 
 function question(turnId, turn, request) {
@@ -70,7 +74,7 @@ function applyUsage(turn, samples, model) {
 function replay(log, future = false) {
   const { header, records } = log;
   const turns = [], attempts = new Map();
-  let source, view, open, activeId = 0, config = header.config;
+  let source, pendingSidebar, sessionTitle, view, open, activeId = 0, config = header.config;
   let noteText = null, rootPosition = null, readOnly = false;
   function asked(p, at) {
     const { turnId, nodeId, parentId, kind, question, quote } = p;
@@ -98,8 +102,12 @@ function replay(log, future = false) {
       if (!selection) readOnly = true;
       else {
         const { from, to, startLine, startColumn, startUnit, lineOrigin } = selection;
-        turn.source = { from, to, startLine, startColumn };
         if (file) rootPosition = { startLine, startColumn, startUnit, lineOrigin };
+        if (source?.kind === "sidebar") {
+          check(file && typeof file.path === "string" && file.path === selection.path);
+          sessionTitle = file.path;
+          Object.assign(rootPosition, { from, to });
+        } else turn.source = { from, to, startLine, startColumn };
       }
       if (file) {
         check(typeof file.text === "string");
@@ -118,7 +126,10 @@ function replay(log, future = false) {
       case "exploration/source":
         if (!["note", "sidebar"].includes(p.kind)) readOnly = true;
         if (p.kind === "note") check(typeof p.path === "string" && p.path);
-        if (p.kind === "sidebar") sidebarSource(p);
+        if (p.kind === "sidebar") {
+          sidebarSource(p);
+          if (p.frozen === false) pendingSidebar = p;
+        }
         source = p;
         break;
       case "exploration/view": {
@@ -188,9 +199,12 @@ function replay(log, future = false) {
   }
   const { reasoningEffort = null, ...connection } = config;
   const request = { connection, reasoningEffort, noteText, rootPosition };
+  // A torn retry can end between the new source and the ask carrying its file.
+  if (source?.kind === "sidebar" && pendingSidebar && noteText === null) source = pendingSidebar;
   if (source?.kind === "sidebar") {
     const { kind, ...sidebar } = source;
     request.sidebar = sidebar;
+    if (sessionTitle != null) request.sessionTitle = sessionTitle;
   }
   const snapshot = turns.length ? { explorationId: header.sessionId, request, history: { turns, activeId },
     geometry: view?.geometry, treeOpen: view?.treeOpen ?? false, selectedIds: view?.selectedIds ?? [],
@@ -239,10 +253,12 @@ function initialLog(id, start, at) {
 }
 
 // A branch can use a different root attempt than the one that froze the note.
-// Only the ordinary session projection attaches that material to the start.
+// A sidebar title must never become a file path in ordinary session tracking.
 function branchRecords(records, ancestors) {
   const ids = new Set(ancestors.map(turn => turn.turnId));
-  const material = records.findLast(r => r.kind === "exploration/asked" && r.payload.nodeId === 0 && r.payload.additions);
+  const source = records.findLast(r => r.kind === "exploration/source");
+  const material = source?.payload.kind === "note" &&
+    records.findLast(r => r.kind === "exploration/asked" && r.payload.nodeId === 0 && r.payload.additions);
   return records.filter(r => r.kind.startsWith("session/") ||
     (!r.kind.startsWith("exploration/") && ids.has(r.payload.turnId))).map(r =>
     material && r.kind === "turn/started" && r.payload.nodeId === 0
@@ -285,11 +301,10 @@ function update(state, op) {
   if (op.start) {
     const start = { ...op.start };
     // The first attempt may have failed before the source could be read.
-    if (op.material?.noteText != null && state.source.kind === "note" && state.snapshot.request.noteText === null) {
-      start.additions = additions(state.source.path, state.snapshot.history.turns[0], op.material);
-    }
-    if (state.source?.frozen === false && op.material?.sidebar && op.material.sidebar.frozen !== false) {
-      add("exploration/source", op.material.sidebar);
+    if (op.material?.noteText != null && state.snapshot.request.noteText === null) {
+      const { sidebar, sessionTitle } = op.material;
+      if (state.source.frozen === false) add("exploration/source", sidebar);
+      start.additions = additions(sidebar ? sessionTitle : state.source.path, state.snapshot.history.turns[0], op.material);
     }
     add("exploration/asked", start, op.askedAt != null && !state.snapshot?.history.turns[start.nodeId]
       ? new Date(op.askedAt).toISOString() : op.at);
@@ -298,7 +313,7 @@ function update(state, op) {
     const attempt = attempts.get(op.result.turnId);
     check(attempt && !attempt.finished && attempt.start.turnId !== open?.start.turnId);
     if (!attempt.turn.id && op.result.state === "complete") {
-      check(state.source.kind === "note" ? state.snapshot.request.noteText !== null : state.source.frozen !== false);
+      check(state.snapshot.request.noteText !== null && state.source.frozen !== false);
     }
     startBatch(attempt.start, attempt.at);
     finishBatch(attempt.start, op.result);
@@ -418,7 +433,9 @@ function createExplorationLog({ pluginData }) {
         const raw = await adapter.read(path);
         const { log, open, attempts, ...result } = decode(id, raw);
         // Rebuilding the index must not advance an open body's write baseline.
-        if (captured.read === "body" && !queue.pending.length) revisions.set(id, await logRevision(raw));
+        if (!queue.pending.length && (captured.read === "body" || !revisions.has(id))) {
+          revisions.set(id, await logRevision(raw));
+        }
         return { id, title: result.snapshot?.history.turns[0].text, ...result };
       }
       if (captured?.remove) queue.pending.length = 0;
@@ -462,15 +479,16 @@ function createExplorationLog({ pluginData }) {
     async create(id, turnId, turn, request, path) {
       const start = question(turnId, turn, request);
       const source = request.sidebar ? sidebarSource(request.sidebar) : { kind: "note", path };
-      if (!request.sidebar) {
-        check(typeof path === "string" && path);
-        start.additions = additions(path, turn, request);
+      if (source.frozen !== false) {
+        const label = request.sidebar ? request.sessionTitle : path;
+        check(typeof label === "string" && label);
+        start.additions = additions(label, turn, request);
       }
       return enqueue(id, { create: true, at: new Date(turn.askedAt ?? Date.now()).toISOString(), source, start });
     },
     async ask(id, turnId, turn, request) {
       const material = turn.id === 0 ? { noteText: request.noteText, rootPosition: request.rootPosition,
-        sidebar: request.sidebar && sidebarSource(request.sidebar) } : undefined;
+        sessionTitle: request.sessionTitle, sidebar: request.sidebar && sidebarSource(request.sidebar) } : undefined;
       return enqueue(id, { start: question(turnId, turn, request), material, askedAt: turn.askedAt });
     },
     // Usage is the delta returned by this request, never the node's total.

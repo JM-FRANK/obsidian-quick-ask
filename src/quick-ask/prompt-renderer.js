@@ -54,6 +54,11 @@ function element(openTag, body, closeTag) {
   return `${openTag}\n${body}\n${closeTag}`;
 }
 
+function renderedSelectionBody({ before, text, after }) {
+  return [element("<before>", before, "</before>"), element("<text>", text, "</text>"),
+    element("<after>", after, "</after>")].join("\n");
+}
+
 function pathAttribute(path) {
   return escapeAttribute(path);
 }
@@ -123,6 +128,10 @@ const ELEMENT_RENDERERS = {
       return element(`<context_selection path="${pathAttribute(mutation.path)}" page="${pages}">`, raw, '</context_selection>');
     }
     const line = Number.isInteger(mutation.startLine) && mutation.startLine > 0 ? mutation.startLine : null;
+    if (mutation.lineOrigin === "callout") {
+      return element(`<context_selection path="${pathAttribute(mutation.path)}" start_line="${line}" start_unit="unknown" line_origin="callout">`,
+        renderedSelectionBody(mutation), '</context_selection>');
+    }
     const body = rendererVersion >= 2 && line ? numberLines(raw, line) : raw;
     if (positionVersion >= 7) return element(`<context_selection path="${pathAttribute(mutation.path)}" start_line="${line ?? 'unknown'}" start_unit="${Number.isInteger(mutation.startUnit) && mutation.startUnit > 0 ? mutation.startUnit : 'unknown'}" line_origin="${mutation.lineOrigin === 'current' ? 'current' : 'capture'}">`, body, '</context_selection>');
     if (rendererVersion < 2) return element(`<context_selection path="${pathAttribute(mutation.path)}">`, raw, '</context_selection>');
@@ -337,6 +346,7 @@ module.exports = {
   numberLines,
   escapeAttribute,
   renderContextEnvelope,
+  renderedSelectionBody,
   renderTurn,
   renderSearchState,
   buildInstructions,

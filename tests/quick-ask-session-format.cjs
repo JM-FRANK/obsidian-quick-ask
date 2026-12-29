@@ -82,6 +82,44 @@ test('a missing protocol defaults to Responses and only a preflighted start upgr
   assert.equal(parseLog(f.text()).records.filter(r=>r.kind==='session/features').length,1);
 });
 
+test('a 1.1.x GPT-6 session upgrades on send and replays the effort update in the same prefix', async () => {
+  const options = { ...config, protocol: 'responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' };
+  const wire = protocolFor(options);
+  const before = jsonl([
+    header(options),
+    line(0, 'turn/started', { turnId: 'old', question: 'First', config: options, reasoningEffort: 'high', reasoningAnchor: 'high' }),
+    line(1, 'turn/accepted', { turnId: 'old' }),
+    line(2, 'item/input', { item: wire.userMessage('First') }),
+    line(3, 'item/output', { item: wire.assistantMessage('Answer') }),
+    line(4, 'turn/finished', { turnId: 'old', state: 'complete', text: 'Answer' }),
+  ]);
+  const f = fixture(before);
+  await f.runtime.load(id);
+  f.runtime.setReasoningEffort(id, 'low');
+  assert.equal(f.text(), before);
+  assert.equal((await f.runtime.send(id, 'Second')).status, 'complete');
+  assert.ok(f.text().startsWith(before));
+  const added = parseLog(f.text()).records.slice(5);
+  assert.equal(added[0].kind, 'session/features');
+  assert.ok(added[0].payload.features.includes(NEUTRAL_HISTORY));
+  const [update] = added.find(r => r.kind === 'history/input').payload.event.blocks;
+  assert.equal(update.kind, 'effort');
+  assert.equal(update.effort, 'low');
+  const first = JSON.parse(f.requests[0]);
+  assert.equal(first.reasoning.effort, 'high');
+  assert.deepEqual(first.input.filter(item => item.type === 'configuration_update'),
+    [{ type: 'configuration_update', reasoning: { effort: 'low' } }]);
+
+  const reopened = fixture(f.text());
+  await reopened.runtime.load(id);
+  assert.equal(reopened.runtime.reasoningEffort(id), 'low');
+  assert.equal((await reopened.runtime.send(id, 'Third')).status, 'complete');
+  const next = JSON.parse(reopened.requests[0]);
+  assert.deepEqual(next.reasoning, first.reasoning);
+  assert.deepEqual(next.input.slice(0, first.input.length), first.input);
+  assert.equal(next.input.filter(item => item.type === 'configuration_update').length, 1);
+});
+
 test('preflight rejects oversized input before any format change', async () => {
   const before = legacy({ ...config, protocol:'chat-completions',contextWindowTokens:17000 });
   const f = fixture(before);

@@ -1,10 +1,10 @@
 const { sessionConfigSnapshot, sessionContextWindow, validateQuickAskSettings } = require("./settings");
-const { providerForConnection } = require("./provider-profiles");
+const { providerForConnection, providerExtendedCache } = require("./provider-profiles");
 const { protocolFor, isMessage, messageText } = require("./protocol");
 const { createAbortController, createRetryPolicy, normalizeError, streamAttempt } = require("./transport");
-const { ANSWER_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS, parseSuggestions, splitSelectionAnswer, selectionPrompt, suggestionPrompt } = require("./selection-prompts");
+const { ANSWER_INSTRUCTIONS, CONVERSATION_INSTRUCTIONS, SUGGESTION_INSTRUCTIONS,
+  parseSuggestions, splitSelectionAnswer, selectionPrompt, suggestionPrompt } = require("./selection-prompts");
 const { freezeConversation } = require("./selection-conversation-source");
-const { CONVERSATION_INSTRUCTIONS, conversationPrompt } = require("./selection-conversation-prompts");
 const { resolveSelectionPosition } = require("./selection-position");
 const { modelChoices, changedConnection } = require("./session-editing");
 const { providerReasoningEfforts } = require("./provider-adapter");
@@ -24,10 +24,11 @@ function errorDetail({ status, message }) {
 
 // An exploration owns its source snapshot, connection, and all in-flight
 // requests. It needs only the transport and secret capabilities.
-function createSelectionExploration({ path, readNote, sidebar, settings, getSettings = () => settings, secrets, network, scheduler, snapshot }) {
+function createSelectionExploration({ path, readNote, sidebar, sessionTitle = () => sidebar.title, translate,
+  settings, getSettings = () => settings, secrets, network, scheduler, snapshot }) {
   const controller = createAbortController(network);
   let material = snapshot?.sidebar ? { ...snapshot.sidebar } : sidebar ? pendingSidebar(sidebar) : null;
-  let materialPromise;
+  let frozenTitle = snapshot?.sessionTitle;
   const fromSidebar = Boolean(material);
   const initial = snapshot?.connection ?? (sidebar ? sidebar.connection : sessionConfigSnapshot(getSettings()));
   let connection = bind(initial, snapshot?.nonStreaming === true);
@@ -88,41 +89,33 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
     return true;
   }
 
-  function conversationForRequest(contextWindowTokens) {
-    if (material.frozen !== false) return material;
-    if (!materialPromise) {
-      const source = sidebar;
-      materialPromise = Promise.resolve().then(() => source.readRecords()).then(records => {
-        if (controller.signal.aborted) return null;
-        const frozen = freezeConversation(records, material, contextWindowTokens);
-        if (!frozen) return null;
-        material = frozen;
-        sidebar = null;
-        return material;
-      }).finally(() => { materialPromise = null; });
-    }
-    return materialPromise;
-  }
-
   let noteText = snapshot?.noteText ?? null;
   let rootPosition = snapshot?.rootPosition ?? null;
   let notePromise = null;
 
-  async function noteForRequest(root) {
-    if (noteText !== null && rootPosition !== null) return { path, text: noteText };
-    if (!notePromise) {
-      notePromise = Promise.resolve().then(() => noteText ?? readNote()).then(text => {
-        if (typeof text !== "string") throw new Error("Missing note");
-        if (!controller.signal.aborted) {
-          rootPosition = resolveSelectionPosition(text, { ...root.source, text: root.text });
-          noteText = text;
-        }
-        return { path, text };
-      }).catch(error => {
-        notePromise = null;
-        throw error;
-      });
+  async function loadSource(root, config) {
+    if (controller.signal.aborted) return false;
+    if (fromSidebar) {
+      const records = await sidebar.readRecords();
+      if (controller.signal.aborted) return false;
+      const frozen = freezeConversation(records, material, sessionContextWindow(config, getSettings()), translate);
+      if (!frozen) return false;
+      frozenTitle = sessionTitle();
+      ({ noteText, rootPosition, sidebar: material } = frozen);
+      sidebar = null;
+    } else {
+      const text = noteText ?? await readNote();
+      if (typeof text !== "string") throw new Error("Missing note");
+      if (controller.signal.aborted) return false;
+      rootPosition = resolveSelectionPosition(text, { ...root.source, text: root.text });
+      noteText = text;
     }
+    return true;
+  }
+
+  function noteForRequest(root, config) {
+    if (noteText !== null && rootPosition !== null) return true;
+    notePromise ??= Promise.resolve().then(() => loadSource(root, config)).finally(() => { notePromise = null; });
     return notePromise;
   }
 
@@ -151,7 +144,7 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
     let inlineReasoning = "";
     const result = await streamAttempt({
       protocol, network, scheduler, apiKey, baseUrl: config.baseUrl, signal, policy, nonStreaming,
-      providerProfileId: config.providerProfileId,
+      providerProfileId: config.providerProfileId, extendedCache: providerExtendedCache(config, getSettings()),
       body: protocol.buildRequestBody({ model: config.model, instructions, input, store: false, reasoningEffort: reasoningEffort ?? undefined }),
       onEvent(event) {
         if (signal.aborted) return;
@@ -195,28 +188,19 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
         const scope = requestSignal(stop);
         const { signal } = scope;
         release = scope.release;
-        let input;
-        if (fromSidebar) {
-          if (material.frozen === false && typeof sidebar?.readRecords !== "function") {
-            return { status: "failed", error: "sidebar-reader-unavailable" };
-          }
-          let frozen;
-          try { frozen = await conversationForRequest(sessionContextWindow(bound.config, getSettings())); }
-          catch (error) {
-            return signal.aborted ? { status: "aborted" } : { status: "failed", error: "conversation", detail: errorDetail(normalizeError(error)) };
-          }
-          if (signal.aborted) return { status: "aborted" };
-          if (!frozen) return { status: "failed", error: "message-unavailable" };
-          input = conversationPrompt(bound.protocol, frozen, turn, ancestors);
-        } else {
-          let note;
-          try { note = await noteForRequest(ancestors[0] ?? turn); }
-          catch (error) {
-            return signal.aborted ? { status: "aborted" } : { status: "failed", error: "note", detail: errorDetail(normalizeError(error)) };
-          }
-          if (signal.aborted) return { status: "aborted" };
-          input = selectionPrompt(bound.protocol, note, turn, ancestors, rootPosition);
+        if (material?.frozen === false && typeof sidebar?.readRecords !== "function") {
+          return { status: "failed", error: "sidebar-reader-unavailable" };
         }
+        let loaded;
+        try { loaded = await noteForRequest(ancestors[0] ?? turn, bound.config); }
+        catch (error) {
+          return signal.aborted ? { status: "aborted" } : { status: "failed",
+            error: fromSidebar ? "conversation" : "note", detail: errorDetail(normalizeError(error)) };
+        }
+        if (signal.aborted) return { status: "aborted" };
+        if (!loaded) return { status: "failed", error: "message-unavailable" };
+        const note = { path: fromSidebar ? frozenTitle : path, text: noteText };
+        const input = selectionPrompt(bound.protocol, note, turn, ancestors, rootPosition, material);
         onSource?.();
         const instructions = fromSidebar ? CONVERSATION_INSTRUCTIONS : ANSWER_INSTRUCTIONS;
         const result = await request(bound, selectedEffort, instructions, input, signal, onText, onReasoning);
@@ -252,7 +236,8 @@ function createSelectionExploration({ path, readNote, sidebar, settings, getSett
       return result.status === "completed" ? parseSuggestions(splitSelectionAnswer(result.text).text) : [];
     },
     snapshot() {
-      return { noteText, rootPosition, ...(material ? { sidebar: { ...material } } : {}), nonStreaming: connection.nonStreaming, ...selection() };
+      return { noteText, rootPosition, ...(material && { sidebar: { ...material } }),
+        ...(frozenTitle != null && { sessionTitle: frozenTitle }), nonStreaming: connection.nonStreaming, ...selection() };
     },
     close() { controller.abort(); sidebar = null; material = null; notePromise = null; noteText = null; rootPosition = null; },
   };

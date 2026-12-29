@@ -60,10 +60,10 @@ test('profile header source keeps muted bounded text between the session selecto
   const path = require('node:path');
   const source = fs.readFileSync(path.join(__dirname, '../src/quick-ask/view.js'), 'utf8');
   const css = fs.readFileSync(path.join(__dirname, '../src/quick-ask/styles.css'), 'utf8');
-  const header = source.slice(source.indexOf('  renderHeader() {'), source.indexOf('  renderConversation() {'));
+  const header = source.slice(source.indexOf('  mountHeader() {'), source.indexOf('  renderConversation() {'));
   assert.match(header, /scholar-quick-ask-session-select[\s\S]*scholar-quick-ask-profile[\s\S]*scholar-quick-ask-new-session/);
-  assert.match(header, /text: this\.sessionRoleName\(\)/);
-  assert.match(header, /setTooltip\(profile,[^\n]*editing.chooseRole/);
+  assert.match(header, /setText\(role, this\.sessionRoleName\(\)\)/);
+  assert.match(header, /setTooltip\(role,[^\n]*editing.chooseRole/);
   const profileStyle = css.match(/\.scholar-quick-ask-profile\s*\{([^}]+)\}/)?.[1] ?? '';
   for (const rule of ['color: var(--text-muted)', 'max-width: 28%', 'min-width: 0', 'text-overflow: ellipsis', 'white-space: nowrap']) assert.ok(profileStyle.includes(rule), rule);
   assert.match(css, /button\.scholar-quick-ask-session-select\s*\{[^}]*flex: 1 1 auto;[^}]*min-width: 0;/);

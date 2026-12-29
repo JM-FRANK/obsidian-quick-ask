@@ -11,7 +11,6 @@ const { droppedFilePaths } = require("./file-input");
 const { pickerOptions, isCompositionEvent } = require("./file-picker");
 const { selectionRange } = require("./pending-context");
 const { QUICK_ASK_VIEW_TYPE } = require("./view-type");
-const { sessionMenuEntries } = require("./session-navigation");
 const { showModelMenu } = require("./model-menu");
 const { createReferenceResolver } = require("./reference-resolution");
 const { createInternalLinks } = require("./internal-links");
@@ -264,7 +263,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
 
     workspace: {
       async revealRightView(viewType) {
-        let leaf = workspace.getLeavesOfType(viewType).find(candidate => candidate.getRoot() === workspace.rightSplit);
+        let leaf = workspace.getLeavesOfType(viewType)[0];
         if (!leaf) {
           leaf = workspace.getRightLeaf(false);
           if (!leaf) return null;
@@ -290,6 +289,19 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       },
       isDesktop() {
         return Platform?.isDesktopApp === true;
+      },
+      // Shows the note's own tab in this window when it has one. A modified
+      // click opens another, as links do.
+      async openNote(path, event) {
+        const file = fileOf(path);
+        if (!file) { new Notice(t(language, "context.fileDeleted")); return; }
+        const paneType = Keymap.isModEvent(event);
+        const doc = event.target.ownerDocument;
+        const leaf = !paneType && workspace.getLeavesOfType("markdown")
+          .find(({ view }) => view.file?.path === path && view.containerEl.ownerDocument === doc);
+        if (!leaf) { await workspace.getLeaf(paneType).openFile(file, { active: true }); return; }
+        await workspace.revealLeaf(leaf);
+        workspace.setActiveLeaf(leaf, { focus: true });
       },
       async openTextRange(selection, event) {
         try {
@@ -564,79 +576,18 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         menu.showAtPosition({ x: box.left, y: box.bottom }, anchor.ownerDocument);
         return () => menu.hide();
       },
-      sessionMenu(anchor, sessions, { activeSessionId, ...actions }) {
-        if (sessions.length === 0) return null;
-        const doc = anchor.ownerDocument, owner = doc.defaultView;
-        const panel = anchor.parentElement.createDiv({ cls: "scholar-quick-ask-session-panel" });
-        panel.setAttribute("role", "dialog");
-        panel.setAttribute("aria-label", t(language, "sidebar.sessionSelector"));
-        anchor.setAttribute("aria-expanded", "true");
-        const viewport = anchor.closest(".scholar-quick-ask-view").getBoundingClientRect();
-        panel.style.maxHeight = `${Math.max(64, Math.min(360, viewport.bottom - anchor.getBoundingClientRect().bottom - 12))}px`;
-        let closed = false, actionMenu = null;
-        const closePanel = (focus = false) => {
-          if (closed) return;
-          closed = true;
-          doc.removeEventListener("pointerdown", outside, true);
-          doc.removeEventListener("focusin", focusOutside);
-          owner.removeEventListener("blur", windowBlur);
-          panel.remove();
-          anchor.setAttribute("aria-expanded", "false");
-          if (focus && anchor.isConnected) anchor.focus();
-        };
-        const outside = event => { if (!panel.contains(event.target) && !anchor.contains(event.target)) closePanel(); };
-        const focusOutside = event => { if (!panel.contains(event.target) && !anchor.contains(event.target)) closePanel(); };
-        const windowBlur = () => closePanel();
-        const dispatch = action => {
-          closePanel();
-          actionMenu?.hide();
-          owner.setTimeout(() => { Promise.resolve().then(action).catch(() => new Notice(t(language, "sidebar.actionFailed"))); }, 0);
-        };
-        const entries = sessionMenuEntries(sessions, activeSessionId, actions);
-        const buttons = [];
-        for (const entry of entries) {
-          const row = panel.createDiv({ cls: "scholar-quick-ask-session-row" });
-          row.classList.toggle("is-current", entry.current);
-          const open = row.createEl("button", { cls: "scholar-quick-ask-session-name", attr: { type: "button", "aria-current": String(entry.current) } });
-          const status = open.createSpan({ cls: "scholar-quick-ask-session-state" });
-          if (entry.running || entry.current || entry.unread) setIcon(status, entry.running ? "loader" : entry.current ? "check" : "circle-dot");
-          open.createSpan({ text: entry.title });
-          setTooltip(open, entry.title);
-          open.addEventListener("click", () => dispatch(entry.open));
-          buttons.push(open);
-          const more = row.createEl("button", { cls: "scholar-quick-ask-session-more", attr: { type: "button", "aria-label": t(language, "sidebar.manageSession", { title: entry.title }) } });
-          setIcon(more, "ellipsis");
-          setTooltip(more, t(language, "sidebar.manageSession", { title: entry.title }));
-          more.addEventListener("click", event => {
-            event.stopPropagation();
-            const rect = more.getBoundingClientRect();
-            // Close the list before opening the public native action menu so
-            // its click/focus events cannot be swallowed by outside dismissal.
-            closePanel();
-            actionMenu = new Menu().setUseNativeMenu(false).setParentElement(anchor);
-            actionMenu.addItem(item => item.setTitle(entry.title).setDisabled(true));
-            actionMenu.addSeparator();
-            actionMenu.addItem(item => item.setTitle(t(language, "sidebar.renameSession")).setIcon("pencil").onClick(() => dispatch(entry.rename)));
-            actionMenu.addItem(item => item.setTitle(t(language, "sidebar.deleteSession")).setIcon("trash").setWarning(true).onClick(() => dispatch(entry.remove)));
-            actionMenu.onHide(() => { if (anchor.isConnected) anchor.focus(); });
-            actionMenu.showAtPosition({ x: rect.left, y: rect.bottom }, doc);
-          });
-          row.addEventListener("keydown", event => {
-            const index = buttons.indexOf(open);
-            const target = event.key === "ArrowDown" ? (index + 1) % entries.length
-              : event.key === "ArrowUp" ? (index + entries.length - 1) % entries.length
-                : event.key === "Home" ? 0 : event.key === "End" ? entries.length - 1 : null;
-            if (target !== null) { event.preventDefault(); buttons[target].focus(); }
-          });
+      // A small menu of actions on one thing, named by its first line.
+      actionMenu(anchor, title, entries, onHide) {
+        const box = anchor.getBoundingClientRect();
+        const menu = new Menu().setUseNativeMenu(false).setParentElement(anchor);
+        menu.addItem(item => item.setTitle(title).setDisabled(true));
+        menu.addSeparator();
+        for (const { label, icon, warning = false, disabled = false, run } of entries) {
+          menu.addItem(item => item.setTitle(label).setIcon(icon).setWarning(warning).setDisabled(disabled).onClick(() => { run(); }));
         }
-        panel.addEventListener("keydown", event => {
-          if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closePanel(true); }
-        });
-        doc.addEventListener("pointerdown", outside, true);
-        doc.addEventListener("focusin", focusOutside);
-        owner.addEventListener("blur", windowBlur);
-        buttons[Math.max(0, entries.findIndex(entry => entry.current))].focus();
-        return () => { closePanel(); actionMenu?.hide(); };
+        menu.onHide(onHide);
+        menu.showAtPosition({ x: box.left, y: box.bottom }, anchor.ownerDocument);
+        return () => menu.hide();
       },
       promptTitle(value) {
         return new Promise(resolve => {
@@ -710,9 +661,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       notice(message) {
         new Notice(message);
       },
-      // Deleting is the default action; others pass their own label and an
-      // ordinary call-to-action button instead of the warning one.
-      confirm(message, { title = t(language, "common.dialogTitle"), confirmText = null } = {}) {
+      confirm(message, { title = t(language, "common.dialogTitle") } = {}) {
         return new Promise(resolve => {
           let confirmed = false;
           const modal = new Modal(plugin.app);
@@ -721,7 +670,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
             for (const paragraph of String(message).split("\n\n")) modal.contentEl.createEl("p", { text: paragraph });
             const buttons = modal.contentEl.createDiv({ cls: "modal-button-container" });
             buttons.createEl("button", { text: t(language, "common.cancel") }).addEventListener("click", () => modal.close());
-            buttons.createEl("button", { text: confirmText ?? t(language, "common.delete"), cls: confirmText ? "mod-cta" : "mod-warning" }).addEventListener("click", () => { confirmed = true; modal.close(); });
+            buttons.createEl("button", { text: t(language, "common.delete"), cls: "mod-warning" }).addEventListener("click", () => { confirmed = true; modal.close(); });
           };
           modal.onClose = () => resolve(confirmed);
           modal.open();

@@ -1,5 +1,5 @@
 const { resolveSelectionPosition } = require("./selection-position");
-const { escapeAttribute, renderContextEnvelope, RENDERER_VERSION } = require("./prompt-renderer");
+const { escapeAttribute, renderContextEnvelope, renderedSelectionBody, RENDERER_VERSION } = require("./prompt-renderer");
 const { isUserMessage, messageText } = require("./protocol");
 const { exactMarkdownPath } = require("./image-link");
 
@@ -86,15 +86,10 @@ function captureExploration(path, history, scope, rootPosition, sidebar) {
     };
   });
   if (sidebar) {
-    const { sessionId, messageKey, selection, sessionTitle, explorationId } = sidebar;
-    // Reuse the frozen selection, including snapshots made before transfers.
-    // Strip only the renderer-owned envelope. Body text may itself contain tags.
-    const header = /^<quick_ask_context>\n<selection number="(\d+)" role="(?:user|assistant)">\n/.exec(selection);
-    const footer = "\n</selection>\n</quick_ask_context>";
-    if (!header || !selection.endsWith(footer)) return null;
-    return { sourceKind: "sidebar", sessionId, messageKey, messageNumber: Number(header[1]), sessionTitle,
+    const { sessionId, messageKey, messageNumber, before, after, sessionTitle, explorationId } = sidebar;
+    return { sourceKind: "sidebar", sessionId, messageKey, messageNumber, sessionTitle,
       explorationId, nodeIds: nodes.map(node => node.id), turns,
-      selectionBody: selection.slice(header[0].length, -footer.length) };
+      selectionBody: renderedSelectionBody({ before, text: nodes[0].text, after }) };
   }
   const { source } = nodes[0];
   return { path, turns, source: source && { ...source, ...rootPosition } };

@@ -288,8 +288,8 @@ An exploration log has the header, record layout and history events of a session
 
 | Record | Content |
 |---|---|
-| `exploration/source` | Where the exploration started: a note path, or a session with the selected message and the frozen conversation. A later record replaces it, for example after a rename. |
-| `exploration/asked` | Written when a question is asked: attempt `turnId`, `nodeId`, `parentId`, `kind` (`selection` or `question`), text, quote and connection. The first one that has the note also carries its text and the selection in `additions`. |
+| `exploration/source` | Where the exploration started: a note path, or a session with the selected message, its number and the rendered text around the passage. If the conversation could not be read yet, it has `frozen: false` and the passage as `text` instead of the number. A later record replaces it, for example after a rename. |
+| `exploration/asked` | Written when a question is asked: attempt `turnId`, `nodeId`, `parentId`, `kind` (`selection` or `question`), text, quote and connection. The first one that has the source text also carries it, with the selection, in `additions`. For a session that text is Markdown with one `[!question]` callout per turn, and `path` holds the conversation's title at that time, not a Vault path. |
 | `turn/started`, `history/input`, `history/output`, `turn/finished` | One attempt, appended together when the answer completes, fails or is stopped. |
 | `exploration/suggestions` | Suggested questions that arrived after the answer, with their usage. |
 | `exploration/view` | Active branch, scroll positions, drafts, popup place and tree view. The latest record counts. History stays correct without it. |

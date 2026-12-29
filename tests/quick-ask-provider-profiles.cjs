@@ -254,30 +254,104 @@ test('native settings initialization and refresh callbacks never persist or disc
   f.manager.dispose();
 });
 
-test('the GPT-6 effort row follows the current connection through visible and re-renders the tab', async () => {
+test('switching presets without a cache-capable model shows no effort switch and does not redraw the tab', async () => {
   const { providerSettings } = require('../src/quick-ask/provider-settings');
   const f = fixture();
   let updates = 0, preset;
   const host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager }, update() { updates++; } };
   const rows = providerSettings(host, class {}).flatMap(group => group.items);
-  const effortRow = rows.find(row => row.name === 'Keep the cache when changing GPT-6 effort');
+  assert.ok(!rows.some(row => row.name === 'Keep the cache when changing GPT-6 effort'));
   const presetRow = rows.find(row => row.name === 'Base URL preset');
   const setting = { settingEl: { isConnected: true }, addDropdown(callback) {
     callback({ addOption() { return this; }, onChange(change) { preset = change; return this; }, setValue() { return this; } });
     return setting;
   } };
   presetRow.render(setting);
-  // Obsidian owns row visibility and evaluates `visible` on each
-  // render; it is the only thing that hides the row.
-  assert.equal(effortRow.visible(), false);
-  preset('DeepSeek'); await flush();
-  assert.equal(updates, 0, 'staying off the official address does not re-render');
   preset('OpenAI'); await flush();
-  assert.equal(updates, 1);
-  assert.equal(effortRow.visible(), true);
+  assert.equal(f.store.values().quickAsk.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(updates, 0);
   preset('DeepSeek'); await flush();
+  assert.equal(f.store.values().quickAsk.baseUrl, 'https://api.deepseek.com');
+  assert.equal(updates, 0);
+  f.manager.dispose();
+});
+
+test('the prompt cache switch shows only where OpenAI offers a 12-hour cache', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const f = fixture({ baseUrl: 'https://api.openai.com/v1', secretId: 'key', model: 'gpt-6.3-astra' });
+  let updates = 0;
+  const host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager }, update() { updates++; } };
+  const rows = providerSettings(host, class {}).flatMap(group => group.items);
+  const row = rows.find(item => item.name === 'Extend prompt cache');
+  assert.equal(row.desc, t('en', 'providers.extendedCacheHelp'));
+  assert.equal(row.visible(), true);
+  const pick = async (action, shown, renders) => {
+    assert.equal(await f.manager.run({ id: 'default', ...action }), true);
+    assert.equal(row.visible(), shown);
+    assert.equal(updates, renders);
+  };
+  // Changes made elsewhere are only read when the tab renders.
+  await pick({ type: 'model-edit', modelId: 'gpt-6.3-astra', patch: { protocol: 'chat-completions' } }, false, 0);
+  await pick({ type: 'model-edit', modelId: 'gpt-6.3-astra', patch: { protocol: 'responses' } }, true, 0);
+
+  let choose;
+  const models = rows.find(item => item.name === t('en', 'providers.models'));
+  await f.manager.run({ type: 'model-add', id: 'default', modelId: 'gpt-5.4' });
+  await f.manager.run({ type: 'model-add', id: 'default', modelId: 'gpt-5.6-sol' });
+  row.visible();
+  const setting = { settingEl: { isConnected: true }, setDesc() {}, addButton(callback) {
+    callback({ setButtonText() { return this; }, onClick() { return this; }, setDisabled() { return this; } });
+  }, addDropdown(callback) {
+    callback({ selectEl: { empty() {} }, addOption() { return this; }, setValue() { return this; }, onChange(change) { choose = change; return this; } });
+  } };
+  models.render(setting);
+  choose('gpt-6.3-astra'); await flush();
+  assert.equal(updates, 0, 'moving between supported models does not re-render');
+  choose('gpt-5.4'); await flush();
+  assert.equal(updates, 1);
+  assert.equal(row.visible(), false);
+  choose('gpt-5.6-sol'); await flush();
   assert.equal(updates, 2);
-  assert.equal(effortRow.visible(), false);
+  assert.equal(row.visible(), true);
+  f.manager.dispose();
+});
+
+test('the prompt cache switch is saved per connection, off by default', async () => {
+  const { providerSettings } = require('../src/quick-ask/provider-settings');
+  const { providerExtendedCache } = require('../src/quick-ask/provider-profiles');
+  const f = fixture({ baseUrl: 'https://api.openai.com/v1', secretId: 'key', model: 'gpt-6.3-astra' });
+  const host = { settings: f.store, current: () => f.store.values(), app: {}, quickAskIntegration: { providers: f.manager }, update() {} };
+  const row = providerSettings(host, class {}).flatMap(group => group.items).find(item => item.name === 'Extend prompt cache');
+  let toggle;
+  row.render({ settingEl: { isConnected: true }, addToggle(callback) {
+    // Like the native control, a programmatic change also reports itself.
+    toggle = { value: false, onChange(change) { this.change = change; return this; },
+      setValue(value) { if (value !== this.value) { this.value = value; this.change(value); } return this; } };
+    callback(toggle);
+  } });
+  const saved = () => f.store.values().quickAsk;
+  const flags = () => Object.fromEntries(saved().providerProfiles.map(profile => [profile.id, profile.extendedCache]));
+  assert.equal(toggle.value, false);
+  const session = sessionConfigSnapshot(saved());
+  assert.equal(providerExtendedCache(session, saved()), false);
+  toggle.setValue(true); await flush();
+  assert.deepEqual(flags(), { default: true });
+  assert.equal(providerExtendedCache(session, saved()), true, 'an existing session follows its connection');
+  assert.equal(Object.hasOwn(sessionConfigSnapshot(saved()), 'extendedCache'), false);
+  await f.manager.run({ type: 'add', id: 'two', name: 'Second' });
+  assert.deepEqual(flags(), { default: true, two: false });
+  assert.equal(toggle.value, false, 'the switch shows the connection being edited');
+  assert.equal(providerExtendedCache(session, saved()), true);
+  await f.manager.run({ type: 'select', id: 'default' });
+  assert.equal(toggle.value, true);
+  assert.deepEqual(flags(), { default: true, two: false });
+  const reopened = normalizeQuickAskSettings(JSON.parse(JSON.stringify(saved())));
+  assert.deepEqual(reopened.providerProfiles.map(profile => profile.extendedCache), [true, false]);
+  await f.manager.run({ type: 'connection', id: 'default', secretId: 'other' });
+  assert.equal(providerExtendedCache(session, saved()), false, 'a changed connection no longer matches the old session');
+  for (const extendedCache of [undefined, 'true', 1, null]) {
+    assert.equal(normalizeQuickAskSettings({ providerProfiles: [{ id: 'a', extendedCache }] }).providerProfiles[0].extendedCache, false);
+  }
   f.manager.dispose();
 });
 

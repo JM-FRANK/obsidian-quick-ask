@@ -81,9 +81,9 @@ From 1.2.0 a conversation can switch between Responses, Chat Completions and Ant
 
 - Web search status notes and exploration branches moved into a conversation appear as ordinary questions.
 - Retrying a failed or interrupted 1.1.1 turn is refused because it used a newer prompt renderer; submit the question again instead.
-- 1.1.0 discards settings it does not know, such as the export order and the GPT-6 setting below, when it saves settings.
+- 1.1.0 discards settings it does not know, such as the export order and the 1.1.x GPT-6 setting below, when it saves settings.
 - Compaction ranges keep their 1.1.0 meaning in both directions.
-- The one exception to the patch rule is the opt-in setting that keeps the cache when changing GPT-6 effort. A conversation where it wrote an effort change cannot switch connections in 1.1.0; if the connection was also changed in 1.1.1, 1.1.0 cannot open that conversation. Reinstalling 1.1.1 opens it again.
+- The one exception to the patch rule is the opt-in 1.1.x setting that keeps the cache when changing GPT-6 effort. 1.2 has no such setting: it always writes these updates, in conversations that it has already upgraded to the new format. A 1.1.x conversation where the setting wrote an effort change cannot switch connections in 1.1.0; if the connection was also changed in 1.1.1, 1.1.0 cannot open that conversation. Reinstalling 1.1.1 opens it again.
 
 ## Automated evidence
 

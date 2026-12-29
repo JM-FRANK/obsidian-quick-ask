@@ -1,5 +1,6 @@
 const { connectionKey, compactionUsage } = require("./session-editing");
 const { usesOfficialCompaction } = require("./provider-adapter");
+const { providerExtendedCache } = require("./provider-profiles");
 const { protocolFor, isMessage, messageText, callsFromItem } = require("./protocol");
 const { applyCompactedSurface } = require("./history-replay");
 const { unknownFeatures } = require("./sessions");
@@ -167,6 +168,7 @@ function createConversationCompaction({
       scheduler: environment.scheduler,
       baseUrl: state.config?.baseUrl ?? normalizeQuickAskSettings(getSettings()?.quickAsk).baseUrl,
       providerProfileId: state.config?.providerProfileId,
+      extendedCache: providerExtendedCache(state.config, getSettings()?.quickAsk),
       // The fallback summary output cap is fixed and never a setting. Search
       // permission never carries into a summary: provider-executed search is
       // withheld, and the plugin executes no tool call here.

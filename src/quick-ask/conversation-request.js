@@ -82,10 +82,6 @@ function createConversationRequests({
     // Updates from another connection are dropped when sent, so only this
     // connection's own updates decide the effort it will apply.
     const latest = currentSurface(state).findLast(item => item?.type === "configuration_update" && item.reasoning?.effort && ownItem(state, item));
-    // Off by default, because Quick Ask 1.1.0 cannot switch models in a
-    // session holding updates (ADR 0028). A request that still carries one keeps
-    // using updates, so a stale update never overrides the chosen effort.
-    if (!latest && normalizeQuickAskSettings(getSettings()?.quickAsk).effortUpdates !== true) return { topLevel: desired, update: null };
     const topLevel = anchoredEffort(state) ?? desired;
     const effective = latest?.reasoning.effort ?? topLevel;
     return { topLevel, update: effective === desired ? null : { type: "configuration_update", reasoning: { effort: desired } } };

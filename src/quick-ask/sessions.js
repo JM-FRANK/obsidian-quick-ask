@@ -166,6 +166,8 @@ class QuickAskSessionStore {
     this.tails = new Map();
     this.legacyGuards = new Map();
     this.index = null;
+    // The single panel may be closed or still switching to the active session.
+    this.shownSessionId = null;
     this.indexTail = Promise.resolve();
     this._newId = createIdGenerator({
       now: () => scheduler?.now?.() ?? Date.now(),
@@ -193,6 +195,12 @@ class QuickAskSessionStore {
     const attempt = previous.then(work);
     this.tails.set(id, attempt.catch(() => {}));
     return attempt;
+  }
+
+  // Waits for the writes already begun, whose last step updates the index.
+  async drain() {
+    await Promise.all(this.tails.values());
+    await this.indexTail;
   }
 
   async ensureDirectories() {
@@ -317,7 +325,7 @@ class QuickAskSessionStore {
       sessions: ordered,
       resetNotice: ordered.length > 0,
     };
-    await this.writeIndex(index);
+    await this.writeIndex(index).catch(this.onError);
     return index;
   }
 
@@ -373,6 +381,16 @@ class QuickAskSessionStore {
         return active.id;
       }
       return (await this.createSession({ config })).id;
+    });
+  }
+
+  // A session made since `old` were listed, by a sidebar opened meanwhile, else
+  // a new one. It shares the queue with ensureActiveSession, so only one is made.
+  async ensureSessionAfter(old, config) {
+    return this.enqueue("active-session", async () => {
+      const index = await this.ensureIndex();
+      const active = index.sessions.find(session => session.id === index.activeSessionId);
+      return active && !old.includes(active.id) ? active.id : (await this.createSession({ config })).id;
     });
   }
 
@@ -543,7 +561,10 @@ class QuickAskSessionStore {
     entry.lastActivity = at;
     if (kind === "session/renamed") entry.title = normalizeTitle(payload?.title);
     if (kind === "turn/started") entry.running = true;
-    if (kind === "turn/finished") entry.running = false;
+    if (kind === "turn/finished") {
+      entry.running = false;
+      entry.unread = id !== this.shownSessionId;
+    }
     if (deferIndex) return false;
     await this.writeIndex(index);
     return true;
@@ -589,12 +610,43 @@ class QuickAskSessionStore {
     return id;
   }
 
+  // Takes the sessions whose logs were removed out of the index. It is not
+  // rebuilt from the directory, whose listing can fail or take a while.
+  // A log already missing, after an interrupted clear, counts as removed; one
+  // that cannot be checked does not.
+  async forgetRemoved(paths) {
+    const index = await this.ensureIndex();
+    const gone = new Set();
+    for (const { id } of [...index.sessions]) {
+      const path = this.adapterPathFor(id);
+      if (paths.includes(path) || !await this.pluginData.dataAdapter.exists(path).catch(() => true)) gone.add(id);
+    }
+    index.sessions = index.sessions.filter(session => !gone.has(session.id));
+    if (!index.sessions.some(session => session.id === index.activeSessionId)) index.activeSessionId = null;
+    await this.writeIndex(index).catch(this.onError);
+  }
+
   async setActive(id) {
     const index = await this.ensureIndex();
-    if (id !== null && !index.sessions.some((session) => session.id === id)) return null;
+    const entry = index.sessions.find((session) => session.id === id);
+    if (id !== null && !entry) return null;
     index.activeSessionId = id;
-    await this.writeIndex(index);
+    // Keep navigation usable when the derived index cannot be saved.
+    await this.writeIndex(index).catch(this.onError);
     return index;
+  }
+
+  // Called when the panel actually changes sessions, after any pending
+  // activation write. A turn can finish during that write.
+  showSession(id) {
+    if (this.shownSessionId === id) return;
+    this.shownSessionId = id;
+    if (id === null) return;
+    // Clearing all data leaves no index until sessions load again.
+    const entry = this.index?.sessions.find(session => session.id === id);
+    if (!entry?.unread) return;
+    entry.unread = false;
+    void this.writeIndex(this.index).catch(this.onError);
   }
 
   async setProjection(id, projection) {

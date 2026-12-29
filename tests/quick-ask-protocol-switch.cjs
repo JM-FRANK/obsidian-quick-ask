@@ -976,7 +976,7 @@ test('effort and hosted search follow the chosen target, including the next requ
   const f = await fixture('R');
   const a = { ...connection('R'), baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' };
   const m = { ...connection('M'), model: 'claude-opus-4-6', baseUrl: 'https://api.anthropic.com/v1' };
-  Object.assign(f.settings, { effortUpdates: true, webSearch: { provider: 'server', defaultEnabled: true } });
+  f.settings.webSearch = { provider: 'server', defaultEnabled: true };
   await f.change(a);
   f.runtime.setReasoningEffort(f.id, 'low');
   await f.ask(a);

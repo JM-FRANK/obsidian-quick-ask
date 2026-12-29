@@ -13,7 +13,7 @@ function createExplorationIndex(log, adapter, { discovered, deletion }) {
 
   async function save(index) {
     try {
-      if (index.size) await adapter.write(path, JSON.stringify([...index.values()]));
+      if (index.size) await adapter.write(path, JSON.stringify(Array.from(index.values(), ({ lastUsed, ...card }) => card)));
       else if (await adapter.exists(path)) await adapter.remove(path);
     } catch { /* The next startup reconciles this cache with the logs. */ }
   }
@@ -25,8 +25,8 @@ function createExplorationIndex(log, adapter, { discovered, deletion }) {
     return null;
   }
 
-  async function sizeOf(id) {
-    try { return (await adapter.stat(log.pathFor(id)))?.size; }
+  async function stat(id) {
+    try { return await adapter.stat(log.pathFor(id)); }
     catch { return undefined; }
   }
 
@@ -58,9 +58,9 @@ function createExplorationIndex(log, adapter, { discovered, deletion }) {
   }
 
   async function load() {
-    if (cards) return;
+    if (cards) return true;
     const names = await adapter.exists(log.directory).catch(() => true) ? await files() : [];
-    if (!names) return;
+    if (!names) return false;
     const listed = new Set(names);
     let cached = [];
     if (listed.has(path)) {
@@ -79,7 +79,8 @@ function createExplorationIndex(log, adapter, { discovered, deletion }) {
         retries.push(remove(id, marked));
         continue;
       }
-      const size = await sizeOf(id);
+      const metadata = await stat(id);
+      const size = metadata?.size;
       let card = old.get(id);
       if (!card || size == null || card.size !== size) {
         changed = true;
@@ -92,13 +93,15 @@ function createExplorationIndex(log, adapter, { discovered, deletion }) {
           continue;
         }
       }
-      if (card && !log.isDeleted(id)) result.set(id, card);
+      // Trust the log's time even when its cached size still matches.
+      if (card && !log.isDeleted(id)) result.set(id, { ...card, lastUsed: metadata?.mtime ?? 0 });
     }
     await Promise.all(retries);
     // Publish partial results, but retry on the next use of the index.
     if (complete) cards = result;
     discovered(result.values());
     if (complete && (changed || result.size !== cached.length)) await save(result);
+    return complete;
   }
 
   return {
@@ -111,7 +114,7 @@ function createExplorationIndex(log, adapter, { discovered, deletion }) {
         if (!cards) return;
         const old = cards.get(item.id);
         if (old?.path === item.path && old?.sessionId === item.sessionId && old?.title === item.title) return;
-        item.size = await sizeOf(item.id);
+        item.size = (await stat(item.id))?.size;
         if (card.path !== item.path || log.isDeleted(item.id)) return;
         cards.set(item.id, item);
         await save(cards);

@@ -117,7 +117,6 @@ function defaultQuickAskSettings() {
     selectionAskButton: false,
     selectionCloseReturnsToNote: false,
     selectionExportOrder: "chronological",
-    effortUpdates: false,
     display: normalizeDisplaySettings(),
     webSearch: normalizeSearchSettings(),
     protocol: "responses",
@@ -186,7 +185,6 @@ function normalizeQuickAskSettings(saved) {
     selectionAskButton: saved.selectionAskButton === true,
     selectionCloseReturnsToNote: saved.selectionCloseReturnsToNote === true,
     selectionExportOrder: saved.selectionExportOrder === "depth-first" ? "depth-first" : defaults.selectionExportOrder,
-    effortUpdates: saved.effortUpdates === true,
     display: normalizeDisplaySettings(saved.display),
     webSearch: normalizeSearchSettings(saved.webSearch),
     protocol: typeof saved.protocol === "string" ? saved.protocol : defaults.protocol,
@@ -383,12 +381,6 @@ function applyQuickAskPatch(target, patch) {
       target[field] = normalized[field];
       applied += 1;
     }
-  }
-  // One-way (ADR 0028): once accepted, keeping the cached prefix on GPT-6 effort
-  // changes stays on, so sessions never mix the two ways of changing effort.
-  if (patch.effortUpdates === true && target.effortUpdates !== true) {
-    target.effortUpdates = true;
-    applied += 1;
   }
   if (patch.preservedCopy && typeof patch.preservedCopy === "object") {
     for (const field of ["enabled", "directory"]) {

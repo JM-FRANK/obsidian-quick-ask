@@ -6,8 +6,26 @@ const { createSelectionStore } = require("./selection-state");
 // retains failed operations. The index serializes its own metadata changes.
 function createExplorationStorage({ pluginData, scheduler, notice, budget, log = createExplorationLog({ pluginData }) }) {
   const warnings = new Map();
-  const store = createSelectionStore({ read, verify, budget, hasPending: id => log.hasPending(id) || warnings.has(id) });
+  const store = createSelectionStore({ read, verify, budget, hasPending: log.hasPending });
   let ready, changed;
+  const listeners = new Set();
+  let scheduled = false;
+
+  function notify() {
+    if (!listeners.size || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      for (const { listener } of listeners) listener();
+    });
+  }
+
+  function written(card) {
+    if (store.get(card.id) !== card) return;
+    card.lastUsed = scheduler.now();
+    notify();
+  }
+
   const index = createExplorationIndex(log, pluginData.dataAdapter, {
     discovered(cards) {
       if (!ready) return;
@@ -28,6 +46,7 @@ function createExplorationStorage({ pluginData, scheduler, notice, budget, log =
   async function verify(card) {
     try {
       await log.verify(card.id);
+      warnings.delete(card.id);
       return true;
     } catch {
       if (store.get(card.id) === card) failed(card.id);
@@ -37,8 +56,11 @@ function createExplorationStorage({ pluginData, scheduler, notice, budget, log =
 
   async function read(id) {
     if (log.hasPending(id)) {
-      try { await log.flush(id); }
-      catch {
+      try {
+        await log.flush(id);
+        const card = store.get(id);
+        if (card) written(card);
+      } catch {
         failed(id);
         return null;
       }
@@ -64,6 +86,7 @@ function createExplorationStorage({ pluginData, scheduler, notice, budget, log =
     const { id } = card;
     const committed = operation.then(() => {
       warnings.delete(id);
+      written(card);
       store.trim();
       return true;
     }, () => {
@@ -134,7 +157,20 @@ function createExplorationStorage({ pluginData, scheduler, notice, budget, log =
   }
 
   return {
-    store, start, connect, discard,
+    store, start, connect, discard, notify,
+    subscribe(doc, listener) {
+      const subscription = { doc, listener };
+      listeners.add(subscription);
+      return () => listeners.delete(subscription);
+    },
+    release(doc) {
+      for (const item of listeners) if (item.doc === doc) listeners.delete(item);
+      store.release(doc);
+    },
+    async countForSession(sessionId) {
+      if (!await index.ensure()) return null;
+      return store.group({ sessionId }).length;
+    },
     rename(oldPath, path) {
       const cards = store.group({ path: oldPath });
       for (const card of cards) {
@@ -170,6 +206,7 @@ function createExplorationStorage({ pluginData, scheduler, notice, budget, log =
     },
     stop() {
       ready = changed = null;
+      listeners.clear();
       store.clear();
       warnings.clear();
       void index.release();

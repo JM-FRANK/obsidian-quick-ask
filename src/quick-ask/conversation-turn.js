@@ -11,6 +11,7 @@ const { normalizeError, isResponsesFunctionCall, isResponsesWebSearchCall, parse
 const { acceptedExplorations } = require("./selection-transfer");
 const { RENDERER_VERSION } = require("./prompt-renderer");
 const { normalizeQuickAskSettings } = require("./settings");
+const { providerExtendedCache } = require("./provider-profiles");
 const { createToolLoop, TOOL_NAMES } = require("./tool-loop");
 
 // Runs streamed attempts and tool continuations, records accepted input and
@@ -43,6 +44,7 @@ function createConversationTurn({
       scheduler: environment.scheduler,
       baseUrl: (state.config?.baseUrl ?? normalizeQuickAskSettings(getSettings()?.quickAsk).baseUrl),
       providerProfileId: state.config?.providerProfileId,
+      extendedCache: providerExtendedCache(state.config, getSettings()?.quickAsk),
       body,
       apiKey: resolveApiKey(state),
       signal,
@@ -180,7 +182,7 @@ function createConversationTurn({
         let result;
         if (route.kind === 'provider-search') {
           const child = await runProviderSearch(query, { environment, config: state.config, route, apiKey: resolveApiKey(state),
-            signal, policy, idleTimeoutMs });
+            extendedCache: providerExtendedCache(state.config, getSettings()?.quickAsk), signal, policy, idleTimeoutMs });
           const { usageSamples = [], ...evidence } = child;
           result = evidence;
           const attemptId = `attempt-${state.usage.attempts() + 1}`;

@@ -282,20 +282,26 @@ test('the retired image cache toggle no longer affects settings or exports', () 
 });
 
 
-test('the GPT-6 effort-update setting defaults off, turns on once and never back off', () => {
-  const { applyQuickAskPatch } = require('../src/quick-ask/settings');
+test('the retired effort switch survives unrelated saves only as an unknown key', () => {
+  const { applyQuickAskPatch, settingsForSave } = require('../src/quick-ask/settings');
+  assert.ok(!Object.hasOwn(defaultQuickAskSettings(), 'effortUpdates'));
+  for (const effortUpdates of [false, true]) {
+    const saved = { effortUpdates, selectionAskButton: false };
+    const before = normalizeQuickAskSettings(saved);
+    assert.ok(!Object.hasOwn(before, 'effortUpdates'));
+    assert.ok(!Object.hasOwn(sessionConfigSnapshot(saved), 'effortUpdates'));
+    const next = normalizeQuickAskSettings(before);
+    assert.equal(applyQuickAskPatch(next, { effortUpdates: !effortUpdates }), 0);
+    assert.equal(applyQuickAskPatch(next, { selectionAskButton: true }), 1);
+    assert.ok(!Object.hasOwn(next, 'effortUpdates'));
+    const written = settingsForSave(saved, before, next);
+    assert.equal(written.selectionAskButton, true);
+    assert.equal(written.effortUpdates, effortUpdates);
+  }
+});
+
+test('official OpenAI address matching excludes relays and other providers', () => {
   const { isOfficialOpenAI } = require('../src/quick-ask/provider-adapter');
-  const values = normalizeQuickAskSettings({});
-  assert.equal(values.effortUpdates, false);
-  assert.equal(normalizeQuickAskSettings({ effortUpdates: 'yes' }).effortUpdates, false);
-  assert.equal(applyQuickAskPatch(values, { effortUpdates: false }), 0);
-  assert.equal(values.effortUpdates, false);
-  assert.equal(applyQuickAskPatch(values, { effortUpdates: true }), 1);
-  assert.equal(values.effortUpdates, true);
-  assert.equal(applyQuickAskPatch(values, { effortUpdates: false }), 0);
-  assert.equal(normalizeQuickAskSettings(values).effortUpdates, true);
-  assert.equal(sessionConfigSnapshot(values).effortUpdates, undefined);
-  // Offered on official OpenAI connections only.
   assert.equal(isOfficialOpenAI('https://api.openai.com/v1'), true);
   assert.equal(isOfficialOpenAI('https://API.openai.com/v1/'), true);
   assert.equal(isOfficialOpenAI('https://relay.example/v1'), false);

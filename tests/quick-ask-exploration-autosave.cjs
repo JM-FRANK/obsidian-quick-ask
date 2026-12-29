@@ -37,7 +37,7 @@ function adapter() {
   return {
     files, reads, lists: 0,
     async exists(name) { return files.has(name) || dirs.has(name); },
-    async stat(name) { return files.has(name) ? { size: Buffer.byteLength(get(name)) } : null; },
+    async stat(name) { return files.has(name) ? { size: Buffer.byteLength(get(name)), mtime: this.times?.get(name) ?? 1 } : null; },
     async mkdir(name) { dirs.add(name); },
     async list(name) {
       this.lists++;
@@ -98,7 +98,7 @@ function response(delta = answer) {
 
 async function open(disk, options = {}) {
   const { MarkdownView, registerSelectionExploration } = entryModule();
-  const requests = [], notices = options.shared?.notices ?? [], windows = [], events = {}, timers = new Set();
+  const requests = [], opened = [], notices = options.shared?.notices ?? [], windows = [], events = {}, timers = new Set();
   const notes = new Set([path]);
   const workspace = {
     on(name, fn) { events[name] = fn; },
@@ -108,12 +108,14 @@ async function open(disk, options = {}) {
   const environment = {
     pluginData: { pluginDirectory: "plugin", dataAdapter: disk },
     vault: { exists: name => notes.has(name), readText: options.read ?? (() => "Frozen note") },
+    workspace: { async openNote(name) { opened.push(name); } },
     secrets: { resolve: () => "offline" },
     network: { async fetch(url, init) {
       requests.push(JSON.parse(init.body));
       return options.fetch ? options.fetch(init, requests.length) : response();
     } },
     scheduler: {
+      now: () => options.now ?? Date.now(),
       delay(ms, fn) { if (ms === 300) timers.add(fn); return fn; },
       cancelDelay(fn) { timers.delete(fn); },
     },
@@ -137,14 +139,16 @@ async function open(disk, options = {}) {
   const storage = options.shared?.storage ?? createExplorationStorage({ ...environment, log, budget: options.budget,
     notice: key => notices.push(t("en", key)) });
   const { store } = storage;
-  let attach;
+  let attach, inspect;
   const registration = registerSelectionExploration(owner, {
+    inspect: api => { inspect = api; },
     storage, environment, settings: () => ({ language: "en", quickAsk: options.settings ?? connection }),
     observeWindowDocuments(_, __, callback) { attach = callback; },
     isEnabled: () => true, explorationDrag: { get: () => null },
-    sidebar: { viewType: "sidebar", describe: () => ({ title: "Session", connection,
-      readRecords: () => [{ kind: "turn/started", payload: { turnId: "a" } },
-        { kind: "turn/finished", payload: { text: "Frozen conversation" } }] }) },
+    sidebar: { viewType: "sidebar", sessions: () => [{ id: "s", title: options.title ?? "Session" }],
+      exists: () => true, open: id => { opened.push(id); }, describe: () => ({ title: options.title ?? "Session", connection,
+      readRecords: options.readRecords ?? (() => [{ kind: "turn/started", payload: { turnId: "a" } },
+        { kind: "turn/finished", payload: { text: "Frozen conversation" } }]) }) },
   });
 
   function addWindow() {
@@ -162,6 +166,7 @@ async function open(disk, options = {}) {
       removeEventListener(name, listener) { listeners.delete(listener); },
       requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout,
       ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} },
       setTimeout() { return 1; }, clearTimeout() {},
     };
     const element = () => {
@@ -172,13 +177,21 @@ async function open(disk, options = {}) {
     const contentEl = element();
     const note = Object.assign(new MarkdownView(), { file: { path }, containerEl: contentEl, contentEl, getMode: () => "preview" });
     const container = element(), header = container.createDiv(), message = container.createDiv();
-    const sidebar = { containerEl: container, controller: { activeSessionId: "s", roots: { container, header },
-      setHeaderAccessory(handle) { if (handle && !header.contains(handle)) header.appendChild(handle); } } };
+    const controller = { activeSessionId: "s", drawer: null, roots: { container, header, title: header.createEl("button") },
+      navigation: () => ({ kind: "session" }), sessionCards: () => [],
+      setDrawer(drawer) {
+        this.drawer?.handle.remove();
+        this.drawer = drawer;
+        if (drawer) header.appendChild(drawer.handle);
+      } };
+    const sidebar = { containerEl: container, controller };
     message.setAttribute("data-quick-ask-message-key", "a:assistant");
     message.closest = selector => selector.includes("message") ? message : null;
     contentEl.closest = selector => selector.includes("markdown") ? contentEl : null;
     const win = {
-      doc, note, sidebar, listeners, chips: () => find(doc, "explore-chip-main"),
+      doc, note, sidebar, listeners, explorations: () => inspect.explorations(doc),
+      chips: () => find(doc, "explore-chip-main"),
+      cards: () => find(doc, "drawer-card-main"),
       entries: () => store.entries(doc),
       switch(name) {
         note.file = { path: name };
@@ -193,6 +206,7 @@ async function open(disk, options = {}) {
         return win.entries().at(-1);
       },
     };
+    if (options.noSidebar) container.remove();
     windows.push(win);
     workspace.activeLeaf = { view: note };
     win.close = attach(doc);
@@ -201,7 +215,7 @@ async function open(disk, options = {}) {
 
   const win = addWindow();
   await storage.start();
-  return { ...win, requests, notices, log, notes, events, store, storage, registration, environment, addWindow,
+  return { ...win, requests, opened, notices, log, notes, events, store, storage, registration, environment, addWindow,
     delayed() { for (const fn of [...timers]) { timers.delete(fn); fn(); } },
     async saved(id) {
       await until(() => !log.hasPending(id) && disk.files.has(index) && JSON.parse(disk.files.get(index)).some(item => item.id === id));
@@ -275,10 +289,10 @@ test("restart lists summaries, lazily restores both sources and keeps the full v
   await second.saved(id);
   assert.equal(kinds(disk, id, "exploration/view").length, views.length);
   click(find(second.doc, "explore-handle")[0]);
-  click(second.chips()[0]);
+  click(second.cards()[0]);
   await until(() => second.entries().length === 2);
   assert.equal(second.entries()[1].id, sidebar.id);
-  assert.match(second.entries()[1].popup.snapshot().request.sidebar.conversation, /Frozen conversation/);
+  assert.match(second.entries()[1].popup.snapshot().request.noteText, /Frozen conversation/);
   assert.equal(second.requests.length, 0);
   second.sidebar.controller.activeSessionId = "other";
   second.registration.sessionsChanged();
@@ -286,6 +300,33 @@ test("restart lists summaries, lazily restores both sources and keeps the full v
   second.sidebar.controller.activeSessionId = "s";
   second.registration.sessionsChanged();
   assert.equal(second.entries()[1].shown, true);
+});
+
+test("the source page follows its note and opens the original of either source", async () => {
+  const app = await open(adapter());
+  app.environment.ui.renderMarkdown = () => new Promise(() => {});
+  const note = (await complete(app)).popup, sidebar = (await complete(app, true)).popup;
+  const link = popup => find(popup.root, "exploration-source")[0];
+  const notice = popup => find(popup.root, "source-page-notice")[0].children;
+  assert.equal(link(note).lastChild.textContent, "Source · A");
+  assert.equal(link(sidebar).lastChild.textContent, "Source · Session");
+  click(link(note));
+  click(link(sidebar));
+  app.notes.add("Notes/B.md");
+  app.note.file.path = "Notes/B.md";
+  app.events.rename(app.note.file, path);
+  await until(() => find(note.root, "exploration-crumbs")[0].children[0].textContent === "B");
+  click(notice(note)[1]);
+  click(notice(sidebar)[1]);
+  assert.deepEqual(app.opened, ["Notes/B.md", "s"]);
+  // Moving to another note hides the panel, which comes back on its first page.
+  app.switch("C.md");
+  app.switch("Notes/B.md");
+  assert.equal(find(note.root, "source-page")[0].hidden, true);
+  assert.equal(find(sidebar.root, "source-page")[0].hidden, false);
+  app.notes.delete("Notes/B.md");
+  app.events.delete({ path: "Notes/B.md" });
+  assert.equal(link(note).lastChild.textContent, "Original note not found · B");
 });
 
 test("interrupted questions are retryable and submitted drafts stay cleared", async () => {
@@ -533,9 +574,11 @@ test("a deleted connection cannot send with a surviving key and the model menu c
   assert.equal(popup.snapshot().history.turns[1].error, "config");
   assert.equal(second.requests.length, 0);
   second.environment.ui.modelMenu = (_, groups) => groups[0].entries[0].choose();
-  const actions = find(popup.root, "exploration-actions")[0];
-  click(actions.children.find(el => el.icon === "sliders-horizontal"));
-  click(actions.children.find(el => el.icon === "rotate-ccw"));
+  const action = icon => find(popup.root, "exploration-actions")[0]?.children.find(el => el.icon === icon);
+  // The failed turn is painted after the run has ended.
+  await until(() => action("sliders-horizontal"));
+  click(action("sliders-horizontal"));
+  click(action("rotate-ccw"));
   await until(() => !popup.running());
   await second.saved(id);
   assert.equal(second.requests.length, 1);
@@ -634,6 +677,25 @@ test("a failed listing retries on the next new exploration, never on note switch
   await complete(app);
   assert.equal(app.chips().length, 1);
   assert.equal(app.store.get(id).body, null);
+});
+
+test("a partial index cannot give a deletion count even when some explorations are known", async () => {
+  const disk = adapter(), first = await open(disk);
+  const known = await complete(first, true), hidden = await complete(first, true);
+  disk.files.delete(index);
+  const read = disk.read;
+  disk.read = async function(name) {
+    if (name === file(hidden.id)) throw new Error("busy");
+    return read.call(this, name);
+  };
+  const app = await open(disk);
+  assert.ok(app.store.get(known.id));
+  assert.equal(await app.storage.countForSession("s"), null);
+  assert.equal(await app.storage.countForSession("other"), null);
+  disk.read = read;
+  await app.storage.forgetSession("s");
+  assert.ok(!disk.files.has(file(known.id)) && !disk.files.has(file(hidden.id)));
+  assert.equal(await app.storage.countForSession("s"), 0);
 });
 
 test("session deletion retries partial reconstruction and does not retry damaged logs forever", async () => {
@@ -968,7 +1030,10 @@ test("returning reloads open panels in their old stack without focus or requests
   await until(() => !a.popup.running());
   draft(a.popup, "Next question");
   a.popup.moveBy(23, 31);
-  find(a.popup.root, "exploration-content")[0].scrollTop = 89;
+  // The answer may still be rendering, when only a reader's scroll counts.
+  const content = find(a.popup.root, "exploration-content")[0];
+  content.dispatchEvent({ type: "wheel", deltaY: 1 });
+  content.scrollTop = 89;
   click(find(a.popup.root, "exploration-tree-toggle")[0]);
   click(find(a.popup.root, "exploration-tree-node")[1], { ctrlKey: true });
   find(a.popup.root, "exploration-tree")[0].scrollTop = 75;
@@ -1029,7 +1094,7 @@ test("session changes reload expanded panels only, preserving drawer cards", asy
   assert.equal(app.doc.activeElement, app.sidebar.containerEl);
   assert.equal(b.card.body, null);
   click(find(app.doc, "explore-handle")[0]);
-  click(app.chips()[0]);
+  click(app.cards().find(card => !card.parentNode.classList.contains("is-current")));
   await until(() => app.entries().length === 2);
   assert.equal(app.requests.length, 2);
 });
@@ -1231,10 +1296,457 @@ test("automatic read failure leaves a clickable card and layout changes never re
     await tick();
     assert.equal(attempts, 1);
     if (sidebar) click(find(app.doc, "explore-handle")[0]);
-    assert.equal(app.chips().length, 1);
-    click(app.chips()[0]);
+    const cards = sidebar ? app.cards() : app.chips();
+    assert.equal(cards.length, 1);
+    click(cards[0]);
     await until(() => card.body?.entry);
     assert.equal(attempts, 2);
     assert.equal(app.requests.length, 1);
   }
+});
+
+test("beta sidebar logs never mask other explorations, even with a matching cached size", async () => {
+  const disk = adapter();
+  const first = await open(disk);
+  const old = await complete(first, true);
+  const other = await complete(first, true);
+  const note = await complete(first);
+  const records = disk.files.get(file(old.id)).trim().split("\n").map(JSON.parse);
+  for (const record of records) {
+    if (record.kind === "exploration/source") record.payload = { kind: "sidebar", sessionId: "s",
+      messageKey: "a:assistant", conversation: "<conversation>beta</conversation>", selection: "<selection/>" };
+    if (record.kind === "exploration/asked") delete record.payload.additions;
+  }
+  const original = records.map(record => JSON.stringify(record) + "\n").join("");
+  disk.files.set(file(old.id), original);
+  const cached = JSON.parse(disk.files.get(index));
+  const summary = cached.find(card => card.id === old.id);
+  summary.size = (await disk.stat(file(old.id))).size;
+  disk.files.set(index, JSON.stringify(cached));
+  const listed = await open(disk);
+  const card = listed.store.get(old.id);
+  assert.equal(card.sessionId, "s");
+  await listed.store.restore(old.id, listed.doc, () => assert.fail("beta body opened"));
+  assert.deepEqual(listed.notices, [t("en", "explore.openFailed")]);
+  assert.equal(disk.files.get(file(old.id)), original);
+  disk.files.delete(index);
+  const rebuilt = await open(disk);
+  assert.equal(rebuilt.store.get(old.id), undefined);
+  for (const next of [listed, rebuilt]) {
+    assert.equal(next.store.get(other.id).sessionId, "s");
+    assert.equal(next.store.get(note.id).path, path);
+    assert.equal(disk.files.get(file(old.id)), original);
+  }
+  await listed.storage.discard([card]);
+  assert.equal(disk.files.has(file(old.id)), false);
+  assert.equal(listed.store.get(old.id), undefined);
+});
+
+test("a failed sidebar read retries after restart and freezes the new title without reading it as a file", async () => {
+  const disk = adapter();
+  const first = await open(disk, { readRecords() { throw new Error("unavailable"); } });
+  first.doc.createRange = () => ({
+    selectNodeContents() {}, setEnd() {}, setStart() { this.after = true; },
+    toString() { return this.after ? " conversation" : ""; },
+  });
+  const { id } = await complete(first, true);
+  const pending = kinds(disk, id, "exploration/source")[0].payload;
+  assert.equal(pending.frozen, false);
+  assert.equal(pending.text, "Frozen");
+  assert.equal(first.requests.length, 0);
+  const reads = [];
+  const read = name => reads.push(name);
+  async function restore(options) {
+    const app = await open(disk, { ...options, read });
+    click(find(app.doc, "explore-handle")[0]);
+    click(app.cards()[0]);
+    await until(() => app.entries().length);
+    return { app, popup: app.entries()[0].popup };
+  }
+  const { app, popup } = await restore({ title: "Not a path: <Test>" });
+  click(find(popup.root, "exploration-actions")[0].children.find(el => el.icon === "rotate-ccw"));
+  await until(() => !popup.running());
+  await app.saved(id);
+  const asks = kinds(disk, id, "exploration/asked");
+  assert.equal(asks.length, 2);
+  assert.equal(asks[0].payload.additions, undefined);
+  const [file, selection] = asks[1].payload.additions;
+  assert.equal(file.path, "Not a path: <Test>");
+  assert.equal(selection.path, file.path);
+  assert.match(file.text, /> Frozen conversation/);
+  assert.deepEqual(selection, { kind: "selection", path: file.path, text: "Frozen", from: null, to: null,
+    startLine: 1, startColumn: null, startUnit: null, lineOrigin: "callout" });
+  const reopened = await restore({ title: "Renamed.md", readRecords() { reads.push("session"); } });
+  draft(reopened.popup, "More?", true);
+  await until(() => !reopened.popup.running());
+  await reopened.app.saved(id);
+  assert.deepEqual(reopened.app.requests[0].input.slice(0, 4), app.requests[0].input);
+  assert.match(JSON.stringify(app.requests[0]), /Not a path: &lt;Test&gt;/);
+  assert.deepEqual(reads, []);
+  assert.equal(records(disk, id).flatMap(r => r.payload?.additions ?? []).length, 2);
+});
+
+test("a later budget check retries failed verification without repeating the notice", async () => {
+  const disk = adapter(), app = await open(disk, { budget: 1 });
+  const { card, id } = await complete(app);
+  const read = disk.read;
+  let failures = 0;
+  disk.read = async function(name) {
+    if (name === file(id)) {
+      failures++;
+      throw new Error("busy");
+    }
+    return read.call(this, name);
+  };
+  app.switch("Away.md");
+  await until(() => app.notices.length);
+  assert.ok(card.body);
+  assert.equal(app.log.hasPending(id), false);
+  const first = failures;
+  app.store.trim();
+  await tick();
+  assert.ok(failures > first);
+  assert.deepEqual(app.notices, [t("en", "explore.saveFailed")]);
+  assert.ok(card.body);
+  disk.read = read;
+  app.store.trim();
+  await until(() => !card.body);
+});
+
+test("the exploration list waits for the index before the first sidebar opens", async () => {
+  const disk = adapter(), first = await open(disk);
+  const { id } = await complete(first, true);
+  disk.files.delete(index);
+  disk.reads.length = 0;
+  disk.gate = Promise.withResolvers();
+  const starting = open(disk, { noSidebar: true });
+  await until(() => disk.reads.includes(file(id)));
+  disk.gate.resolve();
+  const app = await starting;
+  const [item] = app.explorations().list();
+  assert.equal(item.id, id);
+  assert.equal(item.currentSession, false);
+  assert.equal(item.sourceName, "Session");
+});
+
+test("drawer lists summaries in log time order without reading bodies, files or layout", async () => {
+  const disk = adapter(), first = await open(disk);
+  const note = await complete(first), session = await complete(first, true);
+  await open(disk); // Reconcile the cached sizes.
+  const cached = JSON.parse(disk.files.get(index));
+  cached.find(item => item.id === note.id).lastUsed = 999;
+  disk.files.set(index, JSON.stringify(cached));
+  disk.times = new Map([[file(note.id), 12], [file(session.id), 23]]);
+  disk.reads.length = 0;
+  const options = { title: "Renamed", now: 34 };
+  const app = await open(disk, options);
+  const drawer = app.explorations();
+  assert.deepEqual(disk.reads, [index]);
+  const [a, b] = drawer.list();
+  assert.deepEqual({ ...a }, { id: session.id, title: "Frozen", path: null, sessionId: "s", sourceKind: "sidebar",
+    sourceName: "Renamed", missing: false, currentSession: true, lastUsed: 23, unread: false, running: false, open: false });
+  assert.deepEqual({ ...b }, { id: note.id, title: "Frozen", path, sessionId: undefined, sourceKind: "note",
+    sourceName: "A", missing: false, currentSession: false, lastUsed: 12, unread: false, running: false, open: false });
+  await drawer.open(session.id);
+  assert.equal(drawer.list()[0].open, true);
+  assert.equal(app.store.get(session.id).pinned, false);
+  await drawer.open(note.id);
+  assert.equal(drawer.list()[1].open, true);
+  const card = app.store.get(note.id);
+  assert.equal(card.pinned, false);
+  draft(card.body.entry.popup, "New draft");
+  app.delayed();
+  await app.saved(note.id);
+  assert.equal(drawer.list()[0].id, note.id);
+  assert.equal(drawer.list()[0].lastUsed, 34);
+  options.title = "Newest";
+  app.sidebar.controller.activeSessionId = "other";
+  app.registration.sessionsChanged();
+  for (let i = 0; i < 400; i++) app.store.add({ id: String(i), title: "More", path: "B.md", lastUsed: i + 100 });
+  for (const method of ["read", "stat", "exists", "list"]) disk[method] = () => assert.fail(method);
+  app.sidebar.containerEl.getBoundingClientRect = () => assert.fail("layout");
+  card.body.entry.popup.snapshot = () => assert.fail("snapshot");
+  const list = drawer.list();
+  assert.equal(list.length, 402);
+  assert.equal(list[0].id, "399");
+  assert.equal(list.at(-1).sourceName, "Newest");
+  assert.equal(list.at(-1).currentSession, false);
+});
+
+test("drawer retries and saves frozen material with a missing note, hidden session or closed sidebar", async () => {
+  for (const source of ["missing", "hidden", "closed"]) {
+    const disk = adapter(), first = await open(disk);
+    const { id, popup } = await complete(first, source !== "missing");
+    first.environment.network.fetch = () => new Promise(() => {});
+    draft(popup, "Interrupted", true);
+    await first.saved(id);
+    const reads = [];
+    const app = await open(disk, { read: name => reads.push(name), readRecords: () => reads.push("session") });
+    app.switch("Renamed.md");
+    app.notes.delete(path);
+    if (source === "closed") app.sidebar.containerEl.remove();
+    else app.sidebar.controller.activeSessionId = "other";
+    app.registration.sessionsChanged();
+    const drawer = app.explorations();
+    assert.equal(drawer.list()[0].missing, source === "missing");
+    assert.equal(drawer.list()[0].currentSession, false);
+    await drawer.open(id);
+    const entry = app.entries()[0];
+    assert.ok(entry.shown && entry.card.pinned);
+    assert.equal(app.requests.length, 0);
+    assert.equal(entry.popup.snapshot().history.turns[1].status, "stopped");
+    click(find(entry.popup.root, "exploration-actions")[0].children.find(el => el.icon === "rotate-ccw"));
+    await until(() => !entry.popup.running());
+    draft(entry.popup, "More?", true);
+    await until(() => !entry.popup.running());
+    await app.saved(id);
+    assert.deepEqual(reads, []);
+    assert.equal(app.requests.length, 2);
+    for (const request of app.requests) assert.match(JSON.stringify(request), source === "missing" ? /Frozen note/ : /Frozen conversation/);
+    click(control(entry.popup, "minus"));
+    assert.equal(entry.card.pinned, false);
+    assert.equal(app.chips().length, 0);
+    const saved = await app.log.read(id);
+    assert.equal(saved.snapshot.history.turns[2].answer, "Answer");
+    if (source === "missing") assert.equal(saved.source.path, path);
+  }
+});
+
+test("drawer pins are temporary, manual pins still travel, and unpinning away minimizes", async () => {
+  const app = await open(adapter());
+  const { id, popup, card } = await complete(app);
+  const drawer = app.explorations();
+  const pin = control(popup, "pin"), minus = control(popup, "minus");
+  app.switch("Other.md");
+  await drawer.open(id);
+  assert.equal(pin.getAttribute("aria-pressed"), "true");
+  click(minus);
+  assert.equal(app.chips().length, 0);
+  await drawer.open(id);
+  click(pin);
+  assert.equal(drawer.list()[0].open, false);
+  app.switch(path);
+  assert.equal(drawer.list()[0].open, false);
+  assert.equal(app.chips().length, 1);
+  await drawer.open(id);
+  assert.equal(pin.getAttribute("aria-pressed"), "false");
+  click(pin);
+  app.switch("Other.md");
+  click(minus);
+  await drawer.open(id);
+  click(minus);
+  assert.ok(card.pinned);
+  assert.equal(app.chips().length, 1);
+  await drawer.open(id);
+  click(pin);
+  assert.ok(card.minimized && !card.pinned);
+  assert.equal(app.chips().length, 0);
+  await drawer.open(id);
+  app.switch(path);
+  click(minus);
+  assert.equal(card.pinned, false);
+  assert.equal(app.chips().length, 1);
+  app.switch("Other.md");
+  assert.equal(app.chips().length, 0);
+});
+
+test("drawer changes follow answer boundaries, unread state and source loss, never text deltas", async () => {
+  const gate = Promise.withResolvers(), done = Promise.withResolvers();
+  const app = await open(adapter(), { fetch: () => ({ status: 200, body: (async function* () {
+    await gate.promise;
+    for (let i = 0; i < 12; i++) yield response("part").body[0];
+    await done.promise;
+    yield* response().body;
+  })() }) });
+  const drawer = app.explorations();
+  const changes = [];
+  const unsubscribe = drawer.subscribe(() => changes.push(drawer.list()[0]));
+  const { id, popup } = app.ask();
+  click(control(popup, "minus"));
+  await app.saved(id);
+  await tick();
+  assert.equal(changes.at(-1).running, true);
+  const count = changes.length;
+  gate.resolve();
+  await until(() => popup.snapshot().history.turns[0].answer.length >= 40);
+  assert.equal(changes.length, count);
+  done.resolve();
+  await until(() => changes.at(-1)?.unread);
+  assert.equal(changes.at(-1).running, false);
+  await app.saved(id);
+  app.notes.delete(path);
+  app.events.delete({ path });
+  await tick();
+  assert.equal(changes.at(-1).missing, true);
+  await drawer.open(id);
+  assert.ok(changes.at(-1).open && !changes.at(-1).unread);
+  unsubscribe();
+  const after = changes.length;
+  await drawer.delete(id);
+  assert.equal(changes.length, after);
+});
+
+test("drawer counts across windows and deletes cold, loading and running explorations by id", async () => {
+  const disk = adapter(), first = await open(disk);
+  const cold = await complete(first, true), loading = await complete(first, true);
+  let signal;
+  const app = await open(disk, { fetch(init) { signal = init.signal; return new Promise(() => {}); } });
+  const drawer = app.explorations();
+  const other = app.addWindow();
+  const running = other.ask(true);
+  await app.saved(running.id);
+  assert.equal(await app.storage.countForSession("s"), 3);
+  assert.equal(await app.storage.countForSession("other"), 0);
+  assert.equal(drawer.list().length, 2);
+  disk.reads.length = 0;
+  await drawer.delete(cold.id);
+  assert.deepEqual(disk.reads, []);
+  disk.gate = Promise.withResolvers();
+  const opening = drawer.open(loading.id);
+  await until(() => disk.reads.length);
+  assert.ok(!other.explorations().list().some(item => item.id === loading.id));
+  await other.explorations().delete(loading.id);
+  assert.ok(disk.files.has(file(loading.id)));
+  const deleting = drawer.delete(loading.id);
+  disk.gate.resolve();
+  await Promise.all([opening, deleting]);
+  assert.equal(app.entries().length, 0);
+  const second = other.explorations();
+  await second.delete(running.id);
+  assert.ok(signal.aborted);
+  second.subscribe(() => assert.fail("closed window received an update"));
+  other.close();
+  assert.equal(await app.storage.countForSession("s"), 0);
+  assert.equal((await open(disk)).store.listSaved().length, 0);
+});
+
+test("a drawer click during automatic restore keeps the single read when the source leaves", async () => {
+  const disk = adapter(), app = await open(disk, { budget: 1 });
+  const { id, card } = await complete(app, true);
+  const drawer = app.explorations();
+  function show(sessionId) {
+    app.sidebar.controller.activeSessionId = sessionId;
+    app.registration.sessionsChanged();
+  }
+  show("other");
+  await until(() => !card.body);
+  disk.reads.length = 0;
+  disk.gate = Promise.withResolvers();
+  show("s");
+  await until(() => disk.reads.length);
+  const opening = drawer.open(id);
+  show("other");
+  disk.gate.resolve();
+  await opening;
+  assert.deepEqual(disk.reads, [file(id)]);
+  assert.equal(app.entries().length, 1);
+  assert.ok(drawer.list()[0].open && card.autoPinned);
+  assert.equal(app.doc.activeElement, card.body.entry.popup.root);
+});
+
+test("the sidebar drawer lists every exploration, opens it pinned and deletes it from its menu without asking", async () => {
+  const disk = adapter(), first = await open(disk);
+  const note = await complete(first), session = await complete(first, true);
+  const app = await open(disk, { shared: { notices: [] } });
+  const handle = find(app.doc, "explore-handle")[0], { controller } = app.sidebar;
+  const states = () => ["has-items", "is-unread", "is-running"].filter(name => handle.classList.contains(name));
+  assert.deepEqual(states(), ["has-items"]);
+  assert.equal(handle.getAttribute("aria-label"), "Selection explorations: 2");
+  app.switch("Other.md");
+  app.notes.delete(path);
+  app.events.delete({ path });
+  assert.equal(app.chips().length, 0);
+  const text = name => find(app.doc, "drawer-" + name).map(element => element.textContent);
+  click(handle);
+  assert.deepEqual(text("heading"), ["This session", "Other explorations"]);
+  assert.deepEqual(text("card-source"), ["Session: Session", "Note not found"]);
+  // The shown session has none of its own.
+  controller.activeSessionId = "other";
+  app.registration.sessionsChanged();
+  await tick();
+  assert.deepEqual(text("heading"), ["All explorations"]);
+  assert.deepEqual(states(), ["has-items"]);
+  const card = title => find(app.doc, "drawer-card").find(element => find(element, "drawer-card-source")[0].textContent === title);
+  click(find(card("Note not found"), "drawer-card-main")[0]);
+  assert.equal(handle.getAttribute("aria-expanded"), "false");
+  await until(() => app.entries().length === 1);
+  assert.ok(app.entries()[0].id === note.id && app.entries()[0].card.pinned);
+  // It goes back into the drawer, not into the tray of the note on screen.
+  click(control(app.entries()[0].popup, "minus"));
+  assert.ok(handle.classList.contains("is-nudged"));
+  assert.equal(app.chips().length, 0);
+  app.environment.ui.actionMenu = (_, __, entries, onHide) => { onHide(); entries[0].run(); };
+  app.environment.ui.confirm = () => assert.fail("asked");
+  click(handle);
+  click(find(card("Note not found"), "drawer-card-more")[0]);
+  await until(() => !app.store.get(note.id) && !disk.files.has(file(note.id)));
+  assert.ok(disk.files.has(file(session.id)));
+  await app.explorations().delete(session.id);
+  assert.deepEqual(states(), []);
+  assert.equal(handle.getAttribute("aria-label"), "No explorations yet");
+});
+
+test("the handle's accent and arc speak for the shown session only, and minimizing to a note's tray leaves it alone", async () => {
+  const done = Promise.withResolvers();
+  const app = await open(adapter(), { fetch: () => ({ status: 200, body: (async function* () {
+    await done.promise;
+    yield* response().body;
+  })() }) });
+  const handle = find(app.doc, "explore-handle")[0];
+  const states = () => ["has-items", "is-unread", "is-running"].filter(name => handle.classList.contains(name));
+  function show(sessionId) {
+    app.sidebar.controller.activeSessionId = sessionId;
+    app.registration.sessionsChanged();
+  }
+  assert.deepEqual(states(), []);
+  const note = app.ask();
+  click(control(note.popup, "minus"));
+  assert.ok(!handle.classList.contains("is-nudged"));
+  assert.deepEqual(states(), ["has-items"]);
+  const own = app.ask(true);
+  click(control(own.popup, "minus"));
+  assert.ok(handle.classList.contains("is-nudged"));
+  assert.deepEqual(states(), ["has-items", "is-running"]);
+  show("other");
+  assert.deepEqual(states(), ["has-items"]);
+  done.resolve();
+  await until(() => !own.popup.running() && !note.popup.running());
+  assert.deepEqual(states(), ["has-items"]);
+  show("s");
+  assert.deepEqual(states(), ["has-items", "is-unread"]);
+  click(handle);
+  const cards = find(app.doc, "drawer-card");
+  assert.deepEqual(cards.map(card => card.classList.contains("is-unread")), [true, true]);
+});
+
+test("the drawer follows the sidebar into another window and leaves nothing behind on unload", async () => {
+  const app = await open(adapter());
+  await complete(app);
+  const other = app.addWindow();
+  const { controller } = app.sidebar;
+  const idle = app.doc._listeners.pointerdown.length + app.doc._listeners.keydown.length;
+  const listening = () => app.doc._listeners.pointerdown.length + app.doc._listeners.keydown.length + (app.doc._listeners.focusin ?? []).length;
+  click(find(app.doc, "explore-handle")[0]);
+  assert.equal(listening(), idle + 3);
+  // Collapsing the sidebar puts the drawer away at once.
+  const bounds = app.sidebar.containerEl.getBoundingClientRect;
+  app.sidebar.containerEl.getBoundingClientRect = () => ({ width: 0, height: 0 });
+  app.registration.sessionsChanged();
+  assert.equal(listening(), idle);
+  assert.equal(find(app.doc, "drawer").length + find(app.doc, "explore-handle").length, 0);
+  app.sidebar.containerEl.getBoundingClientRect = bounds;
+  app.registration.sessionsChanged();
+  assert.ok(controller.drawer);
+  const before = controller.drawer;
+  click(find(app.doc, "explore-handle")[0]);
+  // The other window takes the view over before this one has let go of it.
+  controller.roots.container.ownerDocument = other.doc;
+  other.sidebar.controller = controller;
+  app.registration.sessionsChanged();
+  assert.notEqual(controller.drawer, before);
+  assert.ok(controller.roots.header.contains(controller.drawer.handle));
+  other.close();
+  app.close();
+  assert.equal(controller.drawer, null);
+  assert.equal(find(controller.roots.header, "explore-handle").length, 0);
 });

@@ -81,7 +81,7 @@ function createSelectionStore({ budget = CACHE_BYTES, read, verify, hasPending }
 
   function add(summary) {
     const card = { ...summary, trayOrder: 0, body: null, doc: null,
-      minimized: true, away: false, pinned: false, unread: false, z: 0 };
+      minimized: true, away: false, pinned: false, autoPinned: false, unread: false, z: 0 };
     cards.set(card.id, card);
     include(bySource, key(card), card);
     return card;
@@ -89,7 +89,7 @@ function createSelectionStore({ budget = CACHE_BYTES, read, verify, hasPending }
 
   function detach(card) {
     if (card.doc) exclude(byWindow, card.doc, card);
-    Object.assign(card, { doc: null, minimized: true, away: false, pinned: false, unread: false, z: 0, beforePopup: null });
+    Object.assign(card, { doc: null, minimized: true, away: false, pinned: false, autoPinned: false, unread: false, z: 0, beforePopup: null });
   }
 
   function remove(id) {
@@ -164,9 +164,13 @@ function createSelectionStore({ budget = CACHE_BYTES, read, verify, hasPending }
     }
   }
 
+  function availableIn(card, doc) {
+    return (card.doc ?? card.body?.loading ?? doc) === doc;
+  }
+
   function trayCards(source, doc) {
     const group = bySource.get(key(source)) ?? [];
-    const items = [...group].filter(card => card.minimized && (card.doc ?? card.body?.loading ?? doc) === doc);
+    const items = [...group].filter(card => card.minimized && availableIn(card, doc));
     if (source.path) {
       for (const card of byWindow.get(doc) ?? []) {
         if (card.path && card.path !== source.path && card.minimized && card.pinned) items.push(card);
@@ -176,7 +180,7 @@ function createSelectionStore({ budget = CACHE_BYTES, read, verify, hasPending }
   }
 
   return {
-    trayCards, touch, trim,
+    trayCards, availableIn, touch, trim,
     toFront(card) { card.trayOrder = ++trayOrder; },
     all: () => cards.values(),
     get: id => cards.get(id),
@@ -212,15 +216,23 @@ function createSelectionStore({ budget = CACHE_BYTES, read, verify, hasPending }
     },
     async restore(id, doc, mount) {
       const card = cards.get(id);
-      if (!card || (card.doc && card.doc !== doc) || card.body?.entry || card.body?.loading) return;
+      if (!card || !availableIn(card, doc) || card.body?.entry) return;
+      // A drawer click can supersede an automatic restore in this window.
+      // Keep the single read and apply the latest opening intent.
+      if (card.body?.loading) {
+        card.body.mount = mount;
+        await card.body.pending;
+        return;
+      }
       const cached = card.body?.snapshot;
       if (cached) return mount(card, cached);
-      const claim = { loading: doc };
+      const claim = { loading: doc, mount };
       card.body = claim;
       try {
-        const snapshot = await read(id);
+        claim.pending = read(id);
+        const snapshot = await claim.pending;
         if (cards.get(id) !== card || card.body !== claim) return;
-        if (snapshot) mount(card, snapshot);
+        if (snapshot) claim.mount(card, snapshot);
         else card.minimized = true;
       } finally {
         if (card.body === claim) card.body = null;

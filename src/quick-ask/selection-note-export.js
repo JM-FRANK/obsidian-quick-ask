@@ -275,6 +275,15 @@ function parentLine(turn, turnById, ids, translate) {
 
 const defaultTranslate = key => t(undefined, key);
 
+function renderQuestionCallout({ title, parent, question, quotes = [], answer, id }) {
+  let markdown = ("> [!question] " + title).trimEnd();
+  if (parent) markdown += `\n> ${parent}\n>`;
+  if (question?.includes("\n")) markdown += `\n${quoteText(question)}\n>`;
+  for (const quote of quotes) markdown += `\n${quoteText(quote, "> >")}\n>`;
+  if (answer != null) markdown += "\n" + quoteText(answer, ">", true);
+  return `${markdown}\n\n^${id}`;
+}
+
 function renderExplorationNote({
   turns, scope, order = "chronological", path, noteText, rootOffset, translate = defaultTranslate, suffix,
 }) {
@@ -294,16 +303,15 @@ function renderExplorationNote({
   for (const turn of entries) {
     const full = scope.full.has(turn.id);
     const title = full ? entryTitle(turn, translate) : referenceTitle(turn, translate);
-    const callout = [`> [!question] ${title}`.trimEnd()];
-    if (full) {
-      const hasParent = turn.parentId !== null;
-      if (hasParent) callout.push(`> ${parentLine(turn, turnById, ids, translate)}`, ">");
-      if (turn.kind === "question" && turn.text.includes("\n")) callout.push(quoteText(turn.text), ">");
-      const anchor = hasParent ? (turn.kind === "selection" ? turn.text : turn.quote?.text) : null;
-      if (anchor) callout.push(quoteText(anchor, "> >"), ">");
-      callout.push(quoteText(turn.answer, ">", true));
-    }
-    markdown.push(callout.join("\n"), `^${ids.get(turn.id)}`);
+    const hasParent = full && turn.parentId !== null;
+    const anchor = hasParent ? (turn.kind === "selection" ? turn.text : turn.quote?.text) : null;
+    markdown.push(renderQuestionCallout({
+      title, id: ids.get(turn.id),
+      parent: hasParent && parentLine(turn, turnById, ids, translate),
+      question: full && turn.kind === "question" ? turn.text : null,
+      quotes: anchor ? [anchor] : [],
+      answer: full ? turn.answer : null,
+    }));
   }
   return `${markdown.join("\n\n")}\n\n`;
 }
@@ -320,6 +328,6 @@ function exportExplorationMarkdown({
 }
 
 module.exports = {
-  resolveExportScope, impliedAncestors, blockIdSuffix, blockId,
-  findSourceHeading, offsetOfPosition, rootOffsetFor, askedTime, turnTitle, renderExplorationNote, exportExplorationMarkdown,
+  resolveExportScope, impliedAncestors, blockIdSuffix, blockId, exportBlockIds, renderQuestionCallout,
+  blankComments, findSourceHeading, offsetOfPosition, rootOffsetFor, askedTime, turnTitle, renderExplorationNote, exportExplorationMarkdown,
 };

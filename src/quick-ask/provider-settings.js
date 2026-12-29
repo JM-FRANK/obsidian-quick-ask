@@ -3,8 +3,7 @@ const { REASONING_LEVELS, visibleReasoningEfforts } = require('./reasoning');
 const { contextWindowControlTokens, validContextWindowControl, quickAskControlValue } = require('./settings-controls');
 const { baseUrlError, normalizeBaseUrl } = require('./settings');
 const { t } = require('./i18n');
-const { isOfficialOpenAI } = require('./provider-adapter');
-const { supportsImages } = require('./provider-compat');
+const { supportsImages, supportsExtendedCache } = require('./provider-compat');
 
 function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
   setting.settingEl.classList.add('scholar-quick-ask-effort-setting');
@@ -83,24 +82,6 @@ function renderEffortPicker(setting, { profile, tr, run, watch, manager }) {
   });
 }
 
-// One-way (ADR 0028): turning it on asks first, and once on it cannot be turned
-// off. Whether the row shows is its item's `visible`, not this renderer.
-function renderEffortUpdates(setting, { host, tr }) {
-  const enabled = host.current().quickAsk.effortUpdates === true;
-  setting.setDesc(tr(enabled ? 'settings.quickAsk.effortUpdates.descOn' : 'settings.quickAsk.effortUpdates.desc'));
-  setting.addToggle(toggle => {
-    toggle.setValue(enabled).setDisabled(enabled);
-    if (enabled) return;
-    toggle.onChange(async value => {
-      if (!value) return;
-      toggle.setValue(false);
-      const confirmed = await host.quickAskIntegration?.environment?.ui?.confirm(tr('settings.quickAsk.effortUpdates.confirm'),
-        { title: tr('settings.quickAsk.effortUpdates.name'), confirmText: tr('settings.quickAsk.effortUpdates.turnOn') });
-      if (confirmed === true) await host.setControlValue('quickAsk.effortUpdates', true);
-    });
-  });
-}
-
 function providerSettings(host, SecretComponent) {
   const manager = host.quickAskIntegration?.providers;
   const values = () => host.current().quickAsk;
@@ -108,13 +89,17 @@ function providerSettings(host, SecretComponent) {
   const tr = (key, args) => t(host.settings, key, args);
   const name = item => item.name ?? tr('providers.default');
   let syncing = false;
+  const cacheOffered = () => {
+    const current = profile(), { id: model, protocol } = selectedModel(current);
+    return supportsExtendedCache({ protocol, baseUrl: current.baseUrl, model });
+  };
   // Obsidian evaluates `visible` only when the tab renders. When an action
-  // moves the current connection on or off the official OpenAI address, the
-  // tab renders again so the GPT-6 effort row follows it.
-  let official = isOfficialOpenAI(profile().baseUrl);
-  const isOfficial = () => (official = isOfficialOpenAI(profile().baseUrl));
+  // changes the address, model or protocol so that the prompt cache row should
+  // appear or go, the tab renders again.
+  let cacheShown = cacheOffered();
+  const showsCache = () => (cacheShown = cacheOffered());
   const run = action => syncing ? Promise.resolve(false) : manager?.run(action).then(saved => {
-    if (isOfficialOpenAI(profile().baseUrl) !== official) host.update();
+    if (cacheOffered() !== cacheShown) host.update();
     return saved;
   });
   function watch(setting, callback) {
@@ -220,8 +205,13 @@ function providerSettings(host, SecretComponent) {
     { name: tr('providers.visibleReasoningEfforts'), render: setting => {
       renderEffortPicker(setting, { profile, tr, run, watch, manager });
     } },
-    { name: tr('settings.quickAsk.effortUpdates.name'), visible: isOfficial, render: setting => {
-      renderEffortUpdates(setting, { host, tr });
+    { name: tr('providers.extendedCache'), desc: tr('providers.extendedCacheHelp'), visible: showsCache, render: setting => {
+      let input;
+      setting.addToggle(control => {
+        input = control;
+        control.onChange(enabled => { void run({ type: 'extended-cache', id: profile().id, enabled }); });
+      });
+      watch(setting, () => input.setValue(profile().extendedCache));
     } },
   ];
   const modelItems = [

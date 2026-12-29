@@ -484,3 +484,24 @@ test('delete and invalid-active fallback share the visible activity/creation ord
   await store.setActive(null);
   assert.equal(await store.ensureActiveSession({}), newer.id);
 });
+
+test('session activity follows durable edits and can lag mid-turn after restart', async () => {
+  const { store, scheduler, pluginData } = makeStore();
+  const { id } = await store.createSession({});
+  const [summary] = await store.listSessions();
+  const now = () => new Date(scheduler.now()).toISOString();
+  scheduler.advance(10);
+  await store.rename(id, 'Renamed');
+  assert.equal(summary.lastActivity, now());
+  scheduler.advance(10);
+  await store.append(id, 'turn/started', { turnId: 't' });
+  const started = now();
+  scheduler.advance(10);
+  await store.append(id, 'item/output', { item: { role: 'assistant', content: 'Answer' } });
+  assert.equal(summary.lastActivity, now());
+  const restart = async () => (await new QuickAskSessionStore({ pluginData, scheduler }).listSessions())[0];
+  assert.equal((await restart()).lastActivity, started);
+  scheduler.advance(10);
+  await store.append(id, 'turn/finished', { turnId: 't', state: 'complete' });
+  assert.equal((await restart()).lastActivity, now());
+});

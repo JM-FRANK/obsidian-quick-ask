@@ -1,18 +1,7 @@
 // quick-ask-suite: portable
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft, sessionMenuEntries } = require('../src/quick-ask/session-navigation');
-
-test('each session row manages its own id without first activating it, including duplicate titles', () => {
-  const calls = [];
-  const rows = sessionMenuEntries([{ id: 'a', title: 'Same' }, { id: 'b', title: 'Same' }], 'a', {
-    select: id => calls.push(['select', id]), rename: id => calls.push(['rename', id]), remove: id => calls.push(['delete', id]),
-  });
-  rows[1].rename(); rows[1].remove();
-  assert.deepEqual(calls, [['rename', 'b'], ['delete', 'b']]);
-  assert.equal(rows[0].current, true); assert.equal(rows[1].current, false);
-  rows[1].open(); assert.deepEqual(calls.at(-1), ['select', 'b']);
-});
+const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft } = require('../src/quick-ask/session-navigation');
 
 test('creating a session adopts unassigned text/context while reopening preserves existing drafts', () => {
   const draft = { composer: 'Explain [[paper.md]]', pending: { files: [], selections: [{ path: 'paper.md', text: 'quote' }] } };

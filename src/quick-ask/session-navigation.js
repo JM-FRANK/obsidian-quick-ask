@@ -1,3 +1,5 @@
+const { createPendingContext } = require("./pending-context");
+
 // A single policy for placeholder, existing-session and busy states. Titles
 // are labels only; an actionable session always has an ID in the real index.
 function sessionNavigation({ sessions = [], activeSessionId = null, busy = false, hasHistory = false, hasDraft = false, unavailable = false, roleChanged = false } = {}) {
@@ -32,13 +34,19 @@ function adoptUnassignedDraft(drafts, sessionId, draft) {
   drafts.delete(null);
 }
 
-function sessionMenuEntries(sessions, activeId, actions) {
-  return sessions.map(session => ({
-    ...session, current: session.id === activeId,
-    open: () => actions.select(session.id),
-    rename: () => actions.rename(session.id),
-    remove: () => actions.remove(session.id),
-  }));
+// Clearing all data takes the unsent text, with the links written in it, and
+// images to a new session. Files and selections added as Context belonged to
+// the old one. If its log could not be removed, it keeps no copy, and does not
+// recover the draft of a withdrawn question again. A sidebar opened meanwhile
+// may have given the new session an empty draft already, which counts as none.
+function moveUnsentDraft(drafts, from, to) {
+  const draft = drafts.get(from);
+  if (!draft || from === to) return;
+  const empty = item => !item?.composer && !item?.images?.length && !item?.pending?.images?.length;
+  if (!empty(draft) && empty(drafts.get(to))) drafts.set(to, { composer: draft.composer, images: draft.images ?? [],
+    pending: { ...createPendingContext(), images: draft.pending?.images ?? [] } });
+  if (from === null) drafts.delete(null);
+  else drafts.set(from, { ...draft, composer: "", images: [], pending: createPendingContext(), restoreHandled: true });
 }
 
-module.exports = { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft, sessionMenuEntries };
+module.exports = { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft, moveUnsentDraft };

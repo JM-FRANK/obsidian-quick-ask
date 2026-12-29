@@ -5,7 +5,7 @@ const { renderImages } = require("./image-ui");
 const { activeProfile, profileName, normalizeProfiles } = require("./profiles");
 const { RENDERER_VERSION } = require("./prompt-renderer");
 const { REASONING_LEVELS } = require("./reasoning");
-const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft } = require("./session-navigation");
+const { sessionNavigation, createSessionActionQueue, adoptUnassignedDraft, moveUnsentDraft } = require("./session-navigation");
 const { prepareSubmission, recoverSubmittedDraft } = require("./submission-state");
 const { commandFromDraft } = require("./composer-commands");
 const { createScrollFollow, jumpVisible } = require("./stream-presentation");
@@ -15,7 +15,7 @@ const { resolveLanguage } = require("./i18n");
 const { createConversationRenderer } = require("./conversation-renderer");
 const { conversationFromRecords, incompleteNotice, needsIncompleteNotice, imageSlots, omitImages, questionFromInput, questionAccepted, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
-const { replayRecords } = require("./sessions");
+const { replayRecords, compareSessions } = require("./sessions");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
 const { explorationTitle, explorationTurnCount } = require("./selection-transfer");
@@ -49,7 +49,7 @@ const openViews = new Set();
 class QuickAskView {
   constructor(leaf, {
     environment, sessionStore, getSettings, t: translate, createComposer = null, viewType = QUICK_ASK_VIEW_TYPE,
-    conversation = null, trackerFor = null, getConfig = () => ({}), deleteSessionData = null,
+    conversation = null, trackerFor = null, getConfig = () => ({}), deleteSessionData = null, countExplorations = null,
     captureHolder = null, explorationDrag = null, retrieveResponse = null, onSessionShown = null,
     drafts = new Map(), sessionActions = createSessionActionQueue(),
   }) {
@@ -103,6 +103,8 @@ class QuickAskView {
     this.trackerFor = trackerFor;
     this.getConfig = getConfig;
     this.deleteSessionData = deleteSessionData;
+    this.countExplorations = countExplorations;
+    this.drawer = null;
     // Selection explorations from this view's messages follow the shown session.
     this.onSessionShown = onSessionShown;
     this.captureHolder = captureHolder;
@@ -170,11 +172,12 @@ class QuickAskView {
     if (this.roots.conversation) this.ui.clear(this.roots.conversation);
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = null;
-    this.closeSessionMenu?.();
+    this.drawer?.close({ animate: false });
     this.closeOccupancyPanel();
     this.composer?.destroy?.();
     this.mounted = false;
     openViews.delete(this);
+    this.sessionStore.showSession(null);
   }
 
   // Builds the sidebar into the given element; the host passes the leaf's
@@ -200,6 +203,7 @@ class QuickAskView {
     this.roots.live = ui.createEl(this.roots.conversation, "div", { cls: "scholar-quick-ask-live" });
     this.mountJumpButton();
     this.mountScrollFollow();
+    this.mountHeader();
     this.renderHeader();
     this.renderPending();
     this.mountComposer();
@@ -221,67 +225,71 @@ class QuickAskView {
     }
   }
 
-  // Puts an element owned by selection exploration into the header, left of
-  // the role; null takes it out.
-  setHeaderAccessory(element) {
-    if (this.headerAccessory === element && (!element || element.parentElement === this.roots.header)) return;
-    if (this.headerAccessory !== element) this.headerAccessory?.remove();
-    this.headerAccessory = element;
-    const header = this.roots?.header;
-    if (element && header) header.insertBefore(element, header.querySelector(".scholar-quick-ask-profile"));
+  // The window's sidebar drawer, or null. Its handle stands left of the role,
+  // and the session title opens its first compartment.
+  setDrawer(drawer) {
+    this.drawer?.handle.remove();
+    this.drawer = drawer;
+    if (drawer && this.roots.title) this.roots.header.insertBefore(drawer.handle, this.roots.role);
+  }
+
+  // The header's elements stay for as long as the view is open, because the
+  // drawer hangs from them. renderHeader() only writes their current state.
+  mountHeader() {
+    const ui = this.ui;
+    const header = this.roots.header;
+    const title = this.roots.title = ui.createEl(header, "button", {
+      cls: "scholar-quick-ask-session-select",
+      attributes: { "aria-haspopup": "dialog", "aria-expanded": "false", type: "button" },
+    });
+    this.roots.titleText = ui.createEl(title, "span");
+    ui.setIcon(ui.createEl(title, "span"), "chevron-down");
+    title.addEventListener("click", () => { if (this.navigation().canSelect) this.drawer?.toggle("sessions"); });
+    if (this.drawer) header.appendChild(this.drawer.handle);
+    const profile = this.roots.role = ui.createEl(header, 'span', {
+      cls: 'scholar-quick-ask-profile',
+      attributes: { role: 'button', tabindex: '0' },
+    });
+    const chooseRole = () => this.openRoleMenu(profile);
+    profile.addEventListener('click', chooseRole);
+    profile.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); chooseRole(); } });
+    const create = this.roots.newSessionButton = ui.createEl(header, "button", { cls: "scholar-quick-ask-new-session", attributes: { type: "button" } });
+    ui.setIcon(create, "plus");
+    create.addEventListener("click", () => {
+      void this.newSession();
+    });
   }
 
   renderHeader() {
     this.closeChoiceMenu?.();
     this.closeChoiceMenu = null;
-    this.closeSessionMenu?.();
-    this.closeSessionMenu = null;
     const ui = this.ui;
-    const header = this.roots.header;
-    ui.clear(header);
-    const select = ui.createEl(header, "button", {
-      cls: "scholar-quick-ask-session-select",
-      attributes: { "aria-label": this.t(this.getSettings(), "sidebar.sessionSelector"), "aria-haspopup": "dialog", "aria-expanded": "false", type: "button" },
-    });
+    const { title, titleText, role, newSessionButton } = this.roots;
+    const label = key => this.t(this.getSettings(), key);
     const navigation = this.navigation();
-    select.disabled = !navigation.canSelect;
-    ui.createEl(select, "span", { text: navigation.active?.title || this.t(this.getSettings(), navigation.active ? "sidebar.untitled" : "sidebar.noSession") });
-    ui.setIcon(ui.createEl(select, "span"), "chevron-down");
-    select.addEventListener("click", () => {
-      if (!this.navigation().canSelect) return;
-      const wasOpen = select.getAttribute("aria-expanded") === "true";
-      this.closeSessionMenu?.();
-      this.closeSessionMenu = null;
-      if (wasOpen) return;
-      this.closeSessionMenu = ui.sessionMenu(select, this.sessions.map(session => ({ ...session, title: session.title || this.t(this.getSettings(), "sidebar.untitled") })), {
-        activeSessionId: this.activeSessionId,
-        select: id => this.selectSession(id),
-        rename: id => this.renameSession(id),
-        remove: id => this.deleteSession(id),
-      });
-    });
-    // The exploration drawer handle is kept across header rebuilds.
-    if (this.headerAccessory) header.appendChild(this.headerAccessory);
-    const profile = ui.createEl(header, 'span', {
-      cls: 'scholar-quick-ask-profile',
-      text: this.sessionRoleName(),
-      attributes: { role: 'button', tabindex: '0' },
-    });
-    ui.setTooltip(profile, this.t(this.getSettings(), 'editing.chooseRole'));
-    const chooseRole = () => this.openRoleMenu(profile);
-    profile.addEventListener('click', chooseRole);
-    profile.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); chooseRole(); } });
-    const create = ui.createEl(header, "button", {
-      cls: "scholar-quick-ask-new-session",
-      attributes: { "aria-label": this.t(this.getSettings(), "sidebar.newSession"), type: "button" },
-    });
-    ui.setIcon(create, "plus");
-    ui.setTooltip(create, this.t(this.getSettings(), "sidebar.newSession"));
-    this.roots.newSessionButton = create;
+    title.setAttribute("aria-label", label("sidebar.sessionSelector"));
+    title.disabled = !navigation.canSelect;
+    ui.setText(titleText, navigation.active?.title || label(navigation.active ? "sidebar.untitled" : "sidebar.noSession"));
+    ui.setText(role, this.sessionRoleName());
+    ui.setTooltip(role, label("editing.chooseRole"));
+    newSessionButton.setAttribute("aria-label", label("sidebar.newSession"));
+    ui.setTooltip(newSessionButton, label("sidebar.newSession"));
     this.refreshNewSessionButton();
-    create.addEventListener("click", () => {
-      void this.newSession();
-    });
+    this.drawer?.refresh();
+  }
+
+  // The sessions for the drawer. The entries are the index's own, so their
+  // activity is current even where the list was read some time ago.
+  sessionCards() {
+    return [...this.sessions].sort(compareSessions)
+      .map(session => ({ ...session, title: session.title || this.t(this.getSettings(), "sidebar.untitled") }));
+  }
+
+  // A dialog a drawer card asked for is not a reason to close the drawer.
+  async askInDialog(dialog) {
+    const release = this.drawer?.hold();
+    try { return await dialog(); }
+    finally { release?.(); }
   }
 
   renderConversation() {
@@ -1103,7 +1111,8 @@ class QuickAskView {
       setHeight(event.key === "Home" ? MIN_INPUT_HEIGHT : event.key === "End" ? available() : height + (event.key === "ArrowUp" ? 16 : -16));
     });
     this.resizeObserver = new ownerWindow.ResizeObserver(() => {
-      if (!drag && this.roots.container.clientHeight > 0) setHeight(requestedHeight);
+      const visible = this.syncShownSession();
+      if (!drag && visible) setHeight(requestedHeight);
     });
     this.resizeObserver.observe(this.roots.container);
     this.resizeObserver.observe(this.roots.pending);
@@ -1642,6 +1651,14 @@ class QuickAskView {
     if (focusComposer) this.composer.focus();
   }
 
+  // A collapsed sidebar keeps its view mounted.
+  syncShownSession() {
+    if (!this.mounted) return false;
+    const visible = this.roots.container.clientHeight > 0 && this.roots.container.clientWidth > 0;
+    this.sessionStore.showSession(visible ? this.activeSessionId : null);
+    return visible;
+  }
+
   async reloadSessions() {
     this.loadingSessions = true;
     const { sessionConfigSnapshot } = require("./settings");
@@ -1651,6 +1668,7 @@ class QuickAskView {
     if (!this.activeSessionId && index.activeSessionId) adoptUnassignedDraft(this.drafts, index.activeSessionId, this.captureDraft());
     this.activeSessionId = index.activeSessionId;
     this.trackedSessionId = this.activeSessionId;
+    this.syncShownSession();
     // Hide the previous session's explorations before the slower activation.
     this.onSessionShown?.();
     this.restoreDraft();
@@ -1659,6 +1677,39 @@ class QuickAskView {
     this.onSessionShown?.();
     this.renderHeader();
     return this.sessions;
+  }
+
+  // A send still reading PDFs stops, so nothing is sent from a deleted session.
+  async stopReadingPdfs() {
+    for (const [id, reservation] of this.sendReservations) {
+      if (!this.pdfAttachments.sending(id)) continue;
+      reservation?.controller.abort();
+      await reservation?.done;
+    }
+  }
+
+  // Clearing all data moves the sidebar to a new session before the others are
+  // removed. It is one step, so what is typed next belongs to the new session.
+  continueIn(id) {
+    // A sidebar still loading shows the new session once it has loaded.
+    if (!this.activeSessionId && !this.hasUnsentDraft()) return;
+    if (this.activeSessionId === id) {
+      if (!this.hasUnsentDraft()) this.restoreDraft();
+      return;
+    }
+    this.saveDraft();
+    this.pdfAttachments.clear();
+    moveUnsentDraft(this.drafts, this.activeSessionId, id);
+    this.pending = this.drafts.get(id)?.pending ?? createPendingContext();
+    this.activeSessionId = this.trackedSessionId = id;
+  }
+
+  async sessionsCleared() {
+    return this.runSessionAction(async () => {
+      if (!this.mounted) return null;
+      if (this.activeSessionId) this.saveDraft();
+      return this.reloadSessions();
+    });
   }
 
   // Activation is the one place a session body loads. It replays the visible
@@ -1886,6 +1937,7 @@ class QuickAskView {
       if (!index) return null;
       this.activeSessionId = id;
       this.trackedSessionId = id;
+      this.syncShownSession();
       this.onSessionShown?.();
       this.streaming = null;
       this.restoreDraft();
@@ -1920,7 +1972,6 @@ class QuickAskView {
     }
     if (summary && projection.kind === "turn") {
       summary.running = projection.status === "running";
-      if (!summary.running && sessionId !== this.activeSessionId) summary.unread = true;
       if (this.mounted) this.renderHeader();
     }
     if (sessionId !== this.trackedSessionId) return false;
@@ -1963,7 +2014,7 @@ class QuickAskView {
     if ((id === this.activeSessionId && this.composerLocked) || this.sessionActions.busy || !this.sessions.some(session => session.id === id)) return null;
     return this.runSessionAction(async () => {
       const current = this.sessions.find(session => session.id === id);
-      const value = title === undefined ? await this.ui.promptTitle(current.title) : title;
+      const value = title === undefined ? await this.askInDialog(() => this.ui.promptTitle(current.title)) : title;
       if (value === null || !String(value).trim()) return false;
       await this.sessionStore.rename(id, value);
       this.sessions = await this.sessionStore.listSessions();
@@ -1975,7 +2026,12 @@ class QuickAskView {
     if (this.sessionActions.busy || !this.sessions.some(session => session.id === id)) return false;
     return this.runSessionAction(async () => {
       const target = this.sessions.find(session => session.id === id);
-      const confirmed = await this.environment.ui.confirm(this.t(this.getSettings(), "sidebar.deleteNamedConfirm", { title: target.title || this.t(this.getSettings(), "sidebar.untitled") }), { title: this.t(this.getSettings(), "sidebar.deleteSession") });
+      const label = (key, values) => this.t(this.getSettings(), key, values);
+      const explorations = await this.countExplorations?.(id);
+      let message = label("sidebar.deleteNamedConfirm", { title: target.title || label("sidebar.untitled") });
+      if (explorations === null) message += "\n\n" + label("sidebar.deleteExplorationsUnknown");
+      else if (explorations) message += "\n\n" + label("sidebar.deleteExplorations", { count: explorations });
+      const confirmed = await this.askInDialog(() => this.ui.confirm(message, { title: label("sidebar.deleteSession") }));
       if (!confirmed) return false;
       this.saveDraft();
       // A send still reading PDFs stops first, then the readings are released.

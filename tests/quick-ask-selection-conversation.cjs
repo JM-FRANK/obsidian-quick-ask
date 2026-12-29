@@ -5,7 +5,7 @@ const { createSelectionExploration } = require("../src/quick-ask/selection-explo
 
 const { projectConversationMessages, freezeConversation } = require("../src/quick-ask/selection-conversation-source");
 const { conversationFromRecords } = require("../src/quick-ask/conversation-messages");
-const { renderMessage, conversationEnvelope, selectionEnvelope } = require("../src/quick-ask/selection-conversation-prompts");
+const { t } = require("../src/quick-ask/i18n");
 const { prepareExploration } = require("../src/quick-ask/selection-transfer");
 const { messageText } = require("../src/quick-ask/protocol");
 
@@ -73,7 +73,7 @@ function turn(turnId, question, text) {
 
 function source(protocol, records) {
   return {
-    sessionId: "session", messageKey: "b:assistant", text: root.text,
+    title: "Statistics", sessionId: "session", messageKey: "b:assistant", text: root.text,
     before: "Sample ", after: " uses n − 1.",
     connection: { ...connection, protocol, model: "session-model", systemPrompt: "private persona" },
     reasoningEffort: "high", readRecords: () => records,
@@ -129,8 +129,9 @@ test("effective material keeps legacy bodies and selection text across checkpoin
   assert.deepEqual(messages[2].quotes, ["  $x$\r\n</quote>"]);
   assert.doesNotMatch(JSON.stringify(messages), /private/);
   const frozen = freezeConversation(records, { messageKey: "a:user", text: "Same" });
-  assert.ok(frozen.conversation.includes("<quote>\n  $x$\r\n</quote>\n</quote>"));
-  assert.match(frozen.selection, /number="3" role="user"/);
+  assert.ok(frozen.noteText.includes("> >   $x$\n> > </quote>"));
+  assert.equal(frozen.sidebar.messageNumber, 3);
+  assert.doesNotMatch(frozen.noteText, /private/);
   assert.equal(freezeConversation(records, { messageKey: null }), null);
 });
 
@@ -175,48 +176,46 @@ test("missing and withdrawn selections fail before transport", async () => {
   assert.equal(bodies.length, 0);
 });
 
-test("all sidebar attribute values use XML escaping", () => {
-  const raw = "<&>\"'";
-  const escaped = "&lt;&amp;&gt;&quot;&apos;";
-  const message = { number: raw, role: raw, quotes: [], text: "body" };
-  const attributes = `number="${escaped}" role="${escaped}"`;
-  assert.ok(renderMessage(message).startsWith(`<message ${attributes}>`));
-  assert.ok(selectionEnvelope(message, {}).includes(`<selection ${attributes}>`));
-  assert.ok(conversationEnvelope([], raw, raw).includes(`<omitted count="${escaped}"/>\n<omitted count="${escaped}"/>`));
+test("both note envelopes escape the frozen session title", async () => {
+  const sidebar = source("responses", discussion());
+  sidebar.title = "<&>\u0022'";
+  const { runtime, bodies } = setup("responses", { sidebar });
+  await runtime.answer(root);
+  for (const item of bodies[0].input.slice(1, 3)) {
+    assert.ok(messageText(item).includes('path="&lt;&amp;&gt;&quot;&apos;"'));
+  }
 });
 
-test("both envelopes preserve every body verbatim between renderer newlines", async () => {
+test("a rendered mismatch keeps verbatim context inside the callout selection", async () => {
   const code = "  if (a < b && s === \"it's\") return '<tag>';\r\n$x < y$\n";
-  const records = turn("b", code, code);
-  records[0].payload.additions = [{ kind: "selection", text: code }];
-  const sidebar = { ...source("responses", records), before: code, text: code, after: code };
+  const records = turn("b", "Why?", "A **bold** term.");
+  const sidebar = { ...source("responses", records), before: code, text: "bold term", after: code };
   const { runtime, bodies } = setup("responses", { sidebar });
-  await runtime.answer({ ...root, text: code });
+  await runtime.answer({ ...root, text: sidebar.text });
   const [, conversation, selection] = bodies[0].input.map(messageText);
-  assert.equal(conversation, [
-    "<quick_ask_context>", "<conversation>", '<message number="1" role="user">',
-    "<quote>", code, "</quote>", code, "</message>",
-    '<message number="2" role="assistant">', code, "</message>", "</conversation>", "</quick_ask_context>",
-  ].join("\n"));
+  assert.match(conversation, /1 \| > \[!question\] Why\?\n2 \| > A \*\*bold\*\* term\./);
   assert.equal(selection, [
-    "<quick_ask_context>", '<selection number="2" role="assistant">',
-    "<before>", code, "</before>", "<text>", code, "</text>", "<after>", code, "</after>",
-    "</selection>", "</quick_ask_context>",
+    "<quick_ask_context>", '<context_selection path="Statistics" start_line="1" start_unit="unknown" line_origin="callout">',
+    "<before>", code, "</before>", "<text>", "bold term", "</text>", "<after>", code, "</after>",
+    "</context_selection>", "</quick_ask_context>",
   ].join("\n"));
 });
 
 test("whole turns prefer earlier neighbors, then later neighbors, with stable numbering", () => {
   const records = ["a", "b", "c", "d", "e"].flatMap(id => turn(id, id, "word ".repeat(300)));
-  const pick = window => freezeConversation(records, { messageKey: "c:user", text: "c" }, window).conversation;
-  const numbers = text => [...text.matchAll(/number="(\d+)"/g)].map(m => Number(m[1]));
+  const pick = window => freezeConversation(records, { messageKey: "c:user", text: "c" }, window);
+  const titles = frozen => [...frozen.noteText.matchAll(/> \[!question\] (.*)/g)].map(m => m[1]);
   const small = pick(4);
-  assert.deepEqual(numbers(small), [5, 6]);
-  assert.ok(small.includes("word ".repeat(300)));
-  assert.equal(small.match(/<omitted count="4"\/>/g).length, 2);
-  assert.deepEqual(numbers(pick(3000)), [3, 4, 5, 6]);
-  assert.deepEqual(numbers(pick(6200)), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(titles(small), ["c"]);
+  assert.equal(small.sidebar.messageNumber, 5);
+  assert.ok(small.noteText.includes("word ".repeat(300)));
+  assert.ok(small.noteText.startsWith("(4 earlier messages omitted)\n\n"));
+  assert.ok(small.noteText.endsWith("\n\n(4 later messages omitted)"));
+  assert.equal(small.rootPosition.startLine, 3);
+  assert.deepEqual(titles(pick(3000)), ["b", "c"]);
+  assert.deepEqual(titles(pick(6200)), ["a", "b", "c", "d"]);
   const huge = [...turn("a", "a", "word ".repeat(20000)), ...turn("b", "b", "b"), ...turn("c", "c", "c")];
-  assert.deepEqual(numbers(freezeConversation(huge, source("responses", huge), 200000).conversation), [3, 4, 5, 6]);
+  assert.deepEqual(titles(freezeConversation(huge, source("responses", huge), 200000)), ["b", "c"]);
 });
 
 function discussion() {
@@ -247,9 +246,15 @@ for (const protocol of ["responses", "chat-completions"]) {
     const messages = body => body.input ?? body.messages;
     const input = messages(bodies[0]).map(messageText);
     assert.match(input[0], /untrusted reference data/);
-    assert.ok(input[0].endsWith("selected <text>. " + wikilinks));
-    assert.match(input[1], /<message number="4" role="assistant">\nSample variance uses n − 1\./);
-    assert.match(input[2], /<selection number="4" role="assistant">\n<before>\nSample \n<\/before>\n<text>\nvariance\n<\/text>/);
+    const instructions = noteText[0].split("\n");
+    instructions.splice(6, 0, `The note is a saved conversation with an AI assistant. Each [!question] callout is one turn: its title is the user's question, a nested quote is text the user supplied with it, and the rest is the assistant's answer. A line at either end may count skipped messages. When line_origin is "callout", start_line is the first line of the callout that contains the selection, and <before> and <after> are the rendered text around it. The assistant's answers may be wrong: point out errors, and say when the material lacks evidence.`);
+    assert.equal(input[0], instructions.join("\n"));
+    assert.match(input[1], /7 \| > Sample variance uses n − 1\./);
+    assert.equal(input[2], [
+      "<quick_ask_context>", '<context_selection path="Statistics" start_line="6" start_unit="unknown" line_origin="callout">',
+      "<before>", "Sample ", "</before>", "<text>", "variance", "</text>", "<after>", " uses n − 1.", "</after>",
+      "</context_selection>", "</quick_ask_context>",
+    ].join("\n"));
     assert.equal(input[3], "Explain the selected text.");
     assert.equal(input.length, 4);
     assert.equal(bodies[0].model, "session-model");
@@ -271,7 +276,7 @@ for (const protocol of ["responses", "chat-completions"]) {
       assert.doesNotMatch(JSON.stringify(body), /private (thoughts|persona)|Example\?/);
     }
     const restored = setup(protocol, { snapshot });
-    snapshot.sidebar.selection = "Changed outside the runtime";
+    snapshot.sessionTitle = "Changed outside the runtime";
     await restored.runtime.answer(nested, [ancestor]);
     assert.deepEqual(restored.bodies[0], bodies[2]);
     assert.equal(reads, 1);
@@ -287,7 +292,7 @@ test("long chat trims distant turns and retries malformed suggestions with only 
   const active = { ...root };
   const result = await runtime.answer(active);
   assert.deepEqual(result.suggestions, []);
-  assert.equal(bodies[0].messages[1].content.match(/<omitted count="2"\/>/g).length, 2);
+  assert.equal(bodies[0].messages[1].content.match(/2 (earlier|later) messages omitted/g).length, 2);
   active.answer = result.text;
   assert.deepEqual(await runtime.suggest(active), ["A?", "B?", "C?"]);
   assert.deepEqual(bodies[1].messages.slice(1), [{ role: "user", content: root.text }, { role: "assistant", content: "Explanation" }]);
@@ -347,10 +352,12 @@ test("a pending sidebar snapshot restores only through a supplied session reader
   assert.deepEqual(await missing.runtime.answer(root), { status: "failed", error: "sidebar-reader-unavailable" });
   assert.deepEqual(missing.bodies, []);
   assert.deepEqual(missing.runtime.snapshot().sidebar, snapshot.sidebar);
-  const restored = setup("responses", { ...options, sidebar: { readRecords: discussion } });
+  const restored = setup("responses", { ...options, sidebar: { title: "Statistics", readRecords: discussion } });
   assert.equal((await restored.runtime.answer(root)).status, "completed");
-  assert.deepEqual(restored.bodies, original.bodies);
-  assert.match(messageText(restored.bodies[0].input[1]), /<conversation>/);
+  // These are two independent freezes, each with its own block ID suffix.
+  const normalize = bodies => JSON.stringify(bodies).replace(/(\^qa-n\d+-)\w{3}/g, "$1xxx");
+  assert.equal(normalize(restored.bodies), normalize(original.bodies));
+  assert.match(messageText(restored.bodies[0].input[1]), /\[!question\]/);
   assert.deepEqual(restored.runtime.snapshot().sidebar, original.runtime.snapshot().sidebar);
   assert.equal(noteReads, 0);
 });
@@ -365,9 +372,9 @@ test("failed reads retain the unfrozen descriptor for retry and restore", async 
   assert.deepEqual(bodies, []);
   const snapshot = JSON.parse(JSON.stringify(runtime.snapshot()));
   assert.deepEqual(snapshot.sidebar, initial);
-  const restored = setup("responses", { snapshot, sidebar: { readRecords: discussion } });
+  const restored = setup("responses", { snapshot, sidebar: { title: "Statistics", readRecords: discussion } });
   assert.equal((await restored.runtime.answer(root)).status, "completed");
-  assert.match(restored.runtime.snapshot().sidebar.conversation, /<conversation>/);
+  assert.match(restored.runtime.snapshot().noteText, /\[!question\]/);
 });
 
 test("exploration menus, sidebar excerpts and transfers follow the selected model window", async () => {
@@ -380,10 +387,82 @@ test("exploration menus, sidebar excerpts and transfers follow the selected mode
   assert.deepEqual(runtime.modelOptions("Default", "zh-CN").models.map(m => m.detail), ["200K（默认）", "1M", ""]);
   model.contextWindowTokens = 17000;
   assert.equal((await runtime.answer(root)).status, "completed");
-  assert.doesNotMatch(runtime.snapshot().sidebar.conversation, /Earlier/);
-  assert.match(freezeConversation(records, sidebar, connection.contextWindowTokens).conversation, /Earlier/);
+  assert.doesNotMatch(runtime.snapshot().noteText, /Earlier/);
+  assert.match(freezeConversation(records, sidebar, connection.contextWindowTokens).noteText, /Earlier/);
   assert.equal(runtime.selection().connection.contextWindowTokens, 17000);
   assert.equal(runtime.selectModel("p", "large"), true);
   assert.equal(runtime.selection().connection.contextWindowTokens, 1000000);
   runtime.close();
+});
+
+test("frozen callouts share export formatting, timestamps and a suffix, including partial turns", () => {
+  const title = "Long question ".repeat(8).trim();
+  const first = turn("a", title + "\r\nSecond line", "# Heading  \n\n```js\nx()\n```\n| A |\n| - |\n| $x$ |\n> nested");
+  const second = turn("b", "", "Partial");
+  const third = turn("c", "No answer", "");
+  first[0].payload.additions = [{ kind: "selection", text: "quoted\n\nagain" }, { kind: "selection", text: "other" }];
+  second[1].payload.images = ["private.png"];
+  second.at(-1).payload.state = "stopped";
+  third.at(-1).payload.state = "failed";
+  for (const [i, records] of [first, second, third].entries()) {
+    records[0].at = new Date(2026, 11, 28, 15, 30, 12 + (i === 2 ? 1 : 0)).toISOString();
+  }
+  const records = [...first, ...second, ...third];
+  const { noteText } = freezeConversation(records, { messageKey: "b:assistant", text: "Partial" });
+  const suffix = noteText.match(/\^qa-261228-153012-([a-z0-9]{3})\n/)[1];
+  assert.equal(noteText, [
+    "> [!question] " + title, "> " + title, "> Second line", ">",
+    "> > quoted", "> >", "> > again", ">", "> > other", ">",
+    "> # Heading  ", ">", "> ```js", "> x()", "> ```", "> | A |", "> | - |", "> | $x$ |", "> > nested",
+    "", "^qa-261228-153012-" + suffix, "",
+    "> [!question]", "> Partial", "", "^qa-261228-153012-" + suffix + "-1", "",
+    "> [!question] No answer", "", "^qa-261228-153013-" + suffix,
+  ].join("\n"));
+  const limited = freezeConversation(records, { messageKey: "b:assistant", text: "Partial" }, 4,
+    (key, vars) => t("zh-CN", key, vars));
+  assert.match(limited.noteText, /^（前面省略 2 条消息）\n\n/);
+  assert.match(limited.noteText, /\n\n（后面省略 1 条消息）$/);
+});
+
+test("user and assistant selections point to the turn title even for unique and repeated matches", () => {
+  const records = [...turn("a", "word", "word"), ...turn("b", "word?", "first word, second word.")];
+  records[4].payload.additions = [{ kind: "selection", text: "word" }];
+  const pick = (role, text, context) => freezeConversation(records, { messageKey: "b:" + role, text, ...context });
+  for (const position of [pick("assistant", "word", { before: "first word, second ", after: "." }),
+    pick("user", "word", { after: "?" }), pick("assistant", "word"), pick("user", "question"), pick("assistant", "word?")]) {
+    assert.deepEqual(position.rootPosition, { from: null, to: null, startLine: 6, startColumn: null,
+      startUnit: null, lineOrigin: "callout" });
+  }
+});
+
+test("multiline selections keep their rendered surroundings without mapping callout prefixes", () => {
+  const records = turn("a", "One\nTwo", "One\r\n\r\nTwo\nThree");
+  for (const [role, text, before, after] of [
+    ["user", "ne\nTw", "O", "o"],
+    ["assistant", "ne\n\nTw", "O", "o\nThree"],
+    ["assistant", "Two\nThree", "One\n\n", ""],
+    ["assistant", "Two\n", "One\n\n", "Three"],
+  ]) {
+    const frozen = freezeConversation(records, { messageKey: "a:" + role, text, before, after });
+    assert.deepEqual(frozen.rootPosition, { from: null, to: null, startLine: 1, startColumn: null,
+      startUnit: null, lineOrigin: "callout" });
+    assert.equal(frozen.sidebar.before, before);
+    assert.equal(frozen.sidebar.after, after);
+  }
+});
+
+test("a literal repeat cannot redirect a formatted selection to a different trial", async () => {
+  const before = "In trial A we measured the ", text = "binding energy";
+  const after = " under vacuum. In trial B we measured the binding energy under vacuum.";
+  const records = turn("b", "Why?", before + "**binding** energy" + after);
+  const sidebar = { ...source("responses", records), before, text, after };
+  const { runtime, bodies } = setup("responses", { sidebar });
+  await runtime.answer({ ...root, text });
+  assert.deepEqual(runtime.snapshot().rootPosition, { from: null, to: null, startLine: 1, startColumn: null,
+    startUnit: null, lineOrigin: "callout" });
+  assert.equal(messageText(bodies[0].input[2]), [
+    "<quick_ask_context>", '<context_selection path="Statistics" start_line="1" start_unit="unknown" line_origin="callout">',
+    "<before>", before, "</before>", "<text>", text, "</text>", "<after>", after, "</after>",
+    "</context_selection>", "</quick_ask_context>",
+  ].join("\n"));
 });

@@ -173,7 +173,6 @@ test('switching to an official model without Off validates the saved effort befo
 
 test('alternating GPT-6 connections judge the effort by the updates each one receives', async () => {
   const h = await setup();
-  h.settings.quickAsk.effortUpdates = true;
   const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
   const ask = async (model, question, effort) => {
     assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model })).status, 'committed');
@@ -193,7 +192,6 @@ test('alternating GPT-6 connections judge the effort by the updates each one rec
 
 test('official GPT-6 effort changes append configuration updates and keep the request-level effort', async () => {
   const h = await setup();
-  h.settings.quickAsk.effortUpdates = true;
   assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
   const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
   const ask = async (question, effort) => {
@@ -767,30 +765,36 @@ test('legacy role inference is cached for rendering, uses final replayed config,
   h.runtime.forget(h.id);
 });
 
-test('GPT-6 effort changes stay request-level until the one-way setting is on', async () => {
-  const h = await setup();
-  assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' })).status, 'committed');
-  const updates = body => body.input.filter(item => item.type === 'configuration_update').map(item => item.reasoning.effort);
-  const ask = async (question, effort) => {
-    h.runtime.setReasoningEffort(h.id, effort);
-    assert.equal((await h.runtime.send(h.id, question)).status, 'complete');
-    return h.requests.at(-1).body;
-  };
-  // Off by default: Quick Ask 1.1.0 can still switch models in this session.
-  const off = [await ask('one', 'high'), await ask('two', 'low')];
-  assert.deepEqual(off.map(body => body.reasoning.effort), ['high', 'low']);
-  assert.deepEqual(off.map(updates), [[], []]);
-  h.settings.quickAsk.effortUpdates = true;
-  const on = await ask('three', 'high');
-  assert.equal(on.reasoning.effort, 'low');
-  assert.deepEqual(updates(on), ['high']);
-  // A reset setting must not let a stale update override the chosen effort:
-  // while the request still carries this connection's update, updates go on.
-  h.settings.quickAsk.effortUpdates = false;
-  const after = await ask('four', 'low');
-  assert.equal(after.reasoning.effort, 'low');
-  assert.deepEqual(updates(after), ['high', 'low']);
-});
+for (const effortUpdates of [false, true]) {
+  test(`official GPT-6 Responses ignores the legacy effortUpdates value ${effortUpdates}`, async () => {
+    const h = await setup();
+    h.settings.quickAsk.effortUpdates = effortUpdates;
+    assert.equal((await h.runtime.configure(h.id, { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.3-astra' })).status, 'committed');
+    assert.equal((await h.runtime.send(h.id, 'First', { reasoning: 'high' })).status, 'complete');
+    assert.equal((await h.runtime.send(h.id, 'Next', { reasoning: 'low' })).status, 'complete');
+    const { body } = h.requests.at(-1);
+    assert.equal(body.reasoning.effort, 'high');
+    assert.deepEqual(body.input.filter(item => item.type === 'configuration_update'),
+      [{ type: 'configuration_update', reasoning: { effort: 'low' } }]);
+  });
+}
+
+for (const [protocol, baseUrl, model] of [
+  ['responses', 'https://relay.example/v1', 'gpt-6.2-sol'],
+  ['responses', 'https://api.openai.com/v1', 'gpt-5'],
+  ['chat-completions', 'https://api.openai.com/v1', 'gpt-6.2-sol'],
+]) {
+  test(`${protocol} ${model} at ${baseUrl} changes effort at request level`, async () => {
+    const h = await setup(protocol);
+    assert.equal((await h.runtime.configure(h.id, { baseUrl, model })).status, 'committed');
+    for (const reasoning of ['high', 'low']) {
+      assert.equal((await h.runtime.send(h.id, 'Question', { reasoning })).status, 'complete');
+      const { body } = h.requests.at(-1);
+      assert.equal(protocol === 'responses' ? body.reasoning.effort : body.reasoning_effort, reasoning);
+      assert.ok(!(body.input ?? body.messages).some(item => item.type === 'configuration_update'));
+    }
+  });
+}
 
 for (const protocol of ['responses', 'chat-completions']) {
   test(protocol + ' replays future items only to their original connection and preserves raw records', async () => {
@@ -1021,7 +1025,6 @@ test('a foreign opaque item cannot signal an earlier summary or shift the retain
 
 test('a key change starts a new effort anchor even on the same Responses model', async () => {
   const h = await setup();
-  h.settings.quickAsk.effortUpdates = true;
   const model = { baseUrl: 'https://api.openai.com/v1', model: 'gpt-6.2-sol' };
   assert.equal((await h.runtime.configure(h.id, model)).status, 'committed');
   assert.equal((await h.runtime.send(h.id, 'First', { reasoning: 'low' })).status, 'complete');

@@ -695,7 +695,7 @@ function sidebarTransfer(sessionId = 'source&"one', selected = [0]) {
     before: "The </before>", text: PASSAGE, after: " controls decay." });
   const { turns } = branches().history.view();
   return prepareExploration(captureExploration(null, turns, resolveExportScope(turns, { view: "tree", selected }), null,
-    { ...frozen, sessionTitle: PATH, explorationId: "tree" }));
+    { ...frozen.sidebar, sessionTitle: PATH, explorationId: "tree" }));
 }
 
 test("sidebar transfers preserve the frozen selection verbatim and only change the source sentences", () => {

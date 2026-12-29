@@ -121,6 +121,9 @@ button.scholar-quick-ask-effort-trigger {
   font-weight: var(--font-medium);
 }
 .scholar-quick-ask-session-select > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scholar-quick-ask-session-select > span:last-child { display: flex; transition: transform 200ms ease; }
+.scholar-quick-ask-session-select.is-open > span:last-child { transform: rotate(180deg); }
+.scholar-quick-ask-view button.scholar-quick-ask-session-select.is-open { background: var(--background-modifier-hover); }
 
 .scholar-quick-ask-conversation {
   --scholar-bubble-base: color-mix(in oklch, var(--text-normal) 8%, var(--background-primary));
@@ -137,6 +140,7 @@ button.scholar-quick-ask-effort-trigger {
    while the popup's own controls keep UI sizes. */
 .scholar-quick-ask-conversation,
 .scholar-quick-ask-exploration-answer,
+.scholar-quick-ask-source-page-body,
 .scholar-quick-ask-exploration-content > :where(.scholar-quick-ask-process) {
   font-size: var(--scholar-chat-font-size, 14px);
   --font-text-size: var(--scholar-chat-font-size, 14px);
@@ -162,7 +166,7 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-release-notes .markdown-rendered { overflow-wrap: anywhere; }
 .scholar-quick-ask-message-assistant { white-space: normal; }
 .scholar-quick-ask-message-assistant.is-streaming { white-space: pre-wrap; }
-:is(.scholar-quick-ask-message-assistant, .scholar-quick-ask-transfer-answer, .scholar-quick-ask-exploration-answer) .scholar-quick-ask-message-body img { cursor: zoom-in; }
+:is(.scholar-quick-ask-message-assistant, .scholar-quick-ask-transfer-answer, .scholar-quick-ask-exploration-answer, .scholar-quick-ask-source-page) .scholar-quick-ask-message-body img { cursor: zoom-in; }
 .scholar-quick-ask-stream-text { white-space: pre-wrap; }
 .scholar-quick-ask-message-body :is(p, ul, ol, blockquote) {
   margin-block: var(--scholar-chat-paragraph-spacing, 0.65em);
@@ -1219,61 +1223,6 @@ button.scholar-quick-ask-effort-trigger {
   .scholar-quick-ask-model-menu-list button { min-height: 38px; }
 }
 
-.scholar-quick-ask-session-panel {
-  position: absolute;
-  top: calc(100% - 2px);
-  left: 10px;
-  right: 10px;
-  z-index: 1;
-  padding: 5px;
-  overflow-y: auto;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 12px;
-  background: var(--background-primary);
-  box-shadow: var(--shadow-s);
-}
-.scholar-quick-ask-session-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  border-radius: 7px;
-}
-.scholar-quick-ask-session-row:hover,
-.scholar-quick-ask-session-row:focus-within { background: var(--background-modifier-hover); }
-.scholar-quick-ask-view button.scholar-quick-ask-session-name,
-.scholar-quick-ask-view button.scholar-quick-ask-session-more {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  height: 32px;
-  padding: 5px 7px;
-  margin: 0;
-  border: none;
-  border-radius: 7px;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-normal);
-}
-.scholar-quick-ask-view button.scholar-quick-ask-session-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  justify-content: flex-start;
-}
-.scholar-quick-ask-session-name > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.scholar-quick-ask-session-state { display: flex; flex: 0 0 14px; --icon-size: 14px; }
-.scholar-quick-ask-session-row.is-current .scholar-quick-ask-session-name { font-weight: var(--font-semibold); }
-.scholar-quick-ask-view button.scholar-quick-ask-session-more {
-  flex: 0 0 28px;
-  justify-content: center;
-  color: var(--text-muted);
-  --icon-size: 16px;
-}
-.scholar-quick-ask-view button.scholar-quick-ask-session-more:hover { background: var(--background-modifier-hover); }
 .scholar-quick-ask-view button.scholar-quick-ask-send,
 .scholar-quick-ask-view button.scholar-quick-ask-occupancy {
   width: 32px;
@@ -1739,21 +1688,23 @@ button.scholar-quick-ask-effort-trigger {
 }
 /* Same fade as the history selection preview: the title fills its row, so
    only text that reaches the last 48px fades out. */
-.scholar-quick-ask-explore-chip-title {
+.scholar-quick-ask-explore-chip-title,
+.scholar-quick-ask-drawer-card-title,
+.scholar-quick-ask-drawer-card-source {
+  --fade: 48px;
   display: block;
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-align: start;
-  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 48px)), transparent);
-  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 48px)), transparent);
+  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - var(--fade))), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - var(--fade))), transparent);
 }
 .scholar-quick-ask-explore-chip-close { flex: 0 0 auto; margin-inline-end: 2px; }
 
-/* Sidebar exploration drawer: a round handle in the session header,
-   left of the role, like the pull of an old drawer. The drawer slides out
-   from under the header, centred on the handle, over the conversation. */
+/* The sidebar's drawer. Its round handle stands in the session header, left of
+   the role, like the pull of an old drawer: hollow while nothing is inside. */
 .scholar-quick-ask-view button.scholar-quick-ask-explore-handle {
   flex: 0 0 auto;
   display: flex;
@@ -1779,7 +1730,8 @@ button.scholar-quick-ask-effort-trigger {
   background: transparent;
   transition: background-color 200ms ease, border-color 200ms ease, transform 200ms ease;
 }
-/* Something inside: a solid pull. A new answer turns it to the accent. */
+/* Any exploration at all makes it solid; a new answer in the shown session
+   turns it to the accent. */
 .scholar-quick-ask-explore-handle.has-items .scholar-quick-ask-explore-knob {
   border-color: var(--text-muted);
   background: var(--text-muted);
@@ -1805,21 +1757,27 @@ button.scholar-quick-ask-effort-trigger {
 @keyframes scholar-quick-ask-knob-nudge {
   40% { transform: translateY(2px) scale(1.15); }
 }
-.scholar-quick-ask-explore-drawer {
+/* The drawer hangs from the header, which places it without any measuring, and
+   behind the header's own contents, so it comes out from under them. */
+.scholar-quick-ask-drawer {
   position: absolute;
-  z-index: 19; /* under the header (20), so it comes out from behind it */
-  top: var(--drawer-top, 0px);
-  left: var(--drawer-left, 8px);
-  width: var(--drawer-width, 200px);
+  z-index: -1;
+  top: calc(100% + 1px);
+  left: 8px;
+  right: 8px;
+  display: flex;
+  flex-direction: column;
+  max-height: var(--drawer-height);
   box-sizing: border-box;
   border: 1px solid var(--background-modifier-border);
   border-top: none;
   border-radius: 0 0 var(--radius-m) var(--radius-m);
+  outline: none;
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
   animation: scholar-quick-ask-drawer-out 200ms cubic-bezier(.2, .8, .2, 1);
 }
-.scholar-quick-ask-explore-drawer.is-closing {
+.scholar-quick-ask-drawer.is-closing {
   pointer-events: none;
   animation: scholar-quick-ask-drawer-in 160ms ease-in forwards;
 }
@@ -1833,23 +1791,190 @@ button.scholar-quick-ask-effort-trigger {
   from { transform: translateY(0); clip-path: inset(0 -16px -16px -16px); }
   to { transform: translateY(-100%); clip-path: inset(100% -16px -16px -16px); }
 }
-.scholar-quick-ask-explore-drawer-empty { display: none; padding: 8px 12px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
-.scholar-quick-ask-explore-drawer.is-empty .scholar-quick-ask-explore-drawer-empty { display: block; }
-/* Docked, the cards keep the note tray's overlap but are not tucked. */
-.scholar-quick-ask-explore-tray.is-docked {
-  position: static;
-  z-index: auto;
-  --chip-tuck: 0px;
-  width: 100%;
-  padding: 8px;
-  border-radius: 0;
+/* Under the trigger whose compartment shows. */
+.scholar-quick-ask-drawer-line {
+  position: absolute;
+  z-index: 1;
+  bottom: -1px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--interactive-accent);
+  pointer-events: none;
+  transition: left 260ms cubic-bezier(.3, .7, .2, 1), width 260ms cubic-bezier(.3, .7, .2, 1), opacity 160ms ease;
 }
-.scholar-quick-ask-explore-drawer.is-empty .scholar-quick-ask-explore-tray.is-docked { display: none; }
+.scholar-quick-ask-drawer-line.is-closing { opacity: 0; }
+.scholar-quick-ask-drawer-line.is-still { transition: opacity 160ms ease; }
+
+.scholar-quick-ask-drawer-search { position: relative; flex: none; padding: 8px 8px 2px; }
+.scholar-quick-ask-drawer-search[hidden] { display: none; }
+.scholar-quick-ask-drawer-search input[type="text"] { width: 100%; height: 28px; padding-inline-start: 27px; font-size: var(--font-ui-small); }
+.scholar-quick-ask-drawer-search-icon {
+  position: absolute;
+  top: 8px;
+  left: 16px;
+  display: flex;
+  align-items: center;
+  height: 28px;
+  color: var(--text-faint);
+  pointer-events: none;
+  --icon-size: 14px;
+}
+
+/* Two compartments side by side, of which one shows. Being items of one row,
+   both are as tall as the taller one, so changing over never resizes the drawer. */
+.scholar-quick-ask-drawer-viewport {
+  display: flex;
+  min-height: 0;
+  overflow: clip;
+  border-radius: 0 0 var(--radius-m) var(--radius-m);
+}
+.scholar-quick-ask-drawer-track {
+  position: relative;
+  display: flex;
+  flex: 0 0 200%;
+  min-height: 0;
+  transition: transform 260ms cubic-bezier(.3, .7, .2, 1);
+}
+.scholar-quick-ask-drawer.is-explorations .scholar-quick-ask-drawer-track { transform: translateX(-50%); }
+.scholar-quick-ask-drawer.is-still .scholar-quick-ask-drawer-track { transition: none; }
+.scholar-quick-ask-drawer-list {
+  --card-overlap: 6px;
+  position: relative;
+  display: flex;
+  flex: 0 0 50%;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px;
+  container-type: inline-size;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scroll-padding-block: 22px;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top, 0px), #000 calc(100% - var(--fade-bottom, 0px)), transparent);
+}
+.scholar-quick-ask-drawer-list::-webkit-scrollbar { display: none; }
+.scholar-quick-ask-drawer-list.has-more-above { --fade-top: 20px; }
+.scholar-quick-ask-drawer-list.has-more-below { --fade-bottom: 12px; }
+.scholar-quick-ask-drawer-list.is-sessions { --card-height: 32px; }
+.scholar-quick-ask-drawer-list.is-explorations { --card-height: 51px; }
+.scholar-quick-ask-drawer-heading {
+  flex: none;
+  padding: 0 4px 4px;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.3;
+}
+.scholar-quick-ask-drawer-card + .scholar-quick-ask-drawer-heading { padding-top: 12px; }
+.scholar-quick-ask-drawer-empty { padding: 6px 4px; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+
+/* The note tray's cards: flat, and overlapping a little. */
+.scholar-quick-ask-drawer-card {
+  position: relative;
+  display: flex;
+  flex: 0 0 var(--card-height);
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  height: var(--card-height);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  /* Hundreds of cards open at once; only those in view are laid out. */
+  content-visibility: auto;
+  transition: border-color 200ms ease, box-shadow 200ms ease;
+}
+/* Its shadow and focus ring reach outside the card. */
+.scholar-quick-ask-drawer-card:is(:hover, :focus-within) { content-visibility: visible; }
+.scholar-quick-ask-drawer-card + .scholar-quick-ask-drawer-card { margin-top: calc(-1 * var(--card-overlap)); }
+.scholar-quick-ask-drawer-card:hover {
+  z-index: 1;
+  border-color: var(--background-modifier-border-focus);
+  box-shadow: var(--shadow-s);
+}
+/* On screen now: the shown session, or an exploration whose panel is up. */
+.scholar-quick-ask-drawer-card.is-current { background: color-mix(in oklch, var(--interactive-accent) 9%, var(--background-primary)); }
+.scholar-quick-ask-drawer-list.is-sessions .is-current .scholar-quick-ask-drawer-card-title { font-weight: var(--font-semibold); }
+.scholar-quick-ask-drawer-card.is-leaving { pointer-events: none; animation: scholar-quick-ask-drawer-card-out 170ms ease-in forwards; }
+@keyframes scholar-quick-ask-drawer-card-out {
+  to { flex-basis: 0; height: 0; margin-top: 0; border-width: 0; opacity: 0; }
+}
+.scholar-quick-ask-view button.scholar-quick-ask-drawer-card-main {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  height: 100%;
+  /* The next card covers the last few pixels. */
+  padding: 0 4px var(--card-overlap) 10px;
+  border: none;
+  border-radius: var(--radius-m);
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: inherit;
+}
+.scholar-quick-ask-view button.scholar-quick-ask-drawer-card-main:hover { background: transparent; }
+/* Above the next card, so the whole ring shows. */
+.scholar-quick-ask-view button.scholar-quick-ask-drawer-card-main:focus-visible {
+  position: relative;
+  z-index: 2;
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -1px;
+  background: inherit;
+}
+.scholar-quick-ask-drawer-card-icon { display: flex; flex: 0 0 auto; color: var(--text-muted); --icon-size: 14px; }
+.scholar-quick-ask-drawer-card:is(.is-unread, .is-running) .scholar-quick-ask-drawer-card-icon,
+.scholar-quick-ask-drawer-list.is-sessions .is-current .scholar-quick-ask-drawer-card-icon { color: var(--text-accent); }
+.scholar-quick-ask-drawer-card.is-running .scholar-quick-ask-drawer-card-icon svg { animation: scholar-quick-ask-chip-spin 1.2s linear infinite; }
+.scholar-quick-ask-drawer-card-text {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  align-items: baseline;
+  min-width: 0;
+  line-height: 1.3;
+}
+.scholar-quick-ask-drawer-list.is-explorations .scholar-quick-ask-drawer-card-title { grid-column: 1 / -1; }
+.scholar-quick-ask-drawer-card-source,
+.scholar-quick-ask-drawer-card-time { color: var(--text-faint); font-size: var(--font-ui-smaller); }
+.scholar-quick-ask-drawer-card-source { --fade: 24px; }
+.scholar-quick-ask-drawer-card-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.scholar-quick-ask-drawer-card.is-missing .scholar-quick-ask-drawer-card-source { color: var(--text-error); }
+/* On a very narrow sidebar the time gives way to a session's title, and to
+   the words that say a source is lost. */
+@container (max-width: 250px) {
+  .is-sessions .scholar-quick-ask-drawer-card-time,
+  .is-missing .scholar-quick-ask-drawer-card-time { display: none; }
+}
+.scholar-quick-ask-view button.scholar-quick-ask-drawer-card-more {
+  flex: 0 0 26px;
+  height: 24px;
+  margin: 0 4px var(--card-overlap) 0;
+  padding: 0;
+  opacity: .5;
+}
+.scholar-quick-ask-drawer-card:hover button.scholar-quick-ask-drawer-card-more,
+.scholar-quick-ask-view button.scholar-quick-ask-drawer-card-more:focus-visible { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {
-  .scholar-quick-ask-explore-drawer,
-  .scholar-quick-ask-explore-drawer.is-closing,
+  .scholar-quick-ask-session-select > span:last-child,
+  .scholar-quick-ask-drawer-line,
+  .scholar-quick-ask-drawer-track,
+  .scholar-quick-ask-drawer-card { transition: none; }
+  .scholar-quick-ask-drawer,
+  .scholar-quick-ask-drawer.is-closing,
+  .scholar-quick-ask-drawer-card.is-running .scholar-quick-ask-drawer-card-icon svg,
   .scholar-quick-ask-explore-handle.is-nudged .scholar-quick-ask-explore-knob,
   .scholar-quick-ask-explore-handle.is-running .scholar-quick-ask-explore-knob::after { animation: none; }
+  .scholar-quick-ask-drawer.is-closing,
+  .scholar-quick-ask-drawer-card.is-leaving { display: none; }
 }
 
 /* One stacking context for every panel; panels order themselves inside it. */
@@ -1977,6 +2102,16 @@ button.scholar-quick-ask-effort-trigger {
   font-size: inherit;
 }
 .scholar-quick-ask-exploration-crumbs button:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+.scholar-quick-ask-exploration-crumbs > .scholar-quick-ask-exploration-crumb-source {
+  /* Only a name that runs into this padding fades out; the margin takes the
+     padding back, so the separator keeps its place after a short one. */
+  padding-inline-end: 18px;
+  margin-inline-end: -8px;
+  max-width: 60%;
+  text-overflow: clip;
+  mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent calc(100% - 6px));
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 18px), transparent calc(100% - 6px));
+}
 .scholar-quick-ask-exploration-current { flex-shrink: 0; padding-inline: 6px; color: var(--text-normal); font-weight: var(--font-medium); }
 
 /* The answer and, over it, the tree view */
@@ -2144,6 +2279,64 @@ button.scholar-quick-ask-effort-trigger {
   min-height: 0;
 }
 
+/* The source page covers the answer, which stays laid out underneath so a
+   streaming answer and its scroll position carry on. Going back slides in
+   from the left, coming forward again from the right. */
+.scholar-quick-ask-source-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--background-primary);
+  animation: scholar-quick-ask-page-back 200ms cubic-bezier(.2, .8, .2, 1);
+}
+.scholar-quick-ask-exploration-content.is-covered { visibility: hidden; }
+.scholar-quick-ask-exploration-content.is-returning { animation: scholar-quick-ask-page-forward 200ms cubic-bezier(.2, .8, .2, 1); }
+@keyframes scholar-quick-ask-page-back { from { opacity: 0; transform: translateX(-28px); } }
+@keyframes scholar-quick-ask-page-forward { from { opacity: 0; transform: translateX(28px); } }
+@media (prefers-reduced-motion: reduce) {
+  .scholar-quick-ask-source-page,
+  .scholar-quick-ask-exploration-content.is-returning { animation: none; }
+}
+.scholar-quick-ask-source-page-notice {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  box-sizing: border-box;
+  min-height: 30px;
+  padding: 4px 8px 4px 14px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+.scholar-quick-ask-source-page-notice.is-missing {
+  background: color-mix(in oklch, var(--text-error) 7%, transparent);
+  color: var(--text-error);
+}
+.scholar-quick-ask-exploration .scholar-quick-ask-source-page-notice button {
+  flex: 0 0 auto;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-accent);
+  font-size: inherit;
+  cursor: pointer;
+}
+.scholar-quick-ask-exploration .scholar-quick-ask-source-page-notice button:hover { background: var(--background-modifier-hover); }
+.scholar-quick-ask-source-page-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 12px 14px 60px;
+}
+.scholar-quick-ask-source-page-scroll:focus { outline: none; }
+.scholar-quick-ask-source-page-body { overflow-wrap: anywhere; }
+
 /* Where this answer came from */
 .scholar-quick-ask-exploration-context { margin-bottom: 12px; }
 .scholar-quick-ask-exploration button.scholar-quick-ask-exploration-source {
@@ -2173,6 +2366,15 @@ button.scholar-quick-ask-effort-trigger {
   -webkit-line-clamp: 2;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+/* One line; a long name fades out on the right. */
+.scholar-quick-ask-exploration-source-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 24px)), transparent);
+  -webkit-mask-image: linear-gradient(to right, #000 max(0px, calc(100% - 24px)), transparent);
 }
 .scholar-quick-ask-exploration-heading {
   display: flex;
@@ -2300,7 +2502,8 @@ button.scholar-quick-ask-effort-trigger {
   background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
   text-decoration: underline dotted var(--interactive-accent);
 }
-::highlight(scholar-quick-ask-explore-focus) { background-color: var(--text-highlight-bg); }
+/* Obsidian 1.16 replaced --text-highlight-bg with --highlight-background. */
+::highlight(scholar-quick-ask-explore-focus) { background-color: var(--highlight-background, var(--text-highlight-bg)); }
 .scholar-quick-ask-exploration-actions {
   display: flex;
   align-items: center;

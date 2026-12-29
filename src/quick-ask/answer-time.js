@@ -18,6 +18,20 @@ function answerTimeLabel(date, now, language, translate) {
   return format({ ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }), ...DAY, ...CLOCK });
 }
 
+// Times for a list of cards: the hour for today and yesterday, the day for
+// anything older. One set of formatters serves the whole list, because
+// building them is the slow part.
+function dayLabels(now, language, translate) {
+  const format = options => new Intl.DateTimeFormat(language, options);
+  const clock = format(CLOCK), day = format(DAY), older = format({ year: "numeric", ...DAY });
+  return date => {
+    const days = daysBefore(date, now);
+    if (days === 0) return clock.format(date);
+    if (days === 1) return translate("time.yesterday", { time: clock.format(date) });
+    return (date.getFullYear() === now.getFullYear() ? day : older).format(date);
+  };
+}
+
 function durationLabel(milliseconds, translate) {
   const total = Math.max(1, Math.round(milliseconds / 1000));
   const hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60, seconds = total % 60;
@@ -56,4 +70,4 @@ function createAnswerTimes({ ui, scheduler, translate, language }) {
   };
 }
 
-module.exports = { createAnswerTimes, answerTimeLabel, durationLabel };
+module.exports = { createAnswerTimes, answerTimeLabel, dayLabels, durationLabel };

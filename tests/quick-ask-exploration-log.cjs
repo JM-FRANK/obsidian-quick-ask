@@ -17,7 +17,10 @@ const noteText = "The frozen note. Never reread.";
 const source = { from: 4, to: 10, startLine: 1, startColumn: 4 };
 const rootPosition = { startLine: 1, startColumn: 4, startUnit: 2, lineOrigin: "current" };
 const note = { connection, reasoningEffort: null, noteText, rootPosition };
-const sidebar = { sessionId: "session", messageKey: "k:assistant", conversation: "Frozen messages", selection: "Selected message" };
+const sidebar = { sessionId: "session", messageKey: "k:assistant", messageNumber: 2, before: "A ", after: " answer" };
+const conversation = { connection, sidebar, sessionTitle: 'Discussion: "A" & B',
+  noteText: "> [!question] Why?\n> A frozen answer\n\n^qa-261228-153012-x7k",
+  rootPosition: { from: 23, to: 29, startLine: 2, startColumn: 4, startUnit: 2, lineOrigin: "current" } };
 const quote = { text: "word", offset: 9, before: "The same ", after: " word" };
 const questions = ["What?", "Why?", "How?"];
 const usage = (n, model = "m") => ({ model, samples: [{ source: "terminal", usage: { total_tokens: n }, attemptId: crypto.randomUUID() }] });
@@ -67,8 +70,8 @@ function checkBranches(raw, history) {
 
 for (const kind of ["note", "sidebar"]) test(kind + " restores the tree, frozen source, view, and late usage", async () => {
   const { store, files, raw, reopen } = setup();
-  const request = { connection: { ...connection, apiKey: "secret-value", credentials: { token: "secret-value" } },
-    reasoningEffort: null, requests: 999, nonStreaming: true, ...(kind === "note" ? { noteText, rootPosition } :
+  const request = { ...(kind === "note" ? note : conversation), connection: { ...connection, apiKey: "secret-value", credentials: { token: "secret-value" } },
+    reasoningEffort: null, requests: 999, nonStreaming: true, ...(kind === "sidebar" &&
       { sidebar: { ...sidebar, apiKey: "secret-value" } }) };
   const history = createSelectionHistory("frozen", null, kind === "note" ? source : undefined);
   const first = history.active;
@@ -119,8 +122,18 @@ for (const kind of ["note", "sidebar"]) test(kind + " restores the tree, frozen 
   const runtime = createSelectionExploration({ path, snapshot: snapshot.request, settings: {}, secrets: { resolve: () => "secret-value" },
     network: { createAbortController: () => new AbortController() } });
   assert.equal(runtime.snapshot().connection.model, "m");
-  if (kind === "sidebar") assert.deepEqual(runtime.snapshot().sidebar, sidebar);
-  else {
+  if (kind === "sidebar") {
+    assert.deepEqual(runtime.snapshot().sidebar, sidebar);
+    assert.equal(snapshot.request.sessionTitle, conversation.sessionTitle);
+    assert.equal(snapshot.request.noteText, conversation.noteText);
+    assert.deepEqual(snapshot.request.rootPosition, conversation.rootPosition);
+    const additions = parseLog(raw()).records.flatMap(r => r.payload.additions ?? []);
+    assert.deepEqual(additions, [
+      { kind: "file", path: conversation.sessionTitle, text: conversation.noteText },
+      { kind: "selection", path: conversation.sessionTitle, text: first.text, ...conversation.rootPosition },
+    ]);
+    assert.equal(raw().split("A frozen answer").length, 2);
+  } else {
     assert.equal(runtime.snapshot().noteText, noteText);
     assert.deepEqual(runtime.snapshot().rootPosition, rootPosition);
     assert.equal(raw().split(noteText).length, 2);
@@ -153,7 +166,7 @@ test("simultaneous branches finish in either order across model and protocol cha
 
 test("retry replaces the displayed attempt, retaining all billed requests and inline suggestions", async () => {
   const { store, raw, reopen } = setup();
-  const request = { connection: { ...connection, protocol: "anthropic-messages" }, sidebar };
+  const request = { ...conversation, connection: { ...connection, protocol: "anthropic-messages" } };
   const turn = root();
   await store.create(id, "0", turn, request);
   const samples = [];
@@ -295,7 +308,7 @@ test("blocked files are independent and queued or late writes cannot resurrect a
 });
 
 test("first successful retry freezes material unavailable during initial failure", async () => {
-  for (const request of [note, { connection, sidebar }]) {
+  for (const request of [note, conversation]) {
     const { store } = setup();
     const pending = request.sidebar ? { connection, sidebar: { sessionId: sidebar.sessionId, messageKey: sidebar.messageKey,
       frozen: false, text: "frozen", before: "", after: "" } } : { connection };
@@ -306,8 +319,12 @@ test("first successful retry freezes material unavailable during initial failure
     await store.ask(id, "retry", root(), request);
     await store.finish(id, "retry", complete("ok"));
     const { snapshot } = await store.read(id);
-    if (request.sidebar) assert.deepEqual(snapshot.request.sidebar, sidebar);
-    else assert.equal(snapshot.request.noteText, noteText);
+    if (request.sidebar) {
+      assert.deepEqual(snapshot.request.sidebar, sidebar);
+      assert.equal(snapshot.request.sessionTitle, conversation.sessionTitle);
+    }
+    assert.equal(snapshot.request.noteText, request.noteText);
+    assert.deepEqual(snapshot.request.rootPosition, request.rootPosition);
   }
 });
 
@@ -673,7 +690,7 @@ test("runtime, popup snapshot and log retain a refusal without an explanation", 
     const done = Promise.withResolvers();
     const environment = { ui, secrets: { resolve: () => "offline" }, scheduler: { delay: () => 1, cancelDelay() {} },
       network: { fetch: async () => ({ status: 200, body: events.map(e => "event: " + e.type + "\ndata: " + JSON.stringify(e) + "\n\n") }) } };
-    const popup = createSelectionPopup({ doc, environment, path, anchor: doc.body.getBoundingClientRect(),
+    const popup = createSelectionPopup({ doc, environment, path, original: { exists: () => true }, anchor: doc.body.getBoundingClientRect(),
       translate: key => key, settings: () => ({ quickAsk: {} }), explorationDrag: { get: () => null },
       saved: { request, explorationId: id }, text: "frozen", onChange(turn) { if (turn) done.resolve(); } });
     await done.promise;
@@ -686,4 +703,48 @@ test("runtime, popup snapshot and log retain a refusal without an explanation", 
     assert.equal(read.snapshot.history.turns[0].incompleteReason, expected);
     assert.equal(read.snapshot.history.turns[0].answer, "partial");
   }
+});
+
+test("a torn retry between sidebar source and ask keeps the pending selection retryable", async () => {
+  const { store, raw } = setup();
+  const { sessionId, messageKey, before, after } = sidebar;
+  const pending = { frozen: false, text: "frozen", sessionId, messageKey, before, after };
+  await store.create(id, "first", root(), { connection, sidebar: pending });
+  await store.finish(id, "first", { status: "failed", error: "conversation" });
+  await store.ask(id, "second", root(), conversation);
+  const crash = setup(raw().trimEnd().split("\n").slice(0, -1).join("\n") + "\n");
+  assert.deepEqual((await crash.store.read(id)).snapshot.request.sidebar, pending);
+  await crash.store.ask(id, "retry", root(), conversation);
+  await crash.store.finish(id, "retry", complete("Recovered"));
+  const { snapshot } = await crash.reopen().read(id);
+  assert.equal(snapshot.request.noteText, conversation.noteText);
+  assert.deepEqual(snapshot.request.sidebar, sidebar);
+  checkBranches(crash.raw(), createSelectionHistory(null, snapshot.history));
+});
+
+test("a summary sets the first write baseline for an unopened exploration", async () => {
+  const { store, reopen, raw } = setup();
+  await store.create(id, "root", root(), note, path);
+  const local = reopen();
+  assert.equal((await local.readSummary(id)).source.path, path);
+  await store.rename(id, "Remote/B.md");
+  const synced = raw();
+  await assert.rejects(local.rename(id, "Local/C.md"), { code: "EXPLORATION_CONFLICT" });
+  assert.equal(local.hasPending(id), true);
+  assert.equal(raw(), synced);
+});
+
+test("a projected sidebar branch never stages the session title as a tracked file", async () => {
+  const { createContextTracker } = require("../src/quick-ask/tracking");
+  const { store, raw } = setup();
+  await store.create(id, "root", root(), { ...conversation, sessionTitle: "Folder/A.md" });
+  await store.finish(id, "root", complete("Answer"));
+  const { header, records } = parseLog(raw());
+  const branch = branchRecords(records, [{ turnId: "root" }]);
+  const { replay } = sessionViews(header, branch);
+  const tracker = createContextTracker({ vault: { normalizePath: path => path, resolveRole: () => "markdown" } });
+  tracker.restore(replay);
+  assert.deepEqual(tracker.trackedFiles(), []);
+  assert.equal(branch.find(r => r.kind === "turn/started").payload.additions, undefined);
+  assert.equal(records.find(r => r.kind === "exploration/asked").payload.additions[0].path, "Folder/A.md");
 });

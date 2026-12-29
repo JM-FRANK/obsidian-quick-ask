@@ -35,7 +35,10 @@ function resolveSelectionPosition(source, selection) {
       lineOrigin: 'capture',
     };
   }
-  const { from, to } = selection;
+  return currentSelectionPosition(source, selection.from, selection.to);
+}
+
+function currentSelectionPosition(source, from, to) {
   const before = source.slice(0, from).split(/\r\n|\n|\r/);
   return {
     startLine: before.length,
@@ -61,4 +64,4 @@ function withSelectionUnits(additions = [], sourceFor = () => null) {
   });
 }
 
-module.exports = { selectionUnitPosition, resolveSelectionPosition, withSelectionUnits };
+module.exports = { selectionUnitPosition, currentSelectionPosition, resolveSelectionPosition, withSelectionUnits };

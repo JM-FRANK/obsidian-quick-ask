@@ -13,8 +13,11 @@
 - With web search set to the model provider's search, Claude models on this protocol search in a separate request.
 - If the provider rejects earlier Claude reasoning after the conversation changed, Quick Ask drops that reasoning and sends the request once more.
 - Token usage lists **Cache writes** when the provider reports them.
-- **Selection explorations survive a restart.** They are saved automatically, and quitting Obsidian or disabling Quick Ask no longer clears them. Open the note or conversation again and its explorations are back as cards. Click one to continue from the same branch, position and draft. They follow a renamed or moved note. **×** also deletes the saved exploration, and deleting a conversation deletes the explorations started from it. Each one stores a copy of the whole note, unencrypted like conversations.
+- **Selection explorations survive a restart.** They are saved automatically, and quitting Obsidian or disabling Quick Ask no longer clears them. Open the note again and its explorations are back as cards. Click one to continue from the same branch, position and draft. They follow a renamed or moved note, and stay available when the note is gone. **×** also deletes the saved exploration, and deleting a conversation deletes the explorations started from it. Each one stores a copy of the whole note, unencrypted like conversations.
+- **One drawer for conversations and explorations.** Click the conversation title or the round handle at the top of the sidebar. The drawer lists all conversations and all saved explorations, wherever they started, with search, and replaces the menu under the title. Explorations whose note was deleted or renamed outside Obsidian can be opened from there and continued.
+- **Go back to the source of an exploration.** The line above the first answer shows the note or conversation as it was when you asked, in the same popup, and marks your passage when it can tell where it is.
 - **Drag a sidebar exploration into a conversation.** Explorations started from a sidebar message can now be dropped on any conversation, as note explorations could. They wait as a card above the input and go with your next question.
+- **Extend prompt cache**, a switch for each official OpenAI connection, keeps the cache of GPT-5.6 and later models on Responses for at least 12 hours instead of 30 minutes. Writing to the cache costs twice as much and reading costs the same. It is off by default.
 
 ### Changed
 
@@ -28,6 +31,7 @@
 - When the provider rejects a question because the context is too long, Quick Ask shows the provider’s message and keeps your question and Context for manual retry. Leaving the context window blank disables automatic compaction. Compact the context manually before retrying.
 - Token usage recognizes cache hits and cache reads reported by more providers and relays, including Gemini. Quick Ask keeps usage figures as reported for Responses and Chat Completions. Native Gemini search converts its usage fields to the Chat Completions format.
 - Generation requests to the official OpenAI API now share a prompt cache routing key per connection when its profile ID is available.
+- Changing the reasoning effort on supported GPT-6 models over the Responses protocol of the official OpenAI API now always keeps the cached prefix. The setting **Keep the cache when changing GPT-6 effort** is gone.
 
 ### Fixed
 
@@ -37,6 +41,8 @@
 - Quick Ask recognizes common token rate limit wording such as “TPM”, “per minute” and “in the last minute” to avoid unnecessary compaction. An explicit context overflow code takes priority over this wording.
 - On Responses connections, reasoning, answers and refusals that a provider sends only in the final stream event are now kept, as long as the stream identifies the output they belong to.
 - When a provider's error message repeats your API key, Quick Ask replaces the key before showing or saving the message.
+- Jumping from an exploration's answer back to the passage it quotes highlights that passage again in Obsidian 1.16.
+- **Clear all Quick Ask data** now updates an open sidebar and the conversation count in settings right away, and stops answers that are still running.
 
 ### Compatibility
 

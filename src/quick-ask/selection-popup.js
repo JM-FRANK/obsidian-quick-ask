@@ -6,6 +6,7 @@ const { createProcessView } = require("./process-view");
 const { createScrollFollow, updateStreamText } = require("./stream-presentation");
 const { createSelectionRequests } = require("./selection-requests");
 const { createExplorationTreeView, treeIcon } = require("./selection-tree");
+const { createSourcePage } = require("./selection-source-page");
 const { createExportButton } = require("./selection-export-button");
 const { resolveExportScope, renderExplorationNote, blockIdSuffix, rootOffsetFor, turnTitle: exportTurnTitle } = require("./selection-note-export");
 const { labelWithHiddenText, hiddenHint } = require("./hidden-label");
@@ -117,14 +118,14 @@ function highlightSlot(win, name) {
 
 function createSelectionPopup({
   path = null, readNote, sidebar = null, sourceName = null, sessionTitle, text, capture, anchor, doc, environment, settings, translate, saved,
-  explorationId = saved?.explorationId ?? globalThis.crypto.randomUUID(), persistence,
+  explorationId = saved?.explorationId ?? globalThis.crypto.randomUUID(), persistence, original,
   onMinimize, onClose, onTransfer = null, explorationDrag, isPinned = () => false, onPin = () => {},
   container = doc.body, focusOnOpen = true, panelState, onChange = () => {}, onActivate = () => {},
 }) {
   const { ui, network, secrets, scheduler } = environment;
   const win = doc.defaultView;
   // A sidebar exploration passes its session source instead of a note.
-  const runtime = createSelectionExploration({ path, readNote, sidebar, getSettings: () => settings().quickAsk, secrets, network, scheduler,
+  const runtime = createSelectionExploration({ path, readNote, sidebar, sessionTitle, translate, getSettings: () => settings().quickAsk, secrets, network, scheduler,
     snapshot: panelState ? { ...saved.request, nonStreaming: panelState.nonStreaming } : saved?.request });
   const history = createSelectionHistory(text, saved?.history, capture);
   const markBranchRanges = highlightSlot(win, BRANCH_HIGHLIGHT);
@@ -160,13 +161,15 @@ function createSelectionPopup({
   // Any press or focus inside a panel raises it above the other explorations.
   panel.addEventListener("pointerdown", () => onActivate(), true);
   panel.addEventListener("focusin", () => onActivate());
-  // Esc inside a panel with the tree open returns to the answer; the window
-  // handler then sees the handled event and does not minimize the panel.
+  // Esc inside a panel with the tree or the source page open returns to the
+  // answer; the window handler then sees the handled event and does not
+  // minimize the panel.
   panel.addEventListener("keydown", event => {
-    if (!treeOpen || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (!(treeOpen || sourcePage.shown) || event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
     event.preventDefault();
     // A selection is cleared first, then the next Esc closes the tree.
-    if (tree.selectedIds().length) tree.clearSelection();
+    if (!treeOpen) closeSource({ focus: true });
+    else if (tree.selectedIds().length) tree.clearSelection();
     else setTree(false, { focus: true });
   });
   const header = create(panel, "div", "scholar-quick-ask-exploration-header");
@@ -272,15 +275,19 @@ function createSelectionPopup({
   function describeExport() {
     const count = treeOpen ? tree.selectedIds().length : 0;
     exportButton.describe(!treeOpen ? "path" : count ? "selection" : "tree", count);
+    // The source page has no answers to take out.
+    exportButton.el.hidden = sourcePage.shown && !treeOpen;
   }
   // The tree covers the answer instead of replacing it, so a streaming answer
   // keeps rendering and keeps its scroll position underneath.
   const stage = create(panel, "div", "scholar-quick-ask-exploration-stage");
   const content = create(stage, "div", "scholar-quick-ask-exploration-content");
+  const sourcePage = createSourcePage({ parent: stage, ui, translate, mark: highlightSlot(win, BRANCH_HIGHLIGHT), passageRange });
   const tree = createExplorationTreeView({ parent: stage, ui, translate, selectedIds: saved?.selectedIds, anchor: panelState?.anchor,
     onSelectionChange: () => { describeExport(); changed(); }, onOpen: id => {
     if (id === current?.turn.id) {
       setTree(false);
+      closeSource();
       current.focusTitle();
     } else show(id, { focus: true });
   } });
@@ -291,6 +298,7 @@ function createSelectionPopup({
   let frame = null;
   let current = null;
   let treeOpen = false;
+  let paintedSource = null;
   describeExport();
 
   function layout() {
@@ -355,7 +363,7 @@ function createSelectionPopup({
       treeButton.setAttribute("aria-pressed", String(open));
       treeButton.classList.toggle("is-active", open);
       tree.root.hidden = !open;
-      content.inert = open;
+      content.inert = sourcePage.root.inert = open;
       if (open) tree.reveal(history.active.id);
       describeExport();
       changed();
@@ -363,6 +371,53 @@ function createSelectionPopup({
     if (!focus) return;
     if (open) tree.reveal(history.active.id, { focus: true });
     else treeButton.focus({ preventScroll: true });
+  }
+
+  // The original is a note, or a sidebar conversation. Either may be gone;
+  // the text saved when the question was asked stays readable.
+  function describeSource() {
+    const exists = original.exists();
+    const kind = sidebar ? "Session" : "Note";
+    const name = !sidebar ? explorationTitle({ path }) : exists ? sessionTitle() : runtime.snapshot().sessionTitle;
+    return { name, missing: !exists, link: translate(exists ? "explore.source" : `explore.source.gone${kind}`, { name }),
+      text: translate(exists ? "explore.source.saved" : `explore.source.missing${kind}`),
+      action: translate(`explore.source.open${kind}`), run: event => original.open(event) };
+  }
+
+  function openSource() {
+    const { noteText, rootPosition, sidebar: material } = runtime.snapshot();
+    paintedSource = null;
+    content.classList.remove("is-returning");
+    sourcePage.open({ markdown: noteText, path: path ?? "", rootPosition, passage: rootText, sidebar: material });
+    content.classList.add("is-covered");
+    describeExport();
+    paintSource();
+  }
+
+  function closeSource({ focus = false } = {}) {
+    if (!sourcePage.shown) return;
+    sourcePage.close();
+    content.classList.remove("is-covered");
+    content.classList.add("is-returning");
+    describeExport();
+    renderPath(current.turn);
+    if (focus) current.focusSource();
+  }
+
+  // The source's name and whether it still exists can change while shown.
+  function paintSource() {
+    current.paintSource();
+    if (!sourcePage.shown) return;
+    const source = describeSource();
+    if (paintedSource?.name === source.name && paintedSource.missing === source.missing) return;
+    paintedSource = source;
+    sourcePage.describe(source);
+    ui.clear(crumbs);
+    nav.hidden = false;
+    create(crumbs, "span", "scholar-quick-ask-exploration-current scholar-quick-ask-exploration-crumb-source", source.name,
+      { "aria-current": "location", title: source.name });
+    create(crumbs, "span", "scholar-quick-ask-exploration-separator", "›", { "aria-hidden": "true" });
+    button(crumbs, shorten(rootText), () => closeSource({ focus: true }), { title: rootText });
   }
 
   function explorationUsage() {
@@ -482,6 +537,7 @@ function createSelectionPopup({
   function show(id, { focus = false, passage = null } = {}) {
     if (current) onActivate();
     setTree(false);
+    closeSource();
     leave();
     const turn = history.select(id);
     changed();
@@ -496,6 +552,13 @@ function createSelectionPopup({
       ui.setIcon(create(source, "span", "scholar-quick-ask-exploration-source-icon", null, { "aria-hidden": "true" }), "corner-left-up");
       create(source, "span", "scholar-quick-ask-exploration-source-text", turn.quote.text);
       hiddenHint(ui, source, translate("explore.sourceInAnswer"));
+    }
+    // The first page leads back to the text it was asked about.
+    const sourceLink = parent ? null : button(context, null, openSource, {}, "scholar-quick-ask-exploration-source");
+    if (sourceLink) {
+      ui.setIcon(create(sourceLink, "span", "scholar-quick-ask-exploration-source-icon", null, { "aria-hidden": "true" }), "corner-left-up");
+      create(sourceLink, "span", "scholar-quick-ask-exploration-source-name");
+      sourceLink.hidden = true;
     }
     const heading = create(context, "div", "scholar-quick-ask-exploration-heading");
     const title = create(heading, "h3", "scholar-quick-ask-exploration-question", turnTitle(turn), { tabindex: "-1" });
@@ -673,7 +736,17 @@ function createSelectionPopup({
       });
     }
 
+    // Hidden until the source has been read, or while it could not be.
+    function paintSource() {
+      if (!sourceLink || runtime.snapshot().noteText === null) return;
+      const { name, link } = describeSource();
+      sourceLink.hidden = false;
+      sourceLink.lastChild.textContent = link;
+      sourceLink.setAttribute("title", name);
+    }
+
     function paint() {
+      if (sourceLink?.hidden) paintSource();
       const running = turn.status === "running" || turn.status === "new";
       const completed = turn.status === "completed";
       const stopped = turn.status === "stopped";
@@ -772,7 +845,7 @@ function createSelectionPopup({
     }
 
     current = {
-      turn, paint, paintBranches, paintUsage,
+      turn, paint, paintBranches, paintUsage, paintSource,
       panelState: () => ({ usage: !usagePanel.hidden, siblings: siblingSlot.querySelector("details")?.open,
         process: process.element.open, processTop: process.scrollTop,
         reasoning: process.element.querySelector("details")?.open, inputTop: input.scrollTop }),
@@ -780,6 +853,7 @@ function createSelectionPopup({
       // happens. Keep the intended offset until the body can scroll.
       scroll: () => renderedRoot && !bodyReady && !readerMoved ? turn.scroll : content.scrollTop,
       focusTitle() { title.focus({ preventScroll: true }); },
+      focusSource() { sourceLink.focus({ preventScroll: true }); },
       quoteAt(range) { return bodyReady && turn.status === "completed" ? passageAt(renderedRoot, range) : null; },
       draftQuote(quote) {
         turn.draftQuote = quote;
@@ -834,6 +908,7 @@ function createSelectionPopup({
     exportButton.dispose();
     requests.close();
     leave();
+    sourcePage.close();
     tree.dispose();
     win.removeEventListener("resize", layout);
     ui.clear(panel);
@@ -853,8 +928,10 @@ function createSelectionPopup({
       runtime.rename(next);
       origin.textContent = translate("explore.pinnedFrom", { name: explorationTitle({ path }) });
       persistence?.rename(next);
+      paintSource();
     },
-    quoteAt(range) { return current?.quoteAt(range) ?? null; },
+    sourceChanged: paintSource,
+    quoteAt(range) { return sourcePage.shown ? null : current?.quoteAt(range) ?? null; },
     followUp(quote) { followUp("selection", quote.text, quote); },
     draftQuote(quote) { current?.draftQuote(quote); },
     refresh() {
@@ -863,8 +940,10 @@ function createSelectionPopup({
       paintTree();
     },
     // Minimizing only hides the panel. Requests, streaming and layout carry
-    // on, so restoring shows the answer as far as it has come.
+    // on, so restoring shows the answer as far as it has come. The source
+    // page is not kept.
     minimize() {
+      closeSource();
       persistence?.saveView();
       // A hidden panel would leave its open menu invisible but still open.
       closeModelMenu?.();
@@ -873,6 +952,7 @@ function createSelectionPopup({
       panel.setAttribute("aria-hidden", "true");
     },
     restore({ focus = true } = {}) {
+      paintPin();
       panel.classList.remove("is-minimized");
       panel.inert = false;
       panel.removeAttribute("aria-hidden");

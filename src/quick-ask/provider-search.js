@@ -5,7 +5,7 @@ const { normalizeSources, responseSources, searchUnsupported } = require('./web-
 
 // A provider-search tool has no Vault capability and no main conversation.
 // It runs a search-only request through the shared transport and returns bounded, untrusted evidence.
-async function runProviderSearch(query, { environment, config, route, apiKey, signal, policy, idleTimeoutMs }) {
+async function runProviderSearch(query, { environment, config, route, apiKey, extendedCache, signal, policy, idleTimeoutMs }) {
   if (typeof query !== 'string' || !query.trim() || query.length > 500)
     return { ok: false, code: 'QUERY', sources: [], usageSamples: [] };
   if (signal?.aborted) return { ok: false, code: 'ABORTED', sources: [], usageSamples: [] };
@@ -27,7 +27,7 @@ async function runProviderSearch(query, { environment, config, route, apiKey, si
   const result = await streamAttempt({
     protocol: server.native ? geminiSearchWire : protocol,
     network: environment.network, scheduler: environment.scheduler,
-    baseUrl: config.baseUrl, providerProfileId: config.providerProfileId, body, apiKey, signal, policy, idleTimeoutMs,
+    baseUrl: config.baseUrl, providerProfileId: config.providerProfileId, extendedCache, body, apiKey, signal, policy, idleTimeoutMs,
     nonStreaming: server.native === true,
     onEvent: () => {},
   });

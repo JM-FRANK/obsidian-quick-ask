@@ -19,7 +19,7 @@ const { addExploration, createPendingContext, derivePendingView, removeExplorati
 const { newExplorationSessionConfig, explorationSessionPlan, adoptionFallback, prepareExploration } = require("./selection-transfer");
 const { imageMime } = require("./images");
 const { t } = require("./i18n");
-const { createSessionActionQueue } = require("./session-navigation");
+const { createSessionActionQueue, moveUnsentDraft } = require("./session-navigation");
 const { createProviderManager } = require('./model-discovery');
 
 // The one Quick Ask integration entry point. Scholar Workbench calls it with
@@ -117,6 +117,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     scheduler: environment.scheduler,
     onError: (error) => console.error("Scholar Workbench: Quick Ask session write failed", error),
     onCommitted: async (sessionId, store, { indexChanged = true } = {}) => {
+      if (indexChanged) explorationStorage.notify();
       if (!preservedCopy.isEnabled()) return;
       const parsed = await sessionStore.readLog(sessionId);
       if (!parsed?.header) return;
@@ -326,6 +327,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       explorationDrag,
       retrieveResponse: (sessionId, responseId, turnId) => integration.retrieveResponse(sessionId, responseId, turnId),
       deleteSessionData: (sessionId) => integration.deleteSession(sessionId),
+      countExplorations: (sessionId) => explorationStorage.countForSession(sessionId),
       onSessionShown: () => selectionExploration?.sessionsChanged(),
       getConfig: (sessionId) => conversation.snapshot(sessionId)?.config
         ?? conversation.stateFor?.(sessionId)?.config
@@ -359,6 +361,12 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
       // exploration reads the log once and freezes its material.
       sidebar: {
         viewType,
+        sessions: () => sessionStore.index?.sessions ?? [],
+        exists: sessionId => sessionStore.index?.sessions?.some(session => session.id === sessionId) === true,
+        async open(sessionId) {
+          const leaf = await environment.workspace.revealRightView(viewType);
+          await leaf?.view?.controller?.selectSession(sessionId);
+        },
         describe: (sessionId) => ({
           readRecords: async () => {
             const parsed = await sessionStore.readLog(sessionId);
@@ -622,16 +630,58 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     // The destructive clear asks the host's own confirmation first.
     confirmClear: () => environment.ui.confirm(t(settings(), "settings.quickAsk.data.clearConfirm")),
     clearData: async () => {
-      const result = await clearQuickAskData({
-        pluginData: environment.pluginData,
-        explorations: explorationStorage,
-        sessionsDirectory: sessionStore.sessionsDirectory,
-        indexPath: sessionStore.indexPath,
+      const { openViews } = require("./view");
+      const { sessionConfigSnapshot } = require("./settings");
+      const views = () => [...openViews].filter(view => view.getSettings === settings && view.mounted);
+      const open = views().length > 0;
+      const failed = () => { environment.ui.notice(t(settings(), "sidebar.actionFailed")); };
+      let fresh = null;
+      const result = await sessionActions.run(async () => {
+        const ids = (await sessionStore.listSessions()).map(session => session.id);
+        const shown = (await sessionStore.loadIndex()).activeSessionId;
+        // An open sidebar goes on in a new session with its unsent question,
+        // even if it closes meanwhile.
+        const goOn = async () => {
+          fresh ??= await sessionStore.ensureSessionAfter(ids, sessionConfigSnapshot(settings().quickAsk));
+          if (!views().some(view => view.activeSessionId === shown)) moveUnsentDraft(drafts, shown, fresh);
+          for (const view of views()) view.continueIn(fresh);
+        };
+        for (const view of views()) await view.stopReadingPdfs();
+        // Runs and trackers write to the logs, so they end before those are
+        // removed. A run that failed has ended too.
+        await Promise.all(ids.map(async id => {
+          await conversation.stop(id);
+          await conversation.waitForTurn(id).catch(() => {});
+        }));
+        // The new session comes first. Without one nothing is removed, so no
+        // unsent question is ever left without a session.
+        if (open || views().length) {
+          try { await goOn(); }
+          catch {
+            await sessionStore.setActive(shown);
+            failed();
+            return null;
+          }
+        }
+        for (const id of ids) trackers.delete(id);
+        await sessionStore.drain();
+        const cleared = await clearQuickAskData({
+          pluginData: environment.pluginData,
+          explorations: explorationStorage,
+          sessionsDirectory: sessionStore.sessionsDirectory,
+          indexPath: sessionStore.indexPath,
+          keep: fresh,
+        });
+        for (const id of ids) conversation.forget(id);
+        await sessionStore.forgetRemoved(cleared.removed);
+        // A sidebar opened meanwhile may still show what was removed.
+        if (fresh || views().length) await goOn().catch(failed);
+        return cleared;
       });
-      // Drop the in-memory index so the next access rebuilds from an empty
-      // sessions directory instead of returning deleted sessions.
-      sessionStore.index = null;
+      if (!result) return { status: "failed" };
+      if (fresh) for (const view of views()) await view.sessionsCleared();
       await cleanupImages();
+      await integration.refreshStorageSummary();
       return { status: "cleared", ...result };
     },
     // The clipboard is a ui capability, never read from a global.

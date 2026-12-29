@@ -42,7 +42,7 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  * @typedef {{kind:'input'|'assistant',origin:Origin,blocks:Block[]}|
  *   {kind:'result',origin:Origin,result:Result}} HistoryEvent
  * @typedef {{path:string,text:string,from:number|null,to:number|null,id?:string,
- *   startLine?:number|null,startColumn?:number|null,startUnit?:number|null,lineOrigin?:'current'|'capture'}|
+ *   startLine?:number|null,startColumn?:number|null,startUnit?:number|null,lineOrigin?:'current'|'capture'|'callout'}|
  *   {path:string,text:string,page:number,endPage?:number,id?:string}} Selection
  * @typedef {{kind:'file',path:string,text:string}|{kind:'diff',path:string,diff:string,rawText:string,projection:string}|
  *   {kind:'reference'|'deleted',path:string}|{kind:'renamed',oldPath:string,newPath:string}|
@@ -74,7 +74,7 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  * @typedef {{offset:number,text:string,before:string,after:string}} ExplorationQuote
  * @typedef {{nodeId:number,parentId:number|null,kind:'selection'|'question',quote:ExplorationQuote|null}} ExplorationNode
  * @typedef {{kind:'note',path:string}|({kind:'sidebar',sessionId:string,messageKey:string}&
- *   ({conversation:string,selection:string}|{frozen:false,text:string,before:string,after:string}))} ExplorationSource
+ *   {before:string,after:string}&({messageNumber:number}|{frozen:false,text:string}))} ExplorationSource
  * @typedef {{activeId:number,nodes:{scroll:number,draft:string,draftQuote:ExplorationQuote|null}[],
  *   geometry?:{left:number,top:number,width:number,height:number},treeOpen:boolean,selectedIds:number[],
  *   sourcePosition?:{mode:string,top:number,left:number,line?:number}|null,config?:Config}} ExplorationView

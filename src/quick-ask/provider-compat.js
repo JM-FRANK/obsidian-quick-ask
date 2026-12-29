@@ -135,10 +135,24 @@ function isOfficialOpenAI(baseUrl) {
   return officialProvider({ baseUrl }) === providers.openai;
 }
 
-function generationBody({ body, baseUrl, providerProfileId, protocol }) {
-  if (protocol?.id === 'anthropic-messages') return body;
-  if (typeof providerProfileId !== 'string' || !providerProfileId.trim() || !isOfficialOpenAI(baseUrl)) return body;
-  return { ...body, prompt_cache_key: Array.from(providerProfileId).slice(0, 64).join('') };
+// OpenAI accepts a 12-hour prompt cache on the Responses API from GPT-5.6 on.
+// Later versions count as supported, so new models need no change here.
+function supportsExtendedCache({ protocol = 'responses', baseUrl, model } = {}) {
+  if (protocol !== 'responses' || !isOfficialOpenAI(baseUrl)) return false;
+  const [, major, minor = 0] = /^gpt-(\d+)(?:\.(\d+))?(?:-|$)/.exec(model ?? '') ?? [];
+  return Number(major) > 5 || (Number(major) === 5 && Number(minor) >= 6);
+}
+
+function generationBody({ body, baseUrl, providerProfileId, protocol, extendedCache }) {
+  if (protocol?.id === 'anthropic-messages' || !isOfficialOpenAI(baseUrl)) return body;
+  const result = { ...body };
+  if (typeof providerProfileId === 'string' && providerProfileId.trim()) {
+    result.prompt_cache_key = Array.from(providerProfileId).slice(0, 64).join('');
+  }
+  if (extendedCache === true && supportsExtendedCache({ protocol: protocol?.id, baseUrl, model: body.model })) {
+    result.prompt_cache_options = { ttl: '12h' };
+  }
+  return result;
 }
 
 function supportsEffortUpdates(config) {
@@ -272,7 +286,7 @@ function geminiChatUsage(usage) {
 }
 
 module.exports = {
-  BASE_URL_PRESETS, anthropicParameters, isOfficialAnthropic, knownModel, isOfficialOpenAI, generationBody, supportsEffortUpdates, usesOfficialCompaction, serverSearch, cachedInputTokens, cacheWriteUsage,
+  BASE_URL_PRESETS, anthropicParameters, isOfficialAnthropic, knownModel, isOfficialOpenAI, supportsExtendedCache, generationBody, supportsEffortUpdates, usesOfficialCompaction, serverSearch, cachedInputTokens, cacheWriteUsage,
   inputUsage, outputUsage, reasoningUsage, totalUsage, geminiChatUsage, shrinksImages, supportsImages,
   chatCompat, responsesCompat, chatHistoryItem, chatSearchFields, geminiThinkingConfig: providers.google.thinkingConfig,
 };

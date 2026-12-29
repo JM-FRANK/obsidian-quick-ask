@@ -41,14 +41,14 @@ function normalizeProviderProfiles(saved = {}, legacy = saved) {
     }
     if (!models.length) models.push(modelConfig());
     providerProfiles.push({ id: source.id, name: typeof source.name === 'string' && source.name.trim() ? source.name.trim() : null,
-      searchMode: normalizeSearchMode(source.searchMode), baseUrl: cleanUrl(source.baseUrl), secretId: typeof source.secretId === 'string' ? source.secretId : '', models,
+      searchMode: normalizeSearchMode(source.searchMode), extendedCache: source.extendedCache === true, baseUrl: cleanUrl(source.baseUrl), secretId: typeof source.secretId === 'string' ? source.secretId : '', models,
       hiddenReasoningEfforts: normalizeHiddenReasoningEfforts(source.hiddenReasoningEfforts),
       selectedModelId: models.some(model => model.id === source.selectedModelId) ? source.selectedModelId : models[0].id });
   }
   if (!providerProfiles.length) {
     const model = modelConfig({ id: legacy.model ?? '', protocol: legacy.protocol ?? 'responses',
       contextWindowTokens: Object.hasOwn(legacy, 'contextWindowTokens') ? legacy.contextWindowTokens : DEFAULT_CONTEXT_WINDOW_TOKENS });
-    providerProfiles.push({ id: DEFAULT_PROVIDER_ID, name: null, searchMode: normalizeSearchMode(legacy.providerSearchMode), baseUrl: cleanUrl(legacy.baseUrl), secretId: typeof legacy.secretId === 'string' ? legacy.secretId : '', hiddenReasoningEfforts: [], models: [model], selectedModelId: model.id });
+    providerProfiles.push({ id: DEFAULT_PROVIDER_ID, name: null, searchMode: normalizeSearchMode(legacy.providerSearchMode), extendedCache: false, baseUrl: cleanUrl(legacy.baseUrl), secretId: typeof legacy.secretId === 'string' ? legacy.secretId : '', hiddenReasoningEfforts: [], models: [model], selectedModelId: model.id });
   }
   const activeProviderProfileId = providerProfiles.some(profile => profile.id === saved.activeProviderProfileId)
     ? saved.activeProviderProfileId : providerProfiles[0].id;
@@ -77,7 +77,7 @@ function applyProviderAction(saved, action) {
       && (item.name ? [item.name] : ['Default connection', '默认连接']).some(label => label.toLocaleLowerCase() === name.toLocaleLowerCase()))) throw new Error('providers.invalidName');
     if (action.type === 'add') {
       if (!action.id || profile) throw new Error('providers.missing');
-      profiles.push({ id: action.id, name, searchMode: 'mixed', baseUrl: '', secretId: '', hiddenReasoningEfforts: [], models: [modelConfig()], selectedModelId: '' });
+      profiles.push({ id: action.id, name, searchMode: 'mixed', extendedCache: false, baseUrl: '', secretId: '', hiddenReasoningEfforts: [], models: [modelConfig()], selectedModelId: '' });
       catalog.activeProviderProfileId = action.id;
     } else {
       if (!profile) throw new Error('providers.missing');
@@ -108,6 +108,8 @@ function applyProviderAction(saved, action) {
       profile.hiddenReasoningEfforts = normalizeHiddenReasoningEfforts(hidden);
     } else if (action.type === 'search-mode') {
       profile.searchMode = normalizeSearchMode(action.searchMode);
+    } else if (action.type === 'extended-cache') {
+      profile.extendedCache = action.enabled === true;
     } else if (action.type === 'model-select') {
       if (!profile.models.some(model => model.id === action.modelId)) throw new Error('providers.modelMissing');
       profile.selectedModelId = action.modelId;
@@ -186,4 +188,9 @@ function providerSearchMode(config, saved) {
   return providerForConnection(config, saved)?.searchMode ?? normalizeSearchMode(config?.providerSearchMode);
 }
 
-module.exports = { PROTOCOL_NAMES, BASE_URL_PRESETS, normalizeSearchMode, providerForConnection, providerSearchMode, DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_PROVIDER_ID, CONNECTION_FIELDS, normalizeProviderProfiles, activeProvider, selectedModel, providerValues, applyProviderAction, providerPatch };
+// Like the search mode, a live preference of the matching connection.
+function providerExtendedCache(config, saved) {
+  return providerForConnection(config, saved)?.extendedCache === true;
+}
+
+module.exports = { PROTOCOL_NAMES, BASE_URL_PRESETS, normalizeSearchMode, providerForConnection, providerSearchMode, providerExtendedCache, DEFAULT_CONTEXT_WINDOW_TOKENS, DEFAULT_PROVIDER_ID, CONNECTION_FIELDS, normalizeProviderProfiles, activeProvider, selectedModel, providerValues, applyProviderAction, providerPatch };

@@ -1,9 +1,9 @@
 const { MarkdownView, Menu, editorLivePreviewField } = require("obsidian");
 const { captureFromState } = require("./drag-source");
 const { createSelectionPopup, placeSelectionButton } = require("./selection-popup");
-const { t } = require("./i18n");
+const { t, resolveLanguage } = require("./i18n");
 const { createExplorationTray } = require("./selection-tray");
-const { createExplorationDrawer } = require("./selection-drawer");
+const { createSidebarDrawer } = require("./sidebar-drawer");
 const { explorationTitle } = require("./selection-transfer");
 const { labelWithHiddenText } = require("./hidden-label");
 
@@ -94,10 +94,12 @@ function registerSelectionExploration(owner, {
   // The Obsidian view is a host; its controller owns the shown session.
   const sessionOf = view => view?.controller?.activeSessionId ?? null;
 
-  function shownSession(view) {
+  function isOnScreen(view) {
     const bounds = view.containerEl.getBoundingClientRect();
-    return bounds.width > 0 && bounds.height > 0 ? sessionOf(view) : null;
+    return bounds.width > 0 && bounds.height > 0;
   }
+
+  const shownSession = view => isOnScreen(view) ? sessionOf(view) : null;
 
   // A sidebar source. Only its session and message identify it; the view is
   // whichever Quick Ask view shows that session now.
@@ -139,6 +141,7 @@ function registerSelectionExploration(owner, {
 
   function refreshTrays() {
     for (const state of documents.values()) state.refreshTray();
+    storage.notify();
   }
 
   function attach(doc) {
@@ -149,12 +152,9 @@ function registerSelectionExploration(owner, {
     let layer = null;
     let stack = 0;
     let lastMarkdownView = null;
+    let shownSessionId = null;
     const tray = createExplorationTray({ doc, ui, translate, noteElement: () => lastMarkdownView?.contentEl });
-    // Sidebar explorations minimize to a drawer behind a handle in the shown
-    // session's header.
-    const sessionView = () => sidebarViews(doc).find(view => shownSession(view)) ?? null;
-    const sidebarTray = sidebar ? createExplorationDrawer({ doc, ui, translate }) : null;
-    const inTray = node => tray.contains(node) || sidebarTray?.contains(node) === true;
+    const inTray = node => tray.contains(node) || sidebarDrawer?.contains(node) === true;
     let toolbar = null;
     let toolbarAction = null;
     let quoteAction = null;
@@ -188,10 +188,9 @@ function registerSelectionExploration(owner, {
     // A pinned panel stays up while its note is off screen.
     function display(card, { focus = false } = {}) {
       const entry = card.body?.entry;
-      const visible = !card.minimized && (!card.away || card.pinned)
-        && (!card.path || environment.vault.exists(card.path));
+      const visible = !card.minimized && (!card.away || card.pinned);
       if (!entry) {
-        if (visible && !card.body) resume(card.id, true);
+        if (visible && !card.body) void resume(card.id, "automatic");
         return;
       }
       entry.popup.setAway(visible && card.away);
@@ -200,6 +199,7 @@ function registerSelectionExploration(owner, {
         return;
       }
       entry.shown = visible;
+      storage.notify();
       if (visible) {
         store.touch(card);
         entry.popup.restore({ focus });
@@ -215,6 +215,7 @@ function registerSelectionExploration(owner, {
     // and come back, in the state they had, when it returns. Pinned panels
     // stay up, and their tray chips appear with every note.
     function visibleView(path) {
+      if (!environment.vault.exists(path)) return null;
       const views = workspace.getLeavesOfType("markdown").map(leaf => leaf.view).filter(view =>
         view instanceof MarkdownView && view.containerEl.ownerDocument === doc && view.file?.path === path);
       views.sort((a, b) => (b === lastMarkdownView) - (a === lastMarkdownView));
@@ -230,23 +231,32 @@ function registerSelectionExploration(owner, {
       return sidebarViews(doc).find(view => shownSession(view) === sessionId) ?? null;
     }
 
-    function onScreen(source) {
-      return source.kind === "sidebar" ? Boolean(sessionShownIn(source.sessionId)) : Boolean(visibleView(source.path));
+    function sourceView(card) {
+      return card.sessionId ? sessionShownIn(card.sessionId) : visibleView(card.path);
+    }
+
+    function prepareRestore(card, view, fromDrawer) {
+      card.away = !view;
+      if (fromDrawer && card.away && !card.pinned) {
+        card.pinned = true;
+        card.autoPinned = true;
+      }
     }
 
     function followNotes() {
       for (const card of store.windowCards(doc)) {
         const entry = card.body?.entry;
-        const view = card.sessionId ? sessionShownIn(card.sessionId) : visibleView(card.path);
+        const view = sourceView(card);
         card.away = !view;
-        if (entry && view && card.sessionId) entry.source.view = view;
+        if (entry && card.sessionId) entry.source.view = view;
         else if (entry && view && view !== entry.source.view) entry.source = sourceForView(view) ?? entry.source;
+        entry?.popup.sourceChanged();
         display(card);
       }
     }
 
     function sourceConnected(source) {
-      return source.kind === "sidebar" ? source.view.containerEl.isConnected && sessionOf(source.view) === source.sessionId
+      return source.kind === "sidebar" ? source.view?.containerEl.isConnected && sessionOf(source.view) === source.sessionId
         : source.path === source.view?.file?.path && source.scroller.isConnected;
     }
 
@@ -261,10 +271,16 @@ function registerSelectionExploration(owner, {
       // Read focus before the panel turns inert and drops it.
       const shouldRestore = restoreFocus && entry.popup.root.contains(doc.activeElement);
       entry.card.minimized = true;
+      if (entry.card.autoPinned) {
+        entry.card.pinned = false;
+        entry.card.autoPinned = false;
+      }
       store.toFront(entry.card);
       display(entry.card);
       if (shouldRestore) focusNote(entry);
       refreshTrays();
+      // It went to its note's tray, or else into the drawer.
+      if (entry.card.sessionId || (entry.card.away && !entry.card.pinned)) sidebarDrawer?.nudge();
     }
 
     function rememberFocus(card, note) {
@@ -275,11 +291,11 @@ function registerSelectionExploration(owner, {
       else if (!note.view?.containerEl.contains(card.beforePopup?.deref())) card.beforePopup = null;
     }
 
-    function restore(entry) {
+    function restore(entry, fromDrawer = false) {
       rememberFocus(entry.card, entry.source);
       entry.card.minimized = false;
       entry.card.unread = false;
-      entry.card.away = !onScreen(entry.source);
+      prepareRestore(entry.card, sourceView(entry.card), fromDrawer);
       raise(entry.card);
       display(entry.card, { focus: true });
       refreshTrays();
@@ -340,13 +356,14 @@ function registerSelectionExploration(owner, {
     // selection; it can then be dragged anywhere in the window.
     function sourceAnchor(note) {
       const rect = note.rect ?? note.origin.getBoundingClientRect();
-      if (note.kind !== "sidebar") return rect;
+      if (note.kind !== "sidebar" || !note.view) return rect;
       const pane = note.view.containerEl.getBoundingClientRect();
       return { left: pane.left, right: pane.right, top: rect.top, bottom: rect.bottom, width: pane.width, height: rect.height };
     }
 
-    function mount(note, card = null, saved = null, automatic = false) {
-      card ??= store.add({ id: allocateId(), title: note.text, path: note.path ?? null,
+    function mount(note, card = null, saved = null, mode = "selection") {
+      const automatic = mode === "automatic";
+      card ??= store.add({ id: allocateId(), title: note.text, path: note.path ?? null, lastUsed: environment.scheduler.now(),
         ...(note.sessionId && { sessionId: note.sessionId }) });
       const { id } = card;
       if (!automatic) {
@@ -364,7 +381,7 @@ function registerSelectionExploration(owner, {
       else {
         entry.sourcePosition = saved?.sourcePosition ?? (note.scroller && { mode: note.mode, top: note.scroller.scrollTop,
           left: note.scroller.scrollLeft, line: note.view.currentMode?.getScroll?.() });
-        if (!automatic && !card.away) lastMarkdownView = note.view;
+        if (!automatic && mode !== "drawer" && note.view) lastMarkdownView = note.view;
       }
       entry.persistence = storage.connect(card, saved, () => ({ ...entry.popup.snapshot(), sourcePosition: entry.sourcePosition }));
       entry.popup = createSelectionPopup({
@@ -375,8 +392,11 @@ function registerSelectionExploration(owner, {
             ...session },
           sourceName: note.name,
           sessionTitle: () => sidebar.describe(note.sessionId).title,
+          original: { exists: () => sidebar.exists(note.sessionId), open: () => void sidebar.open(note.sessionId) },
           onTransfer: (transfer, sessionId, selection) => transferExploration(transfer, null, sessionId, selection),
         } : { path: note.path, readNote: () => entry.source.read(entry.source.path), capture: note.capture,
+          original: { exists: () => environment.vault.exists(entry.source.path),
+            open: event => void environment.workspace.openNote(entry.source.path, event) },
           async onTransfer(transfer, sessionId, selection) {
             const text = await Promise.resolve().then(() => entry.source.read(entry.source.path)).catch(() => null);
             await transferExploration(transfer, text, sessionId, selection);
@@ -391,12 +411,17 @@ function registerSelectionExploration(owner, {
         // tray; close discards it and, only when the setting is on, returns
         // the note to where the exploration started.
         onPin(pinned) {
+          const automaticPin = card.autoPinned;
+          card.autoPinned = false;
           card.pinned = pinned;
+          if (!pinned && card.away) {
+            minimize(entry);
+            if (automaticPin) return;
+            if (card.sessionId) ui.notice(translate("explore.unpinnedAwaySession", { name: entry.source.name }));
+            else if (environment.vault.exists(card.path)) ui.notice(translate("explore.unpinnedAway", { name: explorationTitle(entry.source) }));
+            return;
+          }
           display(card);
-          // Unpinned away from its note, the panel goes back to that note.
-          if (!pinned && card.away) ui.notice(entry.source.kind === "sidebar"
-            ? translate("explore.unpinnedAwaySession", { name: entry.source.name })
-            : translate("explore.unpinnedAway", { name: explorationTitle(entry.source) }));
           refreshTrays();
         },
         onMinimize: () => minimize(entry, { restoreFocus: true }),
@@ -431,30 +456,82 @@ function registerSelectionExploration(owner, {
       mount(intent);
     }
 
-    function resume(id, automatic = false) {
+    function resume(id, mode = "tray") {
+      const fromDrawer = mode === "drawer";
       const loading = store.restore(id, doc, (card, saved) => {
         if (!isEnabled() || !documents.has(doc)) return;
+        const view = sourceView(card);
+        let note;
         if (card.sessionId) {
-          const view = sessionShownIn(card.sessionId);
           const source = saved.request?.sidebar;
-          if (view && source?.sessionId === card.sessionId) {
-            mount(sidebarSource(view, { ...source, origin: view.containerEl }), card, saved, automatic);
-          }
+          if (source?.sessionId !== card.sessionId || (!fromDrawer && !view)) return;
+          note = sidebarSource(view, { ...source, origin: view?.containerEl ?? doc.body });
         } else {
-          if (!environment.vault.exists(card.path)) return;
-          const view = visibleView(card.path);
-          if (!card.pinned && (!view || (!automatic && view !== lastMarkdownView))) return;
-          card.away = !view;
-          const note = sourceForView(view) ?? { path: card.path, origin: doc.body, read: path => environment.vault.readText(path) };
-          mount(note, card, saved, automatic);
+          if (!fromDrawer && !card.pinned && (!view || (mode === "tray" && view !== lastMarkdownView))) return;
+          note = sourceForView(view) ?? { path: card.path, origin: doc.body, read: path => environment.vault.readText(path) };
         }
+        prepareRestore(card, view, fromDrawer);
+        mount(note, card, saved, mode);
       });
       refreshTrays();
-      void loading.finally(refreshTrays);
+      return loading.finally(refreshTrays);
+    }
+
+    function drawerCard(id) {
+      const card = store.get(id);
+      return card && store.availableIn(card, doc) && documents.has(doc) ? card : null;
+    }
+
+    // Every exploration this window can open, whatever its source.
+    const explorations = {
+      list() {
+        const sessions = new Map(sidebar.sessions().map(session => [session.id, session.title]));
+        const items = [];
+        for (const card of store.all()) {
+          if (!store.availableIn(card, doc)) continue;
+          const { id, title, path, sessionId, lastUsed, unread } = card;
+          const entry = card.body?.entry;
+          items.push({
+            id, title, path, sessionId, sourceKind: sessionId ? "sidebar" : "note",
+            sourceName: sessionId ? sessions.get(sessionId) || translate("sidebar.untitled") : explorationTitle(card),
+            missing: sessionId ? !sessions.has(sessionId) : !environment.vault.exists(path),
+            currentSession: sessionId === shownSessionId && shownSessionId !== null,
+            lastUsed, unread, running: entry?.popup.running() ?? false, open: entry?.shown ?? false,
+          });
+        }
+        return items.sort((a, b) => b.lastUsed - a.lastUsed);
+      },
+      subscribe: listener => storage.subscribe(doc, listener),
+      async open(id) {
+        const card = drawerCard(id);
+        if (!card) return;
+        if (card.body?.entry) restore(card.body.entry, true);
+        else await resume(id, "drawer");
+      },
+      async delete(id) {
+        const card = drawerCard(id);
+        if (card) await storage.discard([card]);
+      },
+    };
+    // The sidebar's drawer holds the sessions and all explorations. Those
+    // started from a session have no other place to minimize to.
+    const sidebarDrawer = sidebar ? createSidebarDrawer({ doc, ui, translate, explorations,
+      language: () => resolveLanguage(settings()), now: environment.scheduler.now }) : null;
+
+    function handleState(sessionId) {
+      const state = { count: 0, unread: false, running: false };
+      for (const card of store.all()) {
+        if (!store.availableIn(card, doc)) continue;
+        state.count += 1;
+        if (!sessionId || card.sessionId !== sessionId) continue;
+        state.unread ||= card.unread;
+        state.running ||= card.body?.entry?.popup.running() ?? false;
+      }
+      return state;
     }
 
     function trayItems(source) {
-      return store.trayCards(source, doc).filter(card => !card.path || environment.vault.exists(card.path))
+      return store.trayCards(source, doc).filter(card => environment.vault.exists(card.path))
         .map(card => ({
           key: card.id, title: card.title, running: card.body?.entry?.popup.running() ?? false, unread: card.unread,
           restore: () => card.body?.entry ? restore(card.body.entry) : resume(card.id),
@@ -468,9 +545,13 @@ function registerSelectionExploration(owner, {
     function refreshTray() {
       const note = isEnabled() ? sourceForView(lastMarkdownView) : null;
       tray.render(note && environment.vault.exists(note.path) ? trayItems(note) : []);
-      const view = isEnabled() ? sessionView() : null;
-      const sessionId = view ? shownSession(view) : null;
-      sidebarTray?.render(sessionId ? view.controller : null, sessionId, sessionId ? trayItems({ sessionId }) : []);
+      const view = (isEnabled() && sidebarViews(doc).find(isOnScreen)) || null;
+      const sessionId = view && sessionOf(view);
+      if (shownSessionId !== sessionId) {
+        shownSessionId = sessionId;
+        storage.notify();
+      }
+      sidebarDrawer?.render(view?.controller ?? null, handleState(sessionId));
     }
 
     function setActiveLeaf(leaf) {
@@ -592,11 +673,11 @@ function registerSelectionExploration(owner, {
     for (const [type, listener, capture] of listeners) doc.addEventListener(type, listener, capture);
     const onBlur = () => { selecting = false; clearButton(); };
     win.addEventListener("blur", onBlur);
-    const onResize = () => { clearButton(); refreshTray(); sidebarTray?.position(); };
+    const onResize = () => { clearButton(); refreshTray(); sidebarDrawer?.position(); };
     win.addEventListener("resize", onResize);
     documents.set(doc, { open, schedule, clearButton, setActiveLeaf, refreshTray,
-      positionTray() { tray.position(); sidebarTray?.position(); },
-      ...(inspect && { minimizedEntries: () => entries().filter(entry => entry.card.minimized) }),
+      positionTray() { tray.position(); sidebarDrawer?.position(); },
+      ...(inspect && { explorations, minimizedEntries: () => entries().filter(entry => entry.card.minimized) }),
       layoutChanged() { followNotes(); refreshTray(); },
       refreshPopup() { for (const entry of entries()) entry.popup.refresh(); },
       updateEditor(cm) {
@@ -620,10 +701,10 @@ function registerSelectionExploration(owner, {
         const entry = card.body?.entry;
         if (entry) store.save(card, { ...entry.popup.suspend(), sourcePosition: entry.sourcePosition });
       }
-      store.release(doc);
+      storage.release(doc);
       refreshTrays();
       tray.remove();
-      sidebarTray?.remove();
+      sidebarDrawer?.remove();
       layer?.remove();
     };
   }
@@ -686,11 +767,17 @@ function registerSelectionExploration(owner, {
   owner.registerEvent(vault.on("rename", (file, oldPath) => {
     const path = file.path;
     void ready.then(() => {
-      if (isEnabled() && storage.rename(oldPath, path)) layoutChanged();
+      if (isEnabled() && storage.rename(oldPath, path)) {
+        layoutChanged();
+        storage.notify();
+      }
     });
   }));
   for (const name of ["create", "delete"]) owner.registerEvent(vault.on(name, file => {
-    if (store.hasSource({ path: file.path })) layoutChanged();
+    if (store.hasSource({ path: file.path })) {
+      layoutChanged();
+      storage.notify();
+    }
   }));
   const registration = {
     refresh() {
@@ -706,6 +793,7 @@ function registerSelectionExploration(owner, {
   };
   inspect?.({
     store, allocateId, refresh: registration.refresh,
+    explorations: doc => documents.get(doc)?.explorations,
     minimizedEntries: () => [...documents.values()].flatMap(state => state.minimizedEntries()),
   });
   return registration;

@@ -179,7 +179,8 @@ function parseExport(text) {
 
 // Clearing Quick Ask data removes only the stored secret-ID reference. The
 // referenced Obsidian Secret is shared and is never deleted.
-async function clearQuickAskData({ pluginData, sessionsDirectory, indexPath, explorations }) {
+// `keep` is the new session an open sidebar has already moved to.
+async function clearQuickAskData({ pluginData, sessionsDirectory, indexPath, explorations, keep = null }) {
   const storage = explorations ?? require("./exploration-storage").createExplorationStorage({ pluginData, notice() {} });
   const removed = await storage.clear();
   let listed = { files: [] };
@@ -190,6 +191,7 @@ async function clearQuickAskData({ pluginData, sessionsDirectory, indexPath, exp
   }
   for (const path of listed.files ?? []) {
     if (!path.startsWith(sessionsDirectory + "/") || !/^[A-Za-z0-9_-]+\.jsonl$/.test(path.slice(sessionsDirectory.length + 1))) continue;
+    if (keep && path === `${sessionsDirectory}/${keep}.jsonl`) continue;
     try {
       await pluginData.dataAdapter.remove(path);
       removed.push(path);

@@ -46,7 +46,7 @@ flowchart TD
 
 **Protocol and transport.** `protocol.js` holds one descriptor per request protocol: Responses, Chat Completions and Anthropic Messages. Each descriptor supplies message shapes, the request body, tool shapes and capability flags ([ADR 0016](adr/0016-support-chat-completions-by-explicit-selection.md), [ADR 0030](adr/0030-speak-anthropic-messages-natively.md)). A session can use any of them in turn; `session-editing.js` converts earlier history into the shapes of the protocol in use ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). `transport.js` runs one attempt: it sends the request, parses the stream, classifies failures and applies the retry policy. Protocol-specific wire adapters such as `anthropic-messages.js` plug into this shared transport. `provider-compat.js` is the one table of provider differences: which official endpoints and models support what, and how each provider reports usage.
 
-**Presentation.** `view.js` is the sidebar. It captures the draft and renders projections the runtime publishes, but it never builds a request. Other presentation modules draw the conversation, the composer and the exploration popup.
+**Presentation.** `view.js` is the sidebar, and `sidebar-drawer.js` its list of conversations and explorations. The view captures the draft and renders projections the runtime publishes, but it never builds a request. Other presentation modules draw the conversation, the composer and the exploration popup.
 
 ## A sidebar question, end to end
 
@@ -71,7 +71,7 @@ A failure after acceptance keeps the partial answer and never resubmits on its o
 
 Selection exploration is a separate path that shares only the transport, protocol descriptors and settings. Its modules are named `selection-*.js`. `selection-entry.js` registers the entry points: the editor context menu, the optional selection button and sidebar messages. `selection-exploration.js` runs the requests.
 
-Each exploration binds its own connection snapshot and builds every request from its source and the branch being continued. An exploration started from a sidebar message freezes the conversation's questions and answers once, when it starts.
+Each exploration binds its own connection snapshot and builds every request from its source and the branch being continued. An exploration started from a sidebar message freezes the conversation's questions and answers once, when it starts, as a Markdown note, and from then on follows the same path as one started from a note.
 
 Each exploration is an append-only log of its own under `quick-ask/explorations/`, in the event format of sessions plus records for the tree. `exploration-log.js` reads and writes the logs, `exploration-index.js` keeps a rebuildable list of cards, and `exploration-storage.js` decides when to save. A card can exist without its content in memory: the content is read when a card is opened, and beyond 32 MiB the least recently used content is released.
 

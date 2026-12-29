@@ -73,11 +73,13 @@ Details:
 - Single-connection settings from older versions move into a default connection.
 - File, image and web-search tools share one concurrency limit across all conversations, set in **General** (default 3, range 1–10). Calls in the same batch can run in parallel, and results return in the model's original order. There is no limit on calls per question.
 
-#### Keep the cache when changing GPT-6 effort
+#### Extend prompt cache
 
-When the current connection uses the official OpenAI address, **Keep the cache when changing GPT-6 effort** appears under **Available reasoning levels** on the **Model connections** page. Once on, changing the reasoning effort on official GPT-6 models keeps the cached prefix, so the next answer costs less and starts sooner.
+OpenAI reuses input it has cached, which makes the next answer cheaper and faster. By default a cache entry lasts at least 30 minutes. **Extend prompt cache** raises that to at least 12 hours, for conversations you come back to later in the day. Writing to the cache then costs twice as much, and reading from it costs the same.
 
-Quick Ask asks before turning it on, and it cannot be turned off afterwards. It is the one setting that limits going back to Quick Ask 1.1.0: a conversation where you change the effort cannot switch models there, and if you also switched models in it, 1.1.0 cannot open it at all. See [Updates and compatibility](#updates-and-compatibility).
+The switch is off by default and saved per connection, at the end of the connection settings on the **Model connections** page. It appears when the connection uses the official OpenAI address and the selected model is GPT-5.6 or later on the Responses protocol. It applies to all such models on the connection.
+
+Existing conversations follow the switch from the next request. If a conversation is already cached for 30 minutes when you turn it on, OpenAI charges that request for writing the whole cached part again at the 12-hour rate.
 
 ### Sidebar conversations
 
@@ -236,15 +238,16 @@ Select text in a finished question or answer in a sidebar conversation and use t
 - The popup opens beside the sidebar, facing your notes, and you can drag it anywhere in the window.
 - The exploration uses the conversation's current model and reasoning effort, explains the passage on its own terms, and may point out mistakes in the original answer.
 - Switching to another conversation hides its explorations while their answers continue; they return when you come back. **Pin** keeps one on screen in other conversations.
-- Minimized sidebar explorations collect behind a round handle to the left of the role name at the top of the sidebar; click it to open the drawer and restore one. They never appear in a note's tray. Deleting a conversation also discards its explorations.
+- Minimized sidebar explorations go into the [drawer](#the-drawer-conversations-and-all-explorations), never into a note's tray. Deleting a conversation also deletes its explorations.
 
-Details: the exploration sends the conversation's questions, the passages attached to them and the final answers as reference, never its files, images, tool results or reasoning. In a long conversation, the selected question and answer are always included, then the nearest earlier and later turns until a size limit. Quick Ask reads the conversation once, when the exploration starts.
+Details: the exploration sends the conversation's questions, the passages attached to them and the final answers, arranged as one note, never its files, images, tool results or reasoning. In a long conversation, the selected question and answer are always included, then the nearest earlier and later turns until a size limit. Quick Ask reads the conversation once, when the exploration starts.
 
 #### Follow the branches
 
 - The popup shows one answer at a time. Use the path at the top to return to any earlier answer; the source bar above a follow-up jumps to the quoted sentence in its parent answer.
 - Under each answer, **Follow-ups** groups the questions started there by the sentence they quote. Questions about the whole answer form their own group. Sentences that already have follow-ups are marked in the answer.
 - When one sentence has several follow-ups, the **‹ 1 / 3 ›** switcher next to the title moves between them.
+- The **Source** line above the first answer goes back to the note or conversation as it was read when you asked, in the same popup, and marks your passage where it can. Use the path or press Esc to return. A formula is not marked, nor is a passage that occurs several times when Quick Ask cannot tell which one you chose.
 - Click the tree icon at the left of the path to see the whole exploration as a tree. Click a node to open its answer; drag with the right mouse button to pan. Press Esc or click the icon again to return.
 - A suggested question you already asked shows a check mark. Clicking it opens the existing answer instead of asking again.
 
@@ -277,15 +280,26 @@ Details:
 - **Stop** in the title bar stops only the answer you are viewing. Text received so far stays, and you can retry.
 - **−** minimizes the popup to a tray in the note's lower-right corner while answers keep generating. Esc does the same when focus is in the popup or outside an editor, so editor shortcuts such as Vim keys still work. A tray card shows a spinner while generating and a marker when an answer finished while hidden. Click the card to restore the popup.
 - **×** closes the exploration and deletes it, also from disk, at once and without confirmation. Turn on **Return to the original passage when closing an exploration** in **Selection exploration** settings to scroll the note back to where the exploration started. Minimizing never moves the note.
-- You can keep several explorations, including several per note. Switching notes hides a note's popups while answers continue, and they reappear when you return. **Pin** in the title bar keeps a popup on screen in other notes and shows which note it came from; once minimized, a pinned exploration appears in every note's tray. Unpin it to send it back to its note.
+- You can keep several explorations, including several per note. Switching notes hides a note's popups while answers continue, and they reappear when you return. **Pin** in the title bar keeps a popup on screen in other notes and shows which note it came from; once minimized, a pinned exploration appears in every note's tray. Unpinning it in another note minimizes it to the tray of its own note.
+
+#### The drawer: conversations and all explorations
+
+The top of the sidebar has a drawer with two compartments. Click the conversation title for **Sessions**, or the round handle to the left of the role name for **Selection explorations**. While the drawer is open, clicking the other one slides it across.
+
+- **Sessions**: click one to switch to it. **…** on the right renames or deletes it.
+- **Selection explorations**: those of the current conversation come first, then all others, most recently used first. Click one to open it over whatever you are viewing and keep asking. When its note or conversation is not on screen, it is pinned for you and goes back into the drawer when minimized. **Delete exploration** under **…** deletes at once, without confirmation.
+- When a note was deleted, or renamed or moved outside Obsidian, its explorations are still here, marked “Note not found”. You can open them and ask follow-ups as usual.
+- A search box appears once either compartment holds more than 10 items. The arrow keys move through the list and between the compartments, and Esc closes the drawer; with text in the search box, the first Esc clears it.
+- An exploration opened in a secondary Obsidian window belongs to that window. It appears in the main window's drawer once that window is closed.
+- A filled handle means that there are saved explorations. It takes the accent color when an exploration of the current conversation has a new answer, and an arc turns around it while one is generating.
 
 #### Data and limits
 
-Explorations are saved automatically. After you restart Obsidian, open the note or conversation and its explorations are back as cards. Click a card to continue where you left off, with the same branch, position, drafts and popup place. Nothing is sent until you ask. An answer that was still generating shows as stopped, and you can retry it. Pins do not survive a restart.
+Explorations are saved automatically. After you restart Obsidian, open the note and its explorations are back as cards. All explorations can be opened from the [drawer](#the-drawer-conversations-and-all-explorations). Click a card to continue where you left off, with the same branch, position, drafts and popup place. Nothing is sent until you ask. An answer that was still generating shows as stopped, and you can retry it. Pins do not survive a restart.
 
 - Each exploration keeps one copy of the whole note as the model first read it, or the conversation it started from. Follow-ups use that copy even after you change the note.
-- When you rename or move a note in Obsidian, its explorations follow. When you delete a note, they stay saved but hidden, and return once a note exists at the same path again.
-- **×**, deleting the conversation an exploration started from, and **Clear all Quick Ask data** also delete the saved files. Disabling Quick Ask keeps them.
+- When you rename or move a note in Obsidian, its explorations follow. When you delete a note, or rename or move it outside Obsidian, they stay saved but no longer appear beside a note; open them from the drawer. They return to a note once one exists at the same path again.
+- **×**, **Delete exploration** in the drawer, deleting the conversation an exploration started from, and **Clear all Quick Ask data** also delete the saved files. Disabling Quick Ask keeps them.
 - Data exports and preserved copies do not include explorations. To keep an answer outside Quick Ask, export it or copy it into a note.
 - Closing a secondary Obsidian window stops the answers still generating there and moves its explorations to the tray, where you can restore them in another window.
 - If an exploration cannot be saved, Quick Ask tells you and keeps it in memory. The next change tries again.
@@ -319,7 +333,7 @@ Going back to 1.1.0, which predates these rules, has a few more limits:
 - Web search status notes and exploration branches moved into a conversation appear as ordinary questions in 1.1.0.
 - Retrying a failed or stopped 1.1.1 question is refused; send the question again instead.
 - 1.1.0 forgets settings it does not know, such as the export order, when it saves settings.
-- With [Keep the cache when changing GPT-6 effort](#keep-the-cache-when-changing-gpt-6-effort) on, a conversation where you changed the effort cannot switch models in 1.1.0; if you also switched models in it, 1.1.0 cannot open it. Installing 1.1.1 again opens it.
+- If you turned on **Keep the cache when changing GPT-6 effort** in 1.1.1 to 1.1.3, a conversation where you changed the effort there cannot switch models in 1.1.0; if you also switched models in it, 1.1.0 cannot open it. Installing 1.1.1 again opens it.
 
 Minor and major upgrades can change the conversation format. For example, the first withdrawal or role/model switch in 1.1 upgrades that conversation, and 1.0.x can no longer open it.
 
