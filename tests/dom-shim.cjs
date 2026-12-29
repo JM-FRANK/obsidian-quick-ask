@@ -107,6 +107,7 @@ function createElement(tag = 'div') {
     focus() { element.ownerDocument.activeElement = element; },
     blur() { if (element.ownerDocument.activeElement === element) element.ownerDocument.activeElement = null; },
     setSelectionRange() {},
+    matches: () => false,
     querySelector: () => null,
     querySelectorAll: () => [],
     closest: () => null,

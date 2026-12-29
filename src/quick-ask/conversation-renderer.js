@@ -44,6 +44,8 @@ function createConversationRenderer({
   // Rendered bubbles by entry, so a message that learns its turn after it was
   // painted (a just-sent question) becomes explorable without a repaint.
   const bubbles = new WeakMap();
+  // Each message's body and the end of its painting, for the session search.
+  const bodies = new WeakMap();
   const reasoningViews = new Set();
   let historyGeneration = 0;
   // Answers' usage panels, forgotten when history resets so discarded bubbles
@@ -104,6 +106,7 @@ function createConversationRenderer({
         reasoning.update(entry.reasoning, false);
       }
       const body = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-body" });
+      bodies.set(entry, { body, painted: null });
       let actions = null;
       if (entry.role === "assistant" && entry.settled !== false) {
         const text = withRefusalExplanation(entry.text, entry.refusalExplanation);
@@ -120,6 +123,7 @@ function createConversationRenderer({
         }).then(() => {
           if (generation === historyGeneration) onLayout();
         }));
+        bodies.get(entry).painted = paints.at(-1);
         renderPdfNotes(bubble, entry, { ui, translate, previewOwner: area });
         // Copy, the usage pill and the finish time share one quiet row.
         if (text || entry.usage?.total) actions = ui.createEl(bubble, "div", { cls: "scholar-quick-ask-message-actions" });
@@ -449,6 +453,9 @@ function createConversationRenderer({
   return {
     get historyGeneration() { return historyGeneration; },
     markExplorable,
+    bubbleOf: entry => bubbles.get(entry) ?? null,
+    bodyOf: entry => bodies.get(entry)?.body ?? null,
+    paintedOf: entry => bodies.get(entry)?.painted ?? null,
     renderHistoryEntries,
     resetHistory,
     refreshImages(change) { for (const card of imageCards) if (card.affectedBy(change)) card.refresh(); },

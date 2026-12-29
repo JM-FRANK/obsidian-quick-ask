@@ -199,6 +199,15 @@ In **Conversation appearance**, adjust user/assistant bubble colors, text size, 
 
 When you scroll up in a sidebar conversation, a round arrow button appears above the input. Click it to return to the latest message and follow new content again. A small dot on the button means an answer is still arriving below.
 
+#### Searching a conversation
+
+Press Ctrl+F (Cmd+F on macOS) in the sidebar to search the questions and answers of the current conversation, including older messages that are not loaded yet.
+
+- Each result shows the question you asked and the text around the match. Click one, or pick it with the arrow keys and press Enter, and the conversation goes there and highlights it.
+- From there, Enter and Shift+Enter (or F3 and Shift+F3) go to the next and previous result. Click the search box to show the results again.
+- Esc folds the results, and a second Esc closes the search. The conversation stays where it is.
+- Several words separated by spaces find the messages that hold all of them, in any order. Formulas are searched by their LaTeX source. Reasoning, tool records, quoted selections, moved explorations and an answer still being generated are not searched.
+
 #### Links to notes
 
 When an answer mentions a note or heading from your context, Quick Ask prompts the model to use a wikilink with the full path from the Vault root.

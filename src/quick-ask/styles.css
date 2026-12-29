@@ -125,6 +125,69 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-session-select.is-open > span:last-child { transform: rotate(180deg); }
 .scholar-quick-ask-view button.scholar-quick-ask-session-select.is-open { background: var(--background-modifier-hover); }
 
+/* The session search. The bar is styled by Obsidian's own find bar classes;
+   here are only its place in the sidebar and the results, which lie over the
+   conversation until one is chosen. */
+.scholar-quick-ask-find.document-search-container {
+  position: relative;
+  /* Below the header, whose drawer opens over it. */
+  z-index: 10;
+  flex: none;
+  /* The sidebar is narrower than a note, so the bar uses its whole width. */
+  margin: 0;
+}
+.scholar-quick-ask-find.document-search-container[hidden],
+.scholar-quick-ask-find-list[hidden] { display: none; }
+.scholar-quick-ask-find-list {
+  position: absolute;
+  top: calc(100% - 4px);
+  inset-inline: 8px;
+  max-height: min(60vh, 420px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+.scholar-quick-ask-find-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  /* A common word can list every turn; only those in view are laid out. */
+  content-visibility: auto;
+  contain-intrinsic-height: auto 56px;
+}
+.scholar-quick-ask-find-result.is-current { background: color-mix(in oklch, var(--interactive-accent) 9%, var(--background-primary)); }
+.scholar-quick-ask-find-result:is(:hover, .is-active) { background: var(--background-modifier-hover); }
+.scholar-quick-ask-find-title,
+.scholar-quick-ask-find-excerpt.is-question {
+  grid-column: 1;
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-medium);
+}
+.scholar-quick-ask-find-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scholar-quick-ask-find-excerpt {
+  grid-column: 1 / -1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.45;
+}
+.scholar-quick-ask-find-times { grid-column: 2; grid-row: 1; color: var(--text-faint); font-size: var(--font-ui-smaller); }
+::highlight(scholar-quick-ask-search-match) { background-color: color-mix(in srgb, var(--interactive-accent) 18%, transparent); }
+::highlight(scholar-quick-ask-search-current) { background-color: var(--highlight-background, var(--text-highlight-bg)); }
+
 .scholar-quick-ask-conversation {
   --scholar-bubble-base: color-mix(in oklch, var(--text-normal) 8%, var(--background-primary));
   flex: 1 1 auto;

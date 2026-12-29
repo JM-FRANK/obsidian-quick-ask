@@ -6,7 +6,7 @@ const { normalizeQuickAskSettings } = require("./settings");
 const { QuickAskSessionStore, parseLog, replayRecords, portableLog, isSupportedSession, isWritableSession, hasUnknownSchema } = require("./sessions");
 const { protocolFor } = require("./protocol");
 const { sourceConfig } = require("./session-format");
-const { Plugin, ItemView, SuggestModal } = require("obsidian");
+const { Plugin, ItemView, Scope, SuggestModal } = require("obsidian");
 const { QUICK_ASK_VIEW_TYPE, quickAskViewType, quickAskCommandId } = require("./view-type");
 const { createConversation } = require("./conversation");
 const { createContextTracker } = require("./tracking");
@@ -313,7 +313,7 @@ function createQuickAsk({ plugin, getSettings, loadEditorModules, observeWindowD
     if (registered) return;
     // The view module loads only while registering on desktop.
     const { createQuickAskViewClass } = require("./view");
-    const View = createQuickAskViewClass(ItemView, { viewType, getDisplayText: () => t(settings(), "view.displayName") });
+    const View = createQuickAskViewClass(ItemView, { viewType, Scope, getDisplayText: () => t(settings(), "view.displayName") });
     registeredCreator = (leaf) => new View(leaf, {
       environment,
       viewType,

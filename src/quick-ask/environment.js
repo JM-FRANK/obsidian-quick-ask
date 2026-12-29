@@ -1,4 +1,4 @@
-const { sanitizeHTMLToDom, AbstractInputSuggest, Component, Keymap, MarkdownView, MarkdownRenderer, Modal, Notice, Platform, TFile, Menu, loadMathJax, loadPdfJs, normalizePath, parseLinktext, prepareFuzzySearch, renderMatches, requestUrl, setIcon, setTooltip } = require("obsidian");
+const { sanitizeHTMLToDom, AbstractInputSuggest, Component, Keymap, MarkdownView, MarkdownRenderer, Modal, Notice, Platform, TFile, Menu, loadMathJax, loadPdfJs, normalizePath, parseLinktext, prepareFuzzySearch, prepareSimpleSearch, renderMatches, requestUrl, setIcon, setTooltip } = require("obsidian");
 const { t } = require("./i18n");
 const { createImageViewer } = require("./image-viewer");
 const { createDiagramPreview } = require("./diagram-preview");
@@ -499,9 +499,11 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
         }
         return fuzzySearch(text);
       },
-      highlightMatches(element, text, matches) {
-        renderMatches(element, text, matches);
+      highlightMatches(element, text, matches, offset = 0) {
+        renderMatches(element, text, matches, offset);
       },
+      // The host's own word matcher, for the session search.
+      textMatcher: query => prepareSimpleSearch(query),
       createFileSuggester({ input, getQuery, getPaths, onChoose, commandAvailable }) {
         let visible = false;
         let disposed = false;

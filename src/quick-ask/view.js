@@ -17,6 +17,7 @@ const { conversationFromRecords, incompleteNotice, needsIncompleteNotice, imageS
 const { switchEntries } = require("./session-switch");
 const { replayRecords, compareSessions } = require("./sessions");
 const { historyPageStart } = require("./history-window");
+const { createSessionSearchBar } = require("./session-search-view");
 const { selectionSnapshots } = require("./history-selections");
 const { explorationTitle, explorationTurnCount } = require("./selection-transfer");
 const { MIN_INPUT_HEIGHT, inputHeight, draggedInputHeight, availableInputHeight } = require("./composer-layout");
@@ -31,6 +32,9 @@ const { createPdfRows } = require("./pdf-rows");
 const { selectionPages } = require("./pdf-pages");
 const { renamePdfSelections } = require("./pdf-input");
 const { pdfSources, toolReadPages, removedPageImages } = require("./pdf-sources");
+
+// How far below the top a found passage rests, so what leads up to it shows too.
+const LEAD_IN = 130;
 
 // The Quick Ask sidebar: a real Obsidian ItemView built through the host
 // capability slices. It owns the session header, the scrollable conversation
@@ -174,6 +178,7 @@ class QuickAskView {
     this.closeChoiceMenu = null;
     this.drawer?.close({ animate: false });
     this.closeOccupancyPanel();
+    this.search?.close({ focus: false });
     this.composer?.destroy?.();
     this.mounted = false;
     openViews.delete(this);
@@ -201,6 +206,8 @@ class QuickAskView {
     this.roots.history = ui.createEl(this.roots.conversation, "div", { cls: "scholar-quick-ask-history" });
     this.roots.history.addEventListener('quick-ask-render-layout', () => this.historyLayoutChanged());
     this.roots.live = ui.createEl(this.roots.conversation, "div", { cls: "scholar-quick-ask-live" });
+    this.search?.close({ focus: false });
+    this.search = null;
     this.mountJumpButton();
     this.mountScrollFollow();
     this.mountHeader();
@@ -314,6 +321,62 @@ class QuickAskView {
     });
     if (this.scrollFollow.following) this.scrollToBottom();
     this.roots.jump.classList.toggle("is-running", stream?.status === "running");
+    if (!appendOnly || rendered.length !== this.messages.length) this.search?.refresh();
+  }
+
+  // The bar is made when it is first wanted.
+  openSearch() {
+    const { container, conversation } = this.roots;
+    this.search ??= createSessionSearchBar({
+      parent: container, before: conversation, ui: this.ui,
+      translate: (key, values) => this.t(this.getSettings(), key, values),
+      messages: () => this.messages,
+      bodyOf: entry => this.conversationRenderer.bodyOf(entry),
+      reveal: (entry, passage) => { void this.revealMessage(entry, passage); },
+      // What was found stays in view, held like any other reading position.
+      release: () => { if (this.historyAnchor?.place) this.captureHistoryAnchor(); },
+      onClose: ({ focus }) => {
+        for (const key of this.searchKeys) this.scope.unregister(key);
+        this.searchKeys = [];
+        if (focus) this.composer?.focus?.();
+      },
+    });
+    if (!this.search.open) this.takeSearchKeys();
+    this.search.show();
+  }
+
+  // The keys that step through the matches in a note. The view takes them from
+  // the host's own commands, so only while the bar is open.
+  takeSearchKeys() {
+    const take = (modifiers, key, direction) => this.scope.register(modifiers, key, () => { this.search.step(direction); return false; });
+    this.searchKeys = this.scope ? [take([], "F3", 1), take(["Mod"], "G", 1), take(["Shift"], "F3", -1), take(["Mod", "Shift"], "G", -1)] : [];
+  }
+
+  // Shows a message the search found, loading the history up to it. The place
+  // `passage` finds in its body is held while the content around it settles,
+  // until the reader scrolls.
+  async revealMessage(entry, passage) {
+    const index = this.messages.indexOf(entry);
+    if (index < 0 || !this.mounted || this.loadingSessions) return;
+    this.scrollFollow.pause();
+    let start = this.historyStart;
+    while (start > index) start = historyPageStart(this.messages, start);
+    if (start < this.historyStart) this.mountEarlierHistory(start);
+    const renderer = this.conversationRenderer;
+    const bubble = renderer.bubbleOf(entry), body = renderer.bodyOf(entry);
+    if (!bubble) return;
+    const element = Array.from(this.roots.history.children).find(child => child.contains(bubble));
+    let painted = !renderer.paintedOf(entry);
+    const anchor = this.historyAnchor = { element, offset: Math.min(this.roots.conversation.clientHeight / 3, LEAD_IN), place: () => {
+      const range = painted ? passage(body) : null;
+      // A match inside something folded has no box of its own.
+      return range?.getClientRects().length ? range : bubble;
+    } };
+    this.roots.conversation.classList.add("is-history-anchored");
+    this.historyLayoutChanged();
+    await renderer.paintedOf(entry);
+    painted = true;
+    if (this.mounted && this.historyAnchor === anchor) this.historyLayoutChanged();
   }
 
   resetHistoryWindow() {
@@ -339,9 +402,10 @@ class QuickAskView {
     const area = this.roots.conversation;
     const anchor = this.historyAnchor;
     if (anchor && !this.scrollFollow.following && this.roots.history.contains(anchor.element)) {
-      const offset = anchor.element.getBoundingClientRect().top - area.getBoundingClientRect().top;
+      const offset = (anchor.place?.() ?? anchor.element).getBoundingClientRect().top - area.getBoundingClientRect().top;
       area.scrollTop += offset - anchor.offset;
       this.scrollFollow.positioned(area.scrollTop);
+      anchor.heldAt = area.scrollTop;
     }
     this.scheduleFollow();
   }
@@ -362,11 +426,20 @@ class QuickAskView {
     const generation = this.conversationRenderer.historyGeneration;
     this.historyLoading = true;
     this.scrollFollow.pause();
-    this.captureHistoryAnchor();
+    const paints = this.mountEarlierHistory(historyPageStart(this.messages, this.historyStart));
+    await Promise.allSettled(paints);
+    if (generation !== this.conversationRenderer.historyGeneration) return;
+    this.historyLoading = false;
+    this.historyLayoutChanged();
+    this.scheduleEarlierHistory();
+  }
+
+  // Adds the messages from `start` above the ones on show, which stay in place.
+  mountEarlierHistory(start) {
+    if (!this.historyAnchor?.place) this.captureHistoryAnchor();
     const area = this.roots.history;
     const first = area.firstChild;
     const previousLast = area.lastChild;
-    const start = historyPageStart(this.messages, this.historyStart);
     const paints = this.conversationRenderer.renderHistoryEntries(area, this.messages.slice(start, this.historyStart));
     // The host createEl adapter owns resource lifecycles. Move only the newly
     // created nodes before the existing history; keep every old node intact.
@@ -375,11 +448,7 @@ class QuickAskView {
     for (const node of added) area.insertBefore(node, first);
     this.historyStart = start;
     this.historyLayoutChanged();
-    await Promise.allSettled(paints);
-    if (generation !== this.conversationRenderer.historyGeneration) return;
-    this.historyLoading = false;
-    this.historyLayoutChanged();
-    this.scheduleEarlierHistory();
+    return paints;
   }
 
   // A calm line above the locked input: what to update to, not internal
@@ -442,7 +511,9 @@ class QuickAskView {
     this.scrollFollow.submit();
     area.addEventListener("scroll", () => {
       this.scrollFollow.scroll({ top: area.scrollTop, height: area.scrollHeight, viewport: area.clientHeight });
-      if (this.historyAnchor && !this.scrollFollow.following) this.captureHistoryAnchor();
+      // A found passage is held until the reader scrolls away from it.
+      const held = this.historyAnchor?.place && this.historyAnchor.heldAt === area.scrollTop;
+      if (this.historyAnchor && !held && !this.scrollFollow.following) this.captureHistoryAnchor();
       this.refreshJumpButton();
       this.scheduleEarlierHistory();
     }, { passive: true });
@@ -1720,6 +1791,8 @@ class QuickAskView {
     // This view's send of this session, which may end while the log is read.
     const sending = this.sendReservations?.get(id);
     this.roots.searchStatus?.remove(); this.roots.searchStatus = null;
+    if (id !== this.searchedSessionId) this.search?.close({ focus: false });
+    this.searchedSessionId = id;
     this.lastSubmission = null;
     this.conversationRenderer.settleReasoning(false);
     this.cancelConversationPaint();
@@ -2255,7 +2328,7 @@ function followPdfRename({ drafts, views, trackerFor }, from, to) {
 
 // Obsidian calls getViewType() during super(leaf). Keep host-facing metadata
 // in the class closure, where it exists before any instance/controller fields.
-function createQuickAskViewClass(ItemView, { viewType = QUICK_ASK_VIEW_TYPE, getDisplayText = () => "Quick Ask" } = {}) {
+function createQuickAskViewClass(ItemView, { viewType = QUICK_ASK_VIEW_TYPE, getDisplayText = () => "Quick Ask", Scope = null } = {}) {
   // Quick Ask runs in one panel. Panels share the session list and drafts,
   // and two panels on one session would overwrite each other's sends, drafts
   // and loads, so a second panel (a split of the tab, say) closes and the
@@ -2267,6 +2340,15 @@ function createQuickAskViewClass(ItemView, { viewType = QUICK_ASK_VIEW_TYPE, get
       this.contentEl.addClass("scholar-quick-ask-view");
       this.controller = new QuickAskView(leaf, { ...options, viewType });
       this.controller.contentEl = this.contentEl;
+      if (Scope) {
+        // Like the find command of a note, and only while this view is active.
+        this.scope = this.controller.scope = new Scope(this.app.scope);
+        this.scope.register(["Mod"], "f", () => {
+          if (!this.opened || !this.controller.mounted) return undefined;
+          this.controller.openSearch();
+          return false;
+        });
+      }
     }
     getViewType() { return viewType; }
     getDisplayText() { return getDisplayText(); }
