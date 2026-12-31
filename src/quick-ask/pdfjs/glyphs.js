@@ -1,7 +1,6 @@
 // PDF coordinates (bp), in painting order. Keep rotated glyphs in the
 // page index even though they cannot participate in horizontal formulas.
 const IDENTITY = [1, 0, 0, 1, 0, 0];
-const MATH = /^(CM(MI|SY|EX|BSY|MIB|R|BX|B|SL)\d|MSAM|MSBM|EUFM|EUSM|RSFS|BBOLD|PazoMath|FdSymbol|mwb_cm|LMMath|LMRoman)/i;
 
 function multiply([a, b, c, d, x, y], [e, f, g, h, u, v]) {
   return [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h,
@@ -71,9 +70,9 @@ function pathRules(rules, state, path, stroke) {
   finish();
 }
 
-function showText(glyphs, state, items) {
+function showText(glyphs, state, items, normalizeUnicode) {
   const [a, b, c, d, x, y] = multiply(state.matrix, state.text);
-  const { font, name, math, size, scale } = state;
+  const { font, name, size, scale } = state;
   const fontScale = font?.fontMatrix?.[0] ?? 0.001;
   const height = round(Math.abs(size) * Math.hypot(c, d));
   const horizontal = Math.hypot(a, b);
@@ -92,7 +91,9 @@ function showText(glyphs, state, items) {
     // CMSY slot 32 can have isSpace set even when its Unicode is an arrow.
     if (!item.isSpace || !/^\s*$/.test(char)) {
       glyphs.push({
-        index: glyphs.length, code: item.originalCharCode ?? -1, char, font: name, fontId: state.fontId, math,
+        index: glyphs.length, code: item.originalCharCode ?? -1, char, font: name, fontId: state.fontId,
+        // Match the text layer by its normalized spelling, decode the original character.
+        text: char && normalizeUnicode(char),
         size: height, x: round(a * tx + c * ty + x), y: round(b * tx + d * ty + y),
         width: round(width * scale * horizontal), rotated,
         type3: font?.isType3Font || font?.type === "Type3",
@@ -104,7 +105,7 @@ function showText(glyphs, state, items) {
   state.x += advance * scale;
 }
 
-function pdfMathPage({ fnArray, argsArray }, getFont, ops) {
+function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) {
   const glyphs = [];
   const rules = [];
   const stack = [];
@@ -112,7 +113,7 @@ function pdfMathPage({ fnArray, argsArray }, getFont, ops) {
     ops.eoFillStroke, ops.closeFillStroke, ops.closeEOFillStroke]);
   let state = {
     matrix: IDENTITY, text: IDENTITY, x: 0, y: 0, lineX: 0, lineY: 0,
-    name: "", font: null, math: false, size: 0, charSpacing: 0, wordSpacing: 0,
+    name: "", font: null, size: 0, charSpacing: 0, wordSpacing: 0,
     scale: 1, leading: 0, rise: 0, lineWidth: 1,
   };
   function move(x, y) {
@@ -123,7 +124,6 @@ function pdfMathPage({ fnArray, argsArray }, getFont, ops) {
     state.fontId = id;
     state.font = getFont(id);
     state.name = (state.font?.name ?? "").replace(/^[A-Z]{6}\+/, "");
-    state.math = MATH.test(state.name);
     state.size = size;
   }
   for (let i = 0; i < fnArray.length; i++) {
@@ -163,7 +163,7 @@ function pdfMathPage({ fnArray, argsArray }, getFont, ops) {
       case ops.setHScale: state.scale = args[0] / 100; break;
       case ops.setTextRise: state.rise = args[0]; break;
       case ops.setLineWidth: state.lineWidth = args[0]; break;
-      case ops.showText: showText(glyphs, state, args[0]); break;
+      case ops.showText: showText(glyphs, state, args[0], normalizeUnicode); break;
       case ops.paintSolidColorImageMask: {
         const [a, , , d, x, y] = state.matrix;
         addRule(rules, Math.min(x, x + a), Math.min(y, y + d), Math.max(x, x + a), Math.max(y, y + d));
@@ -179,4 +179,4 @@ function pdfMathPage({ fnArray, argsArray }, getFont, ops) {
   return { glyphs, rules };
 }
 
-module.exports = { pdfMathPage, MATH };
+module.exports = { glyphsAndRules, multiply };

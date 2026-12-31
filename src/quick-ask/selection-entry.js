@@ -6,11 +6,9 @@ const { createExplorationTray } = require("./selection-tray");
 const { createSidebarDrawer } = require("./sidebar-drawer");
 const { explorationTitle } = require("./selection-transfer");
 const { labelWithHiddenText } = require("./hidden-label");
+const { selectionContext } = require("./selection-position");
 
 const CASCADE = 28;
-// Rendered characters kept on each side of a sidebar selection, so the model
-// can tell repeated words apart.
-const SIDEBAR_CONTEXT = 80;
 
 function asElement(node) {
   return node?.nodeType === 1 ? node : node?.parentElement;
@@ -118,7 +116,7 @@ function registerSelectionExploration(owner, {
       const after = doc.createRange();
       after.selectNodeContents(body);
       after.setStart(range.endContainer, range.endOffset);
-      return { before: before.toString().slice(-SIDEBAR_CONTEXT), after: after.toString().slice(0, SIDEBAR_CONTEXT) };
+      return selectionContext(before.toString(), after.toString());
     } catch {
       return { before: "", after: "" };
     }

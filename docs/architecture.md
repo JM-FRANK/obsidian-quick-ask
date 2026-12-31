@@ -38,11 +38,13 @@ flowchart TD
 
 **Images.** `image-files.js` reads, stores and finds image files, and `image-resize.js` shrinks the few that are too large. `image-selection.js` decides which images each request carries and which are replaced by text ([ADR 0029](adr/0029-retain-sent-images-by-reference-and-hash.md)). `image-cleanup.js` removes stored images with their last conversation or draft.
 
+**PDF files.** `pdf-files.js` prepares the text and images of a PDF for a question. On each text page, `pdf-layout.js` finds formulas, tables and figures with a bundled recognition model, and `pdf-regions.js` puts placeholders for them into the text. `pdf-references.js` leaves out the reference list. `pdf-attachments.js` runs this in the background for the PDFs and selections waiting above the input. Only `pdfjs/` calls pdf.js, which comes with Obsidian, or knows how its viewer lays out selectable text. The other modules get plain data from it, so a new pdf.js version is handled there.
+
 **Context tracker.** `tracking.js` owns the files and selections a user adds. It decides what the next question carries: a whole file the first time, a filtered diff after an edit, or a reference.
 
 **Prompt renderer.** `prompt-renderer.js` turns those additions into the `<quick_ask_context>` envelope and assembles the fixed instructions. Each turn records the renderer version it used.
 
-**Tools.** `tool-loop.js` executes the calls a model makes in one batch. `tool.js` implements the read-only `get-full-file` and `get-image` tools against session allowlists, and `pdf-tools.js` implements `read-pdf-pages` and `search-pdf`. All of them run through one queue shared by all sessions ([ADR 0021](adr/0021-share-tool-concurrency-without-per-question-call-limits.md)). Web search policy starts in `web-search.js`.
+**Tools.** `tool-loop.js` executes the calls a model makes in one batch. `tool.js` implements the read-only `read-text-file` and `get-image` tools against session allowlists, and `pdf-tools.js` implements `read-pdf-pages`, `read-pdf-region` and `search-pdf`. All of them run through one queue shared by all sessions ([ADR 0021](adr/0021-share-tool-concurrency-without-per-question-call-limits.md)). Web search policy starts in `web-search.js`.
 
 **Protocol and transport.** `protocol.js` holds one descriptor per request protocol: Responses, Chat Completions and Anthropic Messages. Each descriptor supplies message shapes, the request body, tool shapes and capability flags ([ADR 0016](adr/0016-support-chat-completions-by-explicit-selection.md), [ADR 0030](adr/0030-speak-anthropic-messages-natively.md)). A session can use any of them in turn; `session-editing.js` converts earlier history into the shapes of the protocol in use ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). `transport.js` runs one attempt: it sends the request, parses the stream, classifies failures and applies the retry policy. Protocol-specific wire adapters such as `anthropic-messages.js` plug into this shared transport. `provider-compat.js` is the one table of provider differences: which official endpoints and models support what, and how each provider reports usage.
 
@@ -87,7 +89,7 @@ These hold across the codebase. A change that breaks one usually needs a decisio
 - **The user chooses the protocol.** A session changes protocol only when the user selects a connection that uses another one while the session is idle ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). No request probes for another protocol or switches after an error.
 - **A switch drops nothing silently.** What another connection cannot receive is fixed by rule. If a turn cannot be converted, the switch is refused and nothing changes.
 - **Display data never drives requests.** Presentation steps, tool activity, usage pills and history windows are read only by the view. Replay, permissions and accounting use the canonical items and records.
-- **Tools are read-only and allowlisted.** `get-full-file` reads only files the user sent in this session, including the source note of a moved exploration, and `get-image` reads only images the session has authorized ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)). `read-pdf-pages` and `search-pdf` reach only PDFs added to this session. None of them can list, search or modify the Vault.
+- **Tools are read-only and allowlisted.** `read-text-file` reads only files the user sent in this session, including the source note of a moved exploration, and `get-image` reads only images the session has authorized ([ADR 0020](adr/0020-retrieve-sent-images-on-explicit-tool-calls.md)). `read-pdf-pages`, `read-pdf-region` and `search-pdf` reach only PDFs added to this session. None of them can list, search or modify the Vault.
 - **A PDF search cannot block Obsidian.** `search-pdf` matches the model's regular expression in a separate worker, which is stopped after two seconds or when the user stops the answer.
 - **Core modules stay host-free.** New behavior that needs Obsidian goes through a capability slice in `environment.js`.
 
@@ -105,6 +107,7 @@ Start from the area you are changing. The modules listed are entry points; each 
 | Session storage, replay and editing | `sessions.js`, `session-format.js`, `history-replay.js`, `session-editing.js` |
 | Context: tracked files, selections, the envelope and instructions | `tracking.js`, `prompt-renderer.js` |
 | Compaction, token estimates and usage | `conversation-compaction.js`, `compaction.js`, `tokens.js` |
+| PDF files: reading, recognition, page images and tools | `pdf-files.js`, `pdf-attachments.js`, `pdf-tools.js`, `pdfjs/index.js` |
 | Tools and web search | `tool.js`, `tool-loop.js`, `web-search.js` |
 | Connections, roles and settings | `settings.js`, `provider-profiles.js` |
 | Selection exploration | `selection-entry.js`, `selection-exploration.js` |

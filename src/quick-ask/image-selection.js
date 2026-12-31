@@ -1,6 +1,6 @@
 const { imageError, encodedSize, REQUEST_IMAGE_BYTES } = require('./images');
 const { imageRef, imageTarget } = require('./session-format');
-const { pageImageKey } = require('./pdf-input');
+const { pageImageKey, orderedPdfs, pdfImages, DEFAULT_REGIONS } = require('./pdf-input');
 
 const MAX_COUNT = 100;
 function fits(images) {
@@ -9,13 +9,11 @@ function fits(images) {
 
 // A turn owns all transient bytes. Explicit new tool calls read the current
 // file, while replay of each accepted result reuses that call's exact bytes.
-function createImageTurn(turnId, attachments = [], pages = []) {
+function createImageTurn(turnId, attachments = []) {
   const current = new Map(), reads = new Map();
-  for (const image of pages) {
-    current.set(pageImageKey(image), image);
-    reads.set(image.storedPath, image);
-  }
-  if (!fits([...attachments, ...current.values()])) throw imageError('IMAGE_TOTAL');
+  let automatic = 0;
+  let previousCall = Promise.resolve();
+  if (!fits(attachments)) throw imageError('IMAGE_TOTAL');
   for (const [index, image] of attachments.entries()) {
     current.set(imageTarget(turnId, null, index), image);
     reads.set(image.path, image);
@@ -23,6 +21,55 @@ function createImageTurn(turnId, attachments = [], pages = []) {
   }
   return {
     current, reads,
+    selectPdfs(pdfs, includeImages, active) {
+      const ordered = orderedPdfs(pdfs, includeImages);
+      // Reserve mandatory images across all PDFs before walking text pages.
+      const required = ordered.map(pdf => ({ ...pdf, pages: pdf.pages.filter(page => page.kind === 'image') }));
+      if (!this.acceptPages(pdfImages(required))) throw imageError('IMAGE_TOTAL');
+      for (const pdf of ordered) for (const page of pdf.pages) {
+        if (page.kind !== 'text' || !page.images) continue;
+        page.images = page.images.filter(({ image }) => this.acceptRegion(image, false, active));
+        if (!page.images.length) delete page.images;
+      }
+      return ordered;
+    },
+    // Register in provider order before any parallel reads. Await ready before
+    // allocating images and always finish, including cancelled or failed calls.
+    queueRegionCall() {
+      const ready = previousCall;
+      let finish;
+      const done = new Promise(resolve => { finish = resolve; });
+      previousCall = ready.then(() => done);
+      return { ready, finish };
+    },
+    regionSlots(explicit = false) {
+      // Plan a whole page before rendering. WebP sizes are checked on acceptance.
+      const count = MAX_COUNT - current.size;
+      if (!count || (!explicit && automatic === DEFAULT_REGIONS)) return 0;
+      const bytes = [...current.values()].reduce((left, image) => left - encodedSize(image), REQUEST_IMAGE_BYTES);
+      return Math.min(count, explicit ? count : DEFAULT_REGIONS - automatic, Math.floor(bytes / 4));
+    },
+    acceptRegion(image, explicit = false, active) {
+      const key = pageImageKey(image);
+      if (current.has(key)) return true;
+      if (active?.has(key)) return this.acceptPages([{ image }]);
+      if (!this.regionSlots(explicit) || !this.acceptPages([{ image }])) return false;
+      if (!explicit) automatic++;
+      return true;
+    },
+    // Only PDF reads use page keys. Other tools can finish while a PDF
+    // is rendering, and a PDF rollback must leave their entries alone.
+    pdfCheckpoint() {
+      const keys = new Set(current.keys()), count = automatic;
+      return () => {
+        automatic = count;
+        for (const [key, image] of current) {
+          if (keys.has(key) || key !== pageImageKey(image)) continue;
+          current.delete(key);
+          if (this.reads.get(image.storedPath) === image) this.reads.delete(image.storedPath);
+        }
+      };
+    },
     acceptPages(pages) {
       const added = new Map(pages.map(({ image }) => [pageImageKey(image), image]));
       if (!fits([...new Map([...current, ...added]).values()])) return false;
@@ -58,16 +105,22 @@ const PDF_OMITTED = {
   changed: 'has changed since it was sent. Call read-pdf-pages to view it again.',
   limit: 'was removed to stay within the request size limit. Call read-pdf-pages to view it again.',
 };
+const REGION_OMITTED = Object.fromEntries(Object.entries(PDF_OMITTED).map(([reason, text]) =>
+  [reason, text.replace('read-pdf-pages', 'read-pdf-region with this region ID')]));
+const LEGACY_REGION_LIMIT = 'was removed to stay within the request size limit. Call read-pdf-region to view it again.';
 function omitted({ path, reference }, reason) {
+  if (/-r\d+$/.test(reference)) return `[Image omitted: region ${reference} ${REGION_OMITTED[reason]}]`;
   if (reference) return `[Image omitted: ${reference} ${PDF_OMITTED[reason]}]`;
   return `[Image omitted: "${path}" ${OMITTED[reason]}]`;
 }
 // A PDF page image dropped for the request limit, as recorded.
-const isPdfLimitOmission = placeholder => placeholder.endsWith(` ${PDF_OMITTED.limit}]`);
+const isPdfLimitOmission = placeholder => placeholder.endsWith(` ${PDF_OMITTED.limit}]`)
+  || placeholder.endsWith(` ${LEGACY_REGION_LIMIT}]`) || placeholder.endsWith(` ${REGION_OMITTED.limit}]`);
 // The recorded text is the only durable form of the reason.
 function omissionReason(placeholder) {
+  if (isPdfLimitOmission(placeholder)) return 'limit';
   return Object.keys(OMITTED).find(reason => placeholder.endsWith(` ${OMITTED[reason]}]`)
-    || placeholder.endsWith(` ${PDF_OMITTED[reason]}]`)) ?? 'missing';
+    || placeholder.endsWith(` ${PDF_OMITTED[reason]}]`) || placeholder.endsWith(` ${REGION_OMITTED[reason]}]`)) ?? 'missing';
 }
 
 async function resolve(slot, source, current, reads) {

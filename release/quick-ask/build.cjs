@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
-const { quickAskDependencies, composerModule, bundledPackageDirectories } = require('../../scripts/quick-ask-runtime.cjs')(root);
+const { quickAskDependencies, layoutModule, composerModule, bundledPackageDirectories } = require('../../scripts/quick-ask-runtime.cjs')(root, 'src/');
 const projectLicense = fs.readFileSync(path.join(__dirname, "LICENSE"), "utf8");
 const projectNotice = fs.readFileSync(path.join(__dirname, "NOTICE"), "utf8");
 const notices = require("./build-notices.cjs")(bundledPackageDirectories);
@@ -15,8 +15,9 @@ const releaseTag = releaseTagFor(manifestVersion, process.env.QUICK_ASK_RELEASE_
 const changelog = fs.readFileSync(path.join(__dirname, 'CHANGELOG.md'), 'utf8');
 // Composer state is already compiled into the owned editor bundle. Including
 // its raw factory duplicates it and exposes imports the outer loader cannot use.
-const names = fs.readdirSync(path.join(root, 'src/quick-ask')).filter(name => name.endsWith('.js') && !['composer-view.js', 'composer-state.js'].includes(name))
-  .sort().map(name => `src/quick-ask/${name}`);
+const names = fs.readdirSync(path.join(root, 'src/quick-ask'), { recursive: true })
+  .filter(name => name.endsWith('.js') && !['composer-view.js', 'composer-state.js'].includes(name))
+  .sort().map(name => `src/quick-ask/${name.replaceAll(path.sep, '/')}`);
 names.push('src/window-events.js', 'release/quick-ask/settings-store.js', 'release/quick-ask/release-notes-ui.js', 'release/quick-ask/main.js');
 const factories = names.map(name => {
   const source = fs.readFileSync(path.join(root, name), 'utf8');
@@ -33,7 +34,7 @@ const factories = names.map(name => {
   return `${JSON.stringify(name.slice(0, -3))}: function(module, exports, require) {\n${mapped}\n}`;
 }).join(',\n');
 const main = (projectNotice + "\n" + projectLicense + "\n" + notices).split("\n").map(line => ("// " + line).trimEnd()).join("\n") + "\n" + `// Generated from the Scholar Workbench Quick Ask sources.\nmodule.exports = (() => {\n` +
-`const factories = {${factories},\n${composerModule.replace('"./quick-ask/composer-view"', '"src/quick-ask/composer-view"')},\n${quickAskDependencies}};\n` +
+`const factories = {${factories},\n${composerModule},\n${layoutModule},\n${quickAskDependencies}};\n` +
 `const cache = Object.create(null);\nfunction load(id) {\n` +
 `if (id === 'obsidian' || id.startsWith('@codemirror/')) return require(id);\n` +
 `if (!Object.hasOwn(factories, id)) throw new Error('Unknown Quick Ask module: ' + id);\n` +

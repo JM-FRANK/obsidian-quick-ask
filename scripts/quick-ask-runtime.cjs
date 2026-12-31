@@ -1,6 +1,6 @@
 const path = require("node:path");
 const esbuild = require("esbuild");
-module.exports = function quickAskRuntime(root) {
+module.exports = function quickAskRuntime(root, prefix = "./") {
 const bundledPackageDirectories = new Set();
 function bundle(options) {
   // Compact generated dependency code without renaming functions/classes or
@@ -48,7 +48,15 @@ const composerRuntime = bundle({
   entryPoints: [path.join(root, "src/quick-ask/composer-view.js")],
   bundle: true, write: false, format: "cjs", platform: "browser", target: "es2022",
 }).outputFiles[0].text.replace(/[ \t]+$/gm, "");
-const composerModule = `"./quick-ask/composer-view": function(module, exports, require) {\n${composerRuntime}\n}`;
+const composerModule = `"${prefix}quick-ask/composer-view": function(module, exports, require) {\n${composerRuntime}\n}`;
 
-return { quickAskDependencies, composerModule, bundledPackageDirectories: [...bundledPackageDirectories].sort() };
+// Keep the pinned ESM in its own lazy factory. Only the module format changes.
+const layout = "quick-ask/pdf-layout-008/index.mjs";
+const layoutRuntime = bundle({
+  entryPoints: [path.join(root, "src", layout)],
+  bundle: true, write: false, format: "cjs", platform: "browser", target: "es2022",
+}).outputFiles[0].text;
+const layoutModule = `"${prefix}${layout}": function(module, exports, require) {\n${layoutRuntime}\n}`;
+
+return { quickAskDependencies, layoutModule, composerModule, bundledPackageDirectories: [...bundledPackageDirectories].sort() };
 };

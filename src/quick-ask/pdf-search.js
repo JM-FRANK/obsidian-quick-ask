@@ -1,6 +1,15 @@
-// This function is serialized into a standalone worker. Keep all dependencies local.
-function matchPdfPages({ pages, pattern }) {
-  const regex = new RegExp(pattern, 'gimu');
+// Serialize both functions into the worker. Unicode mode rejects escapes of
+// characters that need none, such as `\,` or `\-`. Write those as code points,
+// which also keeps a hyphen from becoming a range inside a character class.
+// Letters and digits stay: an unknown one is a real error.
+function compilePdfPattern(pattern) {
+  const source = pattern.replace(/^\(\?i\)/, '').replace(/\\(.)/gsu, (escape, ch) =>
+    /[a-z\d^$\\.*+?()[\]{}|/]/i.test(ch) ? escape : '\\u{' + ch.codePointAt(0).toString(16) + '}');
+  return new RegExp(source, 'gimu');
+}
+
+function matchPdfPages({ pages, pattern }, compile = compilePdfPattern) {
+  const regex = compile(pattern);
   const terms = new Map(), found = [];
   for (const { number, text } of pages) {
     const hits = [];
@@ -40,7 +49,7 @@ function matchPdfPages({ pages, pattern }) {
   return { matches, lines };
 }
 
-const workerSource = `self.onmessage = ({ data }) => self.postMessage((${matchPdfPages})(data));`;
+const workerSource = `self.onmessage = ({ data }) => self.postMessage((${matchPdfPages})(data, ${compilePdfPattern}));`;
 
 async function runPdfSearch(createWorker, data, signal) {
   signal?.throwIfAborted();
@@ -67,4 +76,4 @@ async function runPdfSearch(createWorker, data, signal) {
   }
 }
 
-module.exports = { matchPdfPages, runPdfSearch };
+module.exports = { compilePdfPattern, matchPdfPages, runPdfSearch };

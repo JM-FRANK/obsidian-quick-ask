@@ -41,7 +41,7 @@ You type `[[` to add `Papers/Smith 2024.md` and ask a question.
 
 **Sent:** the instructions, the tool definitions, and three user messages: a short search state message, a `<quick_ask_context>` envelope holding the complete paper with numbered lines, and your question.
 
-**Stored:** the question, the envelope exactly as sent, and the paper's text as the baseline for tracking changes. From now on the paper is a tracked file, and the model may read it again with the `get-full-file` tool.
+**Stored:** the question, the envelope exactly as sent, and the paper's text as the baseline for tracking changes. From now on the paper is a tracked file, and the model may read it again with the `read-text-file` tool.
 
 Most of the input is the paper. Turn usage shows roughly its size plus the instructions.
 
@@ -65,7 +65,7 @@ The earlier full text stays in history, so the prefix is preserved. The diff add
 
 ### 4. The model reads the file
 
-If the model is unsure about the current text, it can call `get-full-file`. Quick Ask returns the current file with numbered lines.
+If the model is unsure about the current text, it can call `read-text-file`. Quick Ask returns the current file with numbered lines.
 
 **Stored:** the call and its result, as part of the turn. The file's baseline moves to the text the model just read.
 
@@ -90,11 +90,11 @@ As the conversation grows, occupancy rises. When the next request, including you
 Compaction replaces an older part of the history with a shorter checkpoint and keeps the most recent part as it is. It uses one of two methods:
 
 - **A written summary.** Quick Ask asks the model to summarize the older part. The summary request repeats the instructions, tools and leading history of a normal request, so it can read the cached prefix. Chat Completions and Anthropic Messages connections always use this method, and so do official endpoints where provider compaction would not help. OpenAI's compaction endpoint, for example, keeps user messages verbatim, while Quick Ask sends file text in user messages, so its checkpoint would barely shrink the history.
-- **Provider compaction.** If the older part contains images, Quick Ask requests a written summary directly. Otherwise, other Responses endpoints are first asked for a checkpoint from their compaction endpoint. The checkpoint is opaque, and only the same connection can use it. If the endpoint does not support compaction, or the checkpoint is not smaller than what it replaces, Quick Ask writes a summary instead.
+- **Provider compaction.** If the older part contains images or PDFs, Quick Ask requests a written summary directly. Otherwise, other Responses endpoints are first asked for a checkpoint from their compaction endpoint. The checkpoint is opaque, and only the same connection can use it. If the endpoint does not support compaction, or the checkpoint is not smaller than what it replaces, Quick Ask writes a summary instead.
 
 **Stored:** the checkpoint and the compaction's usage. The original history stays in the log.
 
-**Sent afterwards:** references to the tracked files (paths only), the checkpoint, then the retained recent history and the new turn. The model can still read any tracked file in full with `get-full-file`.
+**Sent afterwards:** references to the tracked files (paths only), the checkpoint, then the retained recent history and the new turn. The model can still read any tracked file in full with `read-text-file`.
 
 Compaction resets the prefix. The first request afterwards starts a new prefix, so expect little cached input on that request. The compaction request itself appears in the session total.
 
@@ -102,7 +102,7 @@ Compaction resets the prefix. The first request afterwards starts a new prefix, 
 
 A provider can reuse cached input only up to the first difference between two requests. Quick Ask keeps the beginning of the request stable where it can:
 
-- **Instructions** depend only on the session's role and the prompt renderer version. They contain no dates or other changing values.
+- **Instructions** depend only on the session's role, the prompt renderer version and whether the model supports images. They contain no dates or other changing values.
 - **The tool list** stays the same when you turn web search on or off for a search service the plugin runs (DuckDuckGo or a dedicated API, or provider search in independent mode). The switch is sent as a `<web_search enabled="…">` message added to the history instead ([ADR 0017](adr/0017-snapshot-request-reasoning-and-search-controls.md)).
 - **History items** are rebuilt from the log the same way every time, whether the conversation stayed open or was reopened. Edits to tracked files add diffs at the end instead of rewriting earlier content.
 - **Summary requests** for compaction repeat the beginning of a normal request and keep the last request-level reasoning effort.
@@ -152,4 +152,4 @@ The context window is a setting for each model; the [user guide](user-guide.md#m
 
 **Does compaction delete my history?** No. The full history stays in the local log and in exports. Only what is sent to the model changes.
 
-**Does Quick Ask send my whole Vault?** No. It sends only the files and selections you add, later diffs of those files, and files the model reads with `get-full-file`, which only reads files already added to the conversation.
+**Does Quick Ask send my whole Vault?** No. It sends only the files and selections you add, later diffs of those files, and files the model reads with `read-text-file`, which only reads files already added to the conversation.

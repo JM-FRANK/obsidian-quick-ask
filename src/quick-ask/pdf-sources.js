@@ -10,7 +10,7 @@ const { isPdfLimitOmission } = require('./image-selection');
 function pdfSources(pdfs = []) {
   const sources = new Map();
   for (const { path, content, pages } of pdfs) {
-    if (content === 'outline') continue;
+    if (content === 'outline' || content === 'region') continue;
     const source = sources.get(path) ?? { path, full: false, pages: [] };
     const sent = pages.filter(page => page.images?.length !== 0);
     source.full ||= content === 'full' && sent.length === pages.length;

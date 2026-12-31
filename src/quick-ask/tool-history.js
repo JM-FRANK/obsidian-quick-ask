@@ -2,10 +2,11 @@ const { imagePaths } = require('./images');
 const { isToolOutput, toolOutputId, callsFromItem } = require('./protocol');
 const { responsesFunctionCallsFrom } = require('./transport');
 const { normalizeSources } = require('./web-search');
+const { FILE_NOT_FOUND, FILE_READ_FAILED, CONTEXT_SPACE_EXHAUSTED } = require('./tool');
 
 // Model-facing recovery result. The UI uses its existing interrupted label.
 const UNKNOWN_OUTCOME = 'Tool outcome unknown (TOOL_OUTCOME_UNKNOWN). Call the tool again if needed.';
-const TOOL_NAMES = new Set(require('./tool-loop').TOOL_NAMES);
+const TOOL_NAMES = new Set(['get-full-file', ...require('./tool-loop').TOOL_NAMES]);
 const bounded = value => typeof value === 'string' ? value.slice(0, 2000) : '';
 const sourceSummary = rows => normalizeSources(rows).map(({ url, title }) => ({ url, title }));
 function displaySummary(value = {}) {
@@ -16,6 +17,9 @@ function displaySummary(value = {}) {
       .map(key => [key, value[key].filter(n => Number.isSafeInteger(n) && n > 0)])),
     ...(Number.isSafeInteger(value?.matches) && value.matches >= 0 && { matches: value.matches }),
     ...(Number.isSafeInteger(value?.skipped) && value.skipped >= 0 && { skipped: value.skipped }),
+    ...(Number.isSafeInteger(value?.page) && value.page > 0 && { page: value.page }),
+    ...Object.fromEntries(['region', 'type'].filter(key => typeof value?.[key] === 'string').map(key => [key, bounded(value[key])])),
+    ...(Array.isArray(value?.labels) && { labels: value.labels.filter(label => typeof label === 'string').map(bounded) }),
     ...(value?.image === true ? { image: true } : {}),
     ...(Number.isSafeInteger(value?.characters) && value.characters >= 0 ? { characters: value.characters } : {}),
     ...(Array.isArray(value?.sources) ? { sources: sourceSummary(value.sources) } : {}),
@@ -25,8 +29,9 @@ function displaySummary(value = {}) {
 function parameters(value) {
   let args = value;
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
-  const values = Object.fromEntries(['path', 'sourcePath', 'query', 'pattern', 'as'].filter(key => typeof args?.[key] === 'string').map(key => [key, bounded(args[key])]));
-  for (const key of ['from', 'to']) if (Number.isSafeInteger(args?.[key])) values[key] = args[key];
+  const values = Object.fromEntries(['path', 'sourcePath', 'query', 'pattern', 'as', 'region'].filter(key => typeof args?.[key] === 'string').map(key => [key, bounded(args[key])]));
+  for (const key of ['from', 'to', 'page']) if (Number.isSafeInteger(args?.[key])) values[key] = args[key];
+  if (Array.isArray(args?.box) && args.box.length === 4 && args.box.every(Number.isFinite)) values.box = args.box;
   return values;
 }
 
@@ -43,6 +48,7 @@ function toolSummary(name, result = {}) {
     return { path: bounded(result.path), pages: numbers(pages), ...(imagePages.length && { imagePages }), ...(omittedPages.length && { omittedPages }) };
   }
   if (name === 'search-pdf') return { path: bounded(result.path), matches: result.matches, skipped: result.skipped };
+  if (name === 'read-pdf-region') return displaySummary({ path: result.path, image: true, ...result.region });
   if (name === 'get-image') return { path: bounded(result.path), image: true };
   if (name === 'web_search') return { sources: sourceSummary(result.result?.sources ?? []) };
   return { path: bounded(result.path), characters: String(result.output ?? '').length };
@@ -60,22 +66,31 @@ function updateToolGroups(groups, activity) {
   const group = { kind: 'tools', id, turnId: activity.turnId, calls };
   return { group, groups: previous ? groups.map(value => value.id === id ? group : value) : [...groups, group] };
 }
+// Sessions written before 1.2.0 store the Chinese text.
+const FULL_FILE_FAILURES = [FILE_NOT_FOUND, FILE_READ_FAILED, CONTEXT_SPACE_EXHAUSTED,
+  '文件不存在', '文件读取失败', '上下文空间不足，无法读取完整文件', 'Cancelled'];
 function legacyResult(name, item, payload) {
   const output = item?.output ?? item?.content ?? '';
   const text = typeof output === 'string' ? output : '';
-  const failure = name === 'get-full-file'
-    ? ['文件不存在', '文件读取失败', '上下文空间不足，无法读取完整文件', 'Cancelled'].includes(text) || text.startsWith('Tool call not executed')
+  const file = name === 'get-full-file' || name === 'read-text-file';
+  const failure = file
+    ? FULL_FILE_FAILURES.includes(text) || text.startsWith('Tool call not executed')
     : /^(?:Image (?:unavailable|read failed|read cancelled)|Context space exhausted|Tool call limit reached|Tool call not executed|Unsupported tool)/.test(text);
   let result = { ok: !failure, output: text, path: payload.imagePaths?.[0] };
   // A successful read carries its pages beside an empty text part. A search has only its text.
-  if (name === 'read-pdf-pages') {
+  if (name === 'read-pdf-pages' || name === 'read-pdf-region') {
     const pdf = payload.pdfs?.[0];
     result = { ok: Boolean(pdf), output: text, path: pdf?.path, pdf };
   }
   if (name === 'search-pdf') {
-    const found = /^(\d+) match(?:es)?\b/.exec(text);
+    const header = text.replace(/^<quick_ask_context>\n/, '');
+    const found = /^(\d+) match(?:es)?\b/.exec(header);
     result = { ok: Boolean(found), output: text, matches: Number(found?.[1]),
-      skipped: Number(/^.*?\b(\d+) pages? (?:has|have) no text/.exec(text)?.[1] ?? 0) };
+      skipped: Number(/^.*?\b(\d+) pages? (?:has|have) no text/.exec(header)?.[1] ?? 0) };
+  }
+  if (file && result.ok) {
+    const length = /^<quick_ask_context>\n<context_file [^>]* original_length="(\d+)"/.exec(text);
+    if (length) return { status: 'complete', summary: { characters: Number(length[1]) } };
   }
   if (name === 'web_search') {
     try { const parsed = JSON.parse(text); result = { ok: parsed.ok === true, output: parsed.code ?? '', result: parsed }; }

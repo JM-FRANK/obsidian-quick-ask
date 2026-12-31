@@ -15,10 +15,10 @@ function makeLoop({ files = { 'notes/a.md': 'alpha' }, allowlist = ['notes/a.md'
 }
 
 function callFor(path, callId = 'call_1') {
-  return { type: 'function_call', id: 'fc_1', call_id: callId, name: 'get-full-file', arguments: JSON.stringify({ path }) };
+  return { type: 'function_call', id: 'fc_1', call_id: callId, name: 'read-text-file', arguments: JSON.stringify({ path }) };
 }
 
-test('only get-full-file calls are collected from a completed attempt', () => {
+test('only read-text-file calls are collected from a completed attempt', () => {
   const output = [
     { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hi' }] },
     callFor('notes/a.md'),
@@ -32,7 +32,7 @@ test('only get-full-file calls are collected from a completed attempt', () => {
 
 test('the accepted tool-name policy has one immutable exported source', () => {
   assert.equal(Object.isFrozen(TOOL_NAMES), true);
-  assert.deepEqual(TOOL_NAMES, ['get-full-file', 'web_search', 'get-image', 'read-pdf-pages', 'search-pdf']);
+  assert.deepEqual(TOOL_NAMES, ['read-text-file', 'web_search', 'get-image', 'read-pdf-pages', 'read-pdf-region', 'search-pdf']);
 });
 
 test('a malformed argument payload becomes an empty object instead of throwing', () => {
@@ -43,7 +43,7 @@ test('a malformed argument payload becomes an empty object instead of throwing',
 });
 
 test('continuation items pair each function call with its output', () => {
-  const calls = [{ id: 'fc_1', callId: 'call_1', name: 'get-full-file', arguments: '{"path":"notes/a.md"}' }];
+  const calls = [{ id: 'fc_1', callId: 'call_1', name: 'read-text-file', arguments: '{"path":"notes/a.md"}' }];
   const items = responsesToolContinuationItems({ calls, outputs: ['alpha'] });
   assert.equal(items.length, 2);
   assert.equal(items[0].type, 'function_call');
@@ -69,7 +69,7 @@ test('a batch preserves raw function-call argument JSON byte-for-byte', async ()
   const question = loop.beginQuestion({ allowlist: ['notes/a.md'], callLimit: 3 });
   const rawArguments = '{ "path" : "notes/a.md" }';
   const calls = [{
-    id: 'fc_1', callId: 'call_1', name: 'get-full-file',
+    id: 'fc_1', callId: 'call_1', name: 'read-text-file',
     arguments: { path: 'notes/a.md' }, rawArguments,
   }];
   const { items } = await loop.runBatch(calls, question);
@@ -80,7 +80,7 @@ test('a failed read reports the normalized error in the output item', async () =
   const { loop } = makeLoop({ allowlist: ['notes/gone.md'] });
   const question = loop.beginQuestion({ allowlist: ['notes/gone.md'], callLimit: 3 });
   const { items } = await loop.runBatch(functionCallsFrom([callFor('notes/gone.md')]), question);
-  assert.equal(items[1].output, '文件不存在');
+  assert.equal(items[1].output, 'File not found.');
   assert.equal(question.statuses[0].kind, 'error');
 });
 
@@ -107,7 +107,7 @@ test('a result that cannot fit reports the context-space error', async () => {
   const { loop } = makeLoop();
   const question = loop.beginQuestion({ allowlist: ['notes/a.md'], callLimit: 3 });
   const { items } = await loop.runBatch(functionCallsFrom([callFor('notes/a.md')]), question, { fitsInContext: () => false });
-  assert.equal(items[1].output, '上下文空间不足，无法读取完整文件');
+  assert.equal(items[1].output, 'Context space exhausted; cannot read the full file.');
   assert.equal(loop.remaining, undefined);
 });
 
@@ -118,7 +118,8 @@ test('several calls in one batch are all answered', async () => {
   const { items, results } = await loop.runBatch(calls, question);
   assert.equal(results.length, 2);
   assert.equal(items.length, 4, 'each call is paired with its own output');
-  assert.deepEqual(items.filter((item) => item.type === 'function_call_output').map((item) => item.output), ['A', 'B']);
+  assert.deepEqual(items.filter((item) => item.type === 'function_call_output').map((item) => item.output),
+    ['A', 'B'].map(value => `<quick_ask_context>\n<context_file path="${value.toLowerCase()}.md" content_length="5" original_length="1" line_numbers="physical">\n1 | ${value}\n</context_file>\n</quick_ask_context>`));
 });
 
 test('the executor caps concurrency at three even for a wider batch', async () => {
@@ -126,4 +127,24 @@ test('the executor caps concurrency at three even for a wider batch', async () =
   assert.equal(executor.MAX_CONCURRENT_CALLS ?? MAX_CONCURRENT_CALLS, 3);
   const question = loop.beginQuestion({ allowlist: [], callLimit: 10 });
   assert.equal(question.state.callLimit, undefined);
+});
+
+test('a repeat read keeps raw Markdown, escapes the path once and pays for the complete result', async () => {
+  const { estimateText } = require('../src/quick-ask/tokens');
+  const path = 'a"&b.markdown', text = 'a\r\nb', applied = [];
+  const { loop, reads } = makeLoop({ files: { [path]: text, 'a.txt': 'private' },
+    tracker: { applyFullFileResult: (path, text) => applied.push({ path, text }) } });
+  const question = loop.beginQuestion({ allowlist: [path, 'a.txt'] });
+  const sent = '<quick_ask_context>\n<context_file path="a&quot;&amp;b.markdown" content_length="12" original_length="4" line_numbers="physical">\n'
+    + '1 | a\r\n2 | b\n</context_file>\n</quick_ask_context>';
+  const run = (file, limit) => loop.runBatch(functionCallsFrom([callFor(file)]), question,
+    { fitsInContext: (_, tokens = 0) => tokens <= limit });
+  const cost = estimateText(sent);
+  assert.equal((await run(path, cost)).items.at(-1).output, sent);
+  assert.equal((await run(path, cost)).items.at(-1).output, sent);
+  assert.equal((await run(path, cost - 1)).items.at(-1).output, 'Context space exhausted; cannot read the full file.');
+  assert.equal((await run('a.txt', cost)).items.at(-1).output, 'File not found.');
+  assert.deepEqual(reads, [path]);
+  assert.equal(question.state.reads.get(path).output, text);
+  assert.deepEqual(applied, [{ path, text }, { path, text }]);
 });

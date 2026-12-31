@@ -19,7 +19,7 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
   const status = ui.createEl(summary, 'span', { cls: 'scholar-quick-ask-tool-history-status' });
   const body = ui.createEl(element, 'div', { cls: 'scholar-quick-ask-tool-history-body' });
   let group = null, painted = null, expectedClosed = false, destroyed = false;
-  const names = { 'get-full-file': 'tools.file', 'get-image': 'tools.image', 'read-pdf-pages': 'tools.readPdf', 'search-pdf': 'tools.searchPdf' };
+  const names = { 'get-full-file': 'tools.file', 'read-text-file': 'tools.file', 'get-image': 'tools.image', 'read-pdf-pages': 'tools.readPdf', 'read-pdf-region': 'tools.readPdf', 'search-pdf': 'tools.searchPdf' };
   const name = call => translate(call.server ? 'tools.serverSearch' : names[call.name] ?? 'tools.search');
   const pageList = pages => formatPageList(pages, translate('pdf.pageSeparator'));
   const pageLabel = pages => translate(pages.length === 1 ? 'pdf.sourcePage' : 'pdf.sourcePages', { pages: pageList(pages) });
@@ -39,6 +39,17 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
     // A refused request can name any range, so never expand a long one.
     return to - from < 10000 ? Array.from({ length: to - from + 1 }, (_, i) => from + i) : [from, to];
   }
+  // A region is named by its page and caption. Its ID is for the model, and is
+  // the only thing left to show when a refused request made one up.
+  const regionPage = call => call.summary?.page ?? call.arguments?.page ?? (Number(/^p([1-9]\d*)-r\d+$/.exec(call.arguments?.region)?.[1]) || null);
+  function regionName({ type, labels = [] } = {}) {
+    if (type === 'paragraph') return translate('pdf.region.paragraph');
+    if (!['figure', 'table', 'formula'].includes(type)) return '';
+    if (!labels.length) return translate(`pdf.region.${type}`);
+    if (type !== 'formula') return translate(`pdf.region.${type}Label`, { label: labels[0] });
+    return labels.length === 1 ? translate('pdf.region.formulaLabel', { label: `(${labels[0]})` })
+      : translate('pdf.region.formulaLabels', { label: `(${labels[0]})–(${labels.at(-1)})` });
+  }
   const row = (parent, label, value) => {
     if (!value) return;
     const line = ui.createEl(parent, 'div', { cls: 'scholar-quick-ask-tool-field' });
@@ -56,6 +67,11 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
       row(item, translate('tools.source'), args.sourcePath);
       if (call.name === 'get-image') row(item, translate('tools.imagePath'), toolImagePath(call) ?? translate('tools.pathUnknown'));
       else row(item, translate('tools.path'), args.path);
+      if (call.name === 'read-pdf-region') {
+        const page = regionPage(call);
+        row(item, translate('tools.pdfPages'), page);
+        row(item, translate('tools.pdfRegion'), args.box ? args.box.map(n => n + '%').join(', ') : regionName(result) || (page ? '' : args.region));
+      }
       if (call.name === 'read-pdf-pages') {
         row(item, translate('tools.pdfPages'), pageList(readRange(call)));
         if (result.imagePages?.length) row(item, translate('tools.imagePages'), pageLabel(result.imagePages));
@@ -75,7 +91,7 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
       else if (result.image) row(item, translate('tools.result'), translate('tools.imageRead'));
       else if (Array.isArray(result.sources)) row(item, translate('tools.result'), translate('tools.sources', { count: result.sources.length }));
       // For a PDF read the limit is the request's image limit, not a call count.
-      const reason = result.reason === 'limit' && call.name === 'read-pdf-pages' ? 'pdfImageLimit' : result.reason;
+      const reason = result.reason === 'limit' && ['read-pdf-pages', 'read-pdf-region'].includes(call.name) ? 'pdfImageLimit' : result.reason;
       row(item, translate('tools.error'), ['limit', 'context', 'pdfImageLimit'].includes(reason) ? translate(`tools.${reason}`)
         : call.name === 'search-pdf' ? searchError(result.error) : result.error);
       for (const source of result.sources ?? []) {
@@ -101,7 +117,8 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
           : calls.some(call => call.status === 'interrupted') ? 'interrupted'
             : calls.some(call => call.status === 'cancelled') ? 'cancelled' : 'complete';
       const single = calls.length === 1 ? calls[0] : null;
-      const read = single?.name === 'read-pdf-pages', search = single?.name === 'search-pdf';
+      const region = single?.name === 'read-pdf-region';
+      const read = region || single?.name === 'read-pdf-pages', search = single?.name === 'search-pdf';
       let path = single ? single.arguments?.path ?? single.arguments?.query ?? '' : '';
       let extra = '';
       if (read || search) {
@@ -109,11 +126,13 @@ function createToolHistoryView(parent, { ui, translate, onLayout = () => {}, onT
         // Searches made before patterns recorded a query.
         const pattern = search && (single.arguments?.pattern ?? single.arguments?.query);
         if (pattern) path = `${path} “${pattern}”`.trim();
-        const pages = read ? readRange(single) : [];
+        const pages = region ? [regionPage(single)].filter(Boolean) : read ? readRange(single) : [];
         if (pages.length) extra = pageLabel(pages);
+        if (region && extra) extra = translate('pdf.region.onPage',
+          { page: extra, region: regionName(single.summary) || translate('pdf.region.unnamed') });
         if (search && Number.isFinite(single.summary?.matches)) extra = `· ${matchLabel(single.summary.matches)}`;
       }
-      const file = single?.name === 'get-full-file';
+      const file = names[single?.name] === 'tools.file';
       const parts = file ? path.split('/') : [];
       const tail = file ? parts.slice(-2).join('/') : path;
       const before = file && parts.length > 2 ? `${parts.slice(0, -2).join('/')}/` : '';

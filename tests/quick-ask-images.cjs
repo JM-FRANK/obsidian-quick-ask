@@ -143,6 +143,14 @@ test('paste and recovery hash size matches only, share originals or cache one sc
   const [attachment] = await images.readForSend(['large.png']);
   assert.equal(attachment.path, 'large.png');
   assert.equal(attachment.storedPath, scaled);
+  const history = require('../src/quick-ask/image-tool-results').createImageHistory(images.cacheDirectory);
+  const protocol = require('../src/quick-ask/protocol').protocolFor({ protocol: 'responses' });
+  const items = [protocol.userMessage('')];
+  history.stageInput(items, [attachment, ...(await images.readForSend([cached], { exact: true }))]);
+  const parts = (await history.materialize(items, { protocol, source: images }))[0].content;
+  assert.deepEqual(parts.map(p => p.text ?? p.type), ['large.png', 'input_image', 'input_image']);
+  assert.deepEqual(history.estimate(items, protocol).history[0].content.map(p => p.text ?? p.type),
+    ['large.png', 'input_image', 'input_image']);
   assert.deepEqual(files.get(scaled), smaller);
   assert.deepEqual(writes, [cached, scaled]);
   assert.equal((await images.readForSend([scaled], { exact: true }))[0].sha256, attachment.sha256);

@@ -51,7 +51,7 @@ test("transfers only the selected branch and identifies the answer supplying eac
   const prepared = transfer();
   assert.equal(prepared.turns.length, 3);
   assert.deepEqual(prepared.turns.map(turn => turn.question), [null, "Why does that rate matter?", null]);
-  assert.match(prepared.text, /^Selection Exploration.*get-full-file if you need it\.\n\n<quick_ask_context>/s);
+  assert.match(prepared.text, /^Selection Exploration.*read-text-file if you need it\.\n\n<quick_ask_context>/s);
   assert.match(prepared.text, /<context_file_reference path="Notes\/Context &amp; decay.md" \/>/);
   assert.match(prepared.text, /<context_selection .*start_line="3" start_unit="2" line_origin="current">\n3 \| relaxation time/);
   assert.match(prepared.text, /<answer_quote turn="1">relaxation rate<\/answer_quote>\nWhy does that rate matter\?/);
@@ -205,12 +205,12 @@ function response(protocol, call = false) {
   }
   if (protocol === "chat-completions") {
     const choices = call ? [{ index: 0, delta: { tool_calls: [{
-      index: 0, id: "read", type: "function", function: { name: "get-full-file", arguments: JSON.stringify({ path: PATH }) },
+      index: 0, id: "read", type: "function", function: { name: "read-text-file", arguments: JSON.stringify({ path: PATH }) },
     }] }, finish_reason: "tool_calls" }] : [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: "stop" }];
     return { status: 200, body: [`data: ${JSON.stringify({ id: "chat", choices })}\n\n`, "data: [DONE]\n\n"] };
   }
   const output = call
-    ? { type: "function_call", id: "fc_read", call_id: "read", name: "get-full-file", arguments: JSON.stringify({ path: PATH }), status: "completed" }
+    ? { type: "function_call", id: "fc_read", call_id: "read", name: "read-text-file", arguments: JSON.stringify({ path: PATH }), status: "completed" }
     : { type: "message", role: "assistant", content: [{ type: "output_text", text }] };
   return { status: 200, body: [
     sse("response.created", { response: { id: "response" } }),
@@ -707,7 +707,7 @@ test("sidebar transfers preserve the frozen selection verbatim and only change t
     assert.ok(staged.text.includes('<quick_ask_context>\n<context_exploration session="source&amp;&quot;one" message="2">\n' +
       '<turn index="1">\n<user>\n<selection>\n<before>\nThe </before>\n</before>\n<text>\nrelaxation time\n</text>\n' +
       '<after>\n controls decay.\n</after>\n</selection>\nExplain the selected text.\n</user>'));
-    assert.doesNotMatch(staged.text, /get-full-file|context_file|context_selection|Private|hidden|decay.md|t:assistant/);
+    assert.doesNotMatch(staged.text, /get-full-file|read-text-file|context_file|context_selection|Private|hidden|decay.md|t:assistant/);
     assert.deepEqual(staged.nodeIds, selected.length === 1 ? [0] : [0, 2, 4, 5]);
     assert.deepEqual(staged.turns, selected.length === 1 ? note.turns.slice(0, 1) : note.turns);
     if (selected.length > 1) assert.equal(staged.text.slice(staged.text.indexOf("</user>")), note.text.slice(note.text.indexOf("</user>")));

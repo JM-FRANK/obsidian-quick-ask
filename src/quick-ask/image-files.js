@@ -2,6 +2,13 @@ const { imageMime, imageError, validateImage, validateImageBatch, prepareImages,
   imageHash, preparedImage, readImage } = require('./images');
 const { resizeImage } = require('./image-resize');
 
+// A sibling installation can use a different config directory. Classification
+// for display does not grant permission to read that directory.
+function isImageCachePath(path, directory) {
+  return (directory && path.startsWith(directory + '/'))
+    || /^[^/]+\/plugins\/(quick-ask|scholar-workbench)\/quick-ask\/image-cache\//.test(path);
+}
+
 function createImageFiles({ adapter, directory, files, readable, owner, encodeBase64 }) {
   const source = {
     stat: path => adapter.stat(path),
@@ -55,6 +62,7 @@ function createImageFiles({ adapter, directory, files, readable, owner, encodeBa
   }
 
   return {
+    cacheDirectory: directory,
     // PDF page labels are display paths only. Always keep the bytes in this plugin.
     async storePdfImage(path, data) {
       const image = await preparedImage(path, data, source, null, 'image/webp');
@@ -107,4 +115,4 @@ function createImageFiles({ adapter, directory, files, readable, owner, encodeBa
   };
 }
 
-module.exports = { createImageFiles };
+module.exports = { createImageFiles, isImageCachePath };

@@ -1,38 +1,14 @@
-const { openPdf, readPdfContent, readPdfOutline } = require('./pdf-reader');
+const { prepareSelectionImages, selectionPlan } = require('./pdf-selection-images');
+const { numberPage, pageNumbers } = require('./pdf-region-index');
+const { openPdf, nextPdfPage, readPdfContent, readPdfOutline } = require('./pdf-reader');
+const { omitPdfReferences } = require('./pdf-text');
+const { layoutPage, textPage } = require('./pdf-page');
 const { createFormulaCheck } = require('./pdf-math-check');
-const { shrinksImages, supportsImages } = require('./provider-compat');
+const { supportsImages } = require('./provider-compat');
+const { DEFAULT_REGIONS } = require('./pdf-input');
+const { pageFrame, drawRuler } = require('./pdf-ruler');
 const { MAX_SIDE } = require('./image-resize');
 const { validateImage } = require('./images');
-
-// pdf.js renders on white. Use the trial's rounded grayscale threshold on opaque RGBA.
-function findPdfCut({ data, width, height }) {
-  function blank(row) {
-    const end = (row + 1) * width * 4;
-    for (let i = row * width * 4; i < end; i += 4) {
-      if (Math.round((299 * data[i] + 587 * data[i + 1] + 114 * data[i + 2]) / 1000) < 200) return false;
-    }
-    return true;
-  }
-
-  for (const [low, high] of [[0.4, 0.6], [0.3, 0.7]]) {
-    const end = Math.floor(height * high);
-    let best = null;
-    for (let row = Math.floor(height * low); row < end;) {
-      if (!blank(row)) { row++; continue; }
-      const start = row++;
-      while (row < end && blank(row)) row++;
-      const middle = (start + row) / 2;
-      // Beyond 17 pixels (about 6 pt at 200 DPI), prefer proximity to the center.
-      const score = Math.min(row - start, 17);
-      const distance = Math.abs(middle - height / 2);
-      if (!best || score > best.score || (score === best.score && distance <= best.distance)) {
-        best = { score, distance, cut: Math.floor(middle) };
-      }
-    }
-    if (best?.cut) return best.cut;
-  }
-  return null;
-}
 
 async function encode(canvas) {
   const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.8));
@@ -40,48 +16,22 @@ async function encode(canvas) {
   return validateImage(await blob.arrayBuffer(), 'page.webp');
 }
 
-async function renderPage(pdf, number, split, createCanvas, signal) {
-  const page = await pdf.document.getPage(number);
-  let canvas;
+async function renderPage(pdf, number, createCanvas, signal, crop) {
+  signal?.throwIfAborted();
+  const canvas = createCanvas();
   try {
-    signal?.throwIfAborted();
-    // The default viewport includes the crop box, user unit and page rotation.
-    const { width, height } = page.getViewport({ scale: 1 });
-    const scale = Math.min((split ? 200 : 150) / 72, MAX_SIDE / Math.max(width, height));
-    const viewport = page.getViewport({ scale });
-    canvas = createCanvas();
-    canvas.width = Math.min(MAX_SIDE, Math.ceil(viewport.width));
-    canvas.height = Math.min(MAX_SIDE, Math.ceil(viewport.height));
-    const canvasContext = canvas.getContext('2d');
-    const task = page.render({ canvasContext, viewport, annotationMode: pdf.pdfjs.AnnotationMode.DISABLE });
-    const cancel = () => task.cancel();
+    const frame = crop ? null : pageFrame(await pdf.pageSize(number));
+    const scale = await pdf.drawPage(number, canvas, 150 / 72, frame?.side ?? MAX_SIDE, signal);
+    if (crop) return await crop(canvas, scale);
+    const framed = createCanvas();
     try {
-      if (signal?.aborted) cancel();
-      else signal?.addEventListener('abort', cancel, { once: true });
-      await task.promise;
+      drawRuler(framed, canvas, frame.margin);
+      return await encode(framed);
     } finally {
-      signal?.removeEventListener('abort', cancel);
-    }
-    signal?.throwIfAborted();
-    const cut = split && findPdfCut(canvasContext.getImageData(0, 0, canvas.width, canvas.height));
-    if (!cut) return [{ part: null, bytes: await encode(canvas) }];
-
-    const half = createCanvas();
-    try {
-      half.width = canvas.width;
-      const parts = [];
-      for (const [part, y, bottom] of [['top', 0, cut], ['bottom', cut, canvas.height]]) {
-        half.height = bottom - y;
-        half.getContext('2d').drawImage(canvas, 0, -y);
-        parts.push({ part, bytes: await encode(half) });
-      }
-      return parts;
-    } finally {
-      half.width = half.height = 0;
+      framed.width = framed.height = 0;
     }
   } finally {
-    if (canvas) canvas.width = canvas.height = 0;
-    page.cleanup();
+    canvas.width = canvas.height = 0;
   }
 }
 
@@ -101,48 +51,159 @@ function createPdfFiles({ readBinary, loadPdfJs, loadMathJax, createCanvas, stor
     return openPdf(bytes, loadPdfJs, check);
   }
 
-  async function pageImages(pdf, path, number, model, signal) {
-    let parts;
+  async function pageImages(pdf, path, number, signal) {
+    let bytes;
     try {
-      parts = await renderPage(pdf, number, shrinksImages(model), createCanvas, signal);
+      bytes = await renderPage(pdf, number, createCanvas, signal);
     } catch (error) {
       signal?.throwIfAborted();
       console.error(`Quick Ask: failed to render page ${number} of ${path}`, error);
       return null;
     }
-    const images = [];
-    for (const { part, bytes } of parts) {
-      signal?.throwIfAborted();
-      const label = `${path}#page=${number}${part ? '-' + part : ''}`;
-      images.push({ part, image: await storeImage(label, bytes) });
-    }
-    return images;
+    signal?.throwIfAborted();
+    return [{ part: null, image: await storeImage(path + '#page=' + number, bytes) }];
   }
 
-  async function prepare(path, { firstAttachment = true, pages: picked = [], model, includeImages = supportsImages(model), signal } = {}) {
+  async function storeCrop(canvas, path, number, id, signal) {
+    const bytes = await encode(canvas);
+    signal?.throwIfAborted();
+    const image = await storeImage(path + '#page=' + number + '-' + id, bytes);
+    signal?.throwIfAborted();
+    if (!image) throw new Error('PDF region image was not stored');
+    return image;
+  }
+
+  // Clip at render time so a small box on a large sheet still gets 200 DPI.
+  async function boxImage(pdf, path, number, { id, box }, raster, signal) {
+    const canvas = createCanvas();
+    try {
+      canvas.width = raster.width;
+      canvas.height = raster.height;
+      await pdf.drawBox(number, canvas, box, raster.scale, signal);
+      return await storeCrop(canvas, path, number, id, signal);
+    } finally {
+      canvas.width = canvas.height = 0;
+    }
+  }
+
+  // Use the same capped 150 DPI page for automatic and explicit crops.
+  // Keep only the page and one reusable crop canvas alive at a time.
+  async function regionImages(pdf, path, number, regions, signal, selection) {
+    if (!regions.length) return [];
+    return renderPage(pdf, number, createCanvas, signal, async (canvas, scale) => {
+      const crop = createCanvas(), images = [];
+      try {
+        for (const { id, box: [left, top, right, bottom] } of regions) {
+          signal?.throwIfAborted();
+          if (selection && !selection.canRender(id)) continue;
+          const x = Math.floor(left * scale), y = Math.floor(top * scale);
+          const width = Math.min(canvas.width, Math.ceil(right * scale)) - x;
+          const height = Math.min(canvas.height, Math.ceil(bottom * scale)) - y;
+          if (width <= 0 || height <= 0) throw new Error('PDF region outside page');
+          crop.width = width;
+          crop.height = height;
+          crop.getContext('2d').drawImage(canvas, -x, -y);
+          const image = await storeCrop(crop, path, number, id, signal);
+          if (!selection || selection.accept(image)) images.push({ part: id, image });
+        }
+        return images;
+      } finally {
+        crop.width = crop.height = 0;
+      }
+    });
+  }
+
+  async function prepare(path, { firstAttachment = true, pages: picked = [], selections, pendingSelections, pageRegions, model, includeImages = supportsImages(model), signal } = {}) {
     const pdf = await open(path, signal);
     if (pdf.error) return pdf;
     try {
+      if (selections?.length && includeImages)
+        return await prepareSelectionImages(pdf, path, selectionPlan(selections, path, pageRegions), regionImages, signal);
       for (const page of picked) {
-        if (!Number.isSafeInteger(page) || page < 1 || page > pdf.document.numPages) return { error: 'range', page };
+        if (!Number.isSafeInteger(page) || page < 1 || page > pdf.totalPages) return { error: 'range', page };
       }
       const full = firstAttachment ? (await readPdfContent(pdf, signal)).pages : null;
       signal?.throwIfAborted();
       const content = full ? 'full' : firstAttachment && !picked.length ? 'outline' : 'pages';
-      const result = { path, totalPages: pdf.document.numPages, content, pages: [] };
-      if (firstAttachment && !full) result.outline = await readPdfOutline(pdf.document);
+      const result = { path, totalPages: pdf.totalPages, content, pages: [] };
+      if (firstAttachment && !full) result.outline = await readPdfOutline(pdf);
 
-      for (const entry of full ?? [...new Set(picked)].sort((a, b) => a - b)) {
-        signal?.throwIfAborted();
-        const { number, kind, text } = full ? entry : await pdf.readPage(entry);
-        if (kind === 'text') {
-          result.pages.push({ number, kind, text });
-          continue;
+      // Only share work within this open document. A later selection
+      // must validate and recognize its own copy of the file.
+      const shared = full && includeImages && pendingSelections?.();
+      const plan = shared && selectionPlan(shared.selections, path, pageRegions);
+      let recognized = false, reason;
+      const failedPages = [];
+      async function analyze(page) {
+        try {
+          const result = await layoutPage(pdf, page, includeImages, signal, plan?.select);
+          if (includeImages && result.kind === 'text') recognized = true;
+          return result;
+        } catch (error) {
+          signal?.throwIfAborted();
+          console.warn('Quick Ask: PDF layout failed on page ' + page.number, error);
+          reason ??= String(error?.message || error);
+          return { ...page, kind: 'image', layoutFailed: true };
+        }
+      }
+      if (full && includeImages) {
+        for (const [i, page] of full.entries()) {
+          if (i) await nextPdfPage(signal);
+          full[i] = await analyze(page);
         }
         signal?.throwIfAborted();
-        const images = includeImages ? await pageImages(pdf, path, number, model, signal) : [];
+        if (reason && !recognized) return { error: 'recognition', reason };
+      }
+      const visible = full && includeImages ? omitPdfReferences(full) : null;
+      let remaining = DEFAULT_REGIONS;
+      const entries = full ?? [...new Set(picked)].sort((a, b) => a - b);
+      for (const [i, entry] of entries.entries()) {
+        signal?.throwIfAborted();
+        if (i && (!full || (includeImages && (entry.kind === 'image' || entry.regions?.length)))) await nextPdfPage(signal);
+        const page = full ? entry : await analyze(await pdf.readPage(entry));
+        const { number, kind } = page;
+        if (kind === 'text') {
+          const text = textPage(page, visible?.[i]);
+          const known = pageRegions?.(path, number);
+          // A selection can still reference a box omitted from the text.
+          const shown = new Set(text.regions?.map(r => r.id));
+          const omitted = page.regions?.filter(r => !shown.has(r.id)) ?? [];
+          const prepared = known ? numberPage(text, pageNumbers(omitted, known), path) : text;
+          const regions = prepared.regions?.filter(r => r.treatment === 'image').slice(0, remaining) ?? [];
+          try {
+            const images = await regionImages(pdf, path, number, regions, signal);
+            remaining -= images.length;
+            result.pages.push(images.length ? { ...prepared, images } : prepared);
+          } catch (error) {
+            signal?.throwIfAborted();
+            console.warn('Quick Ask: PDF screenshot failed on page ' + number, error);
+            return { error: 'screenshot', page: number };
+          }
+          continue;
+        }
+        // Wait until we know that at least one text page succeeded.
+        if (page.layoutFailed) {
+          const fallback = { number, kind };
+          failedPages.push(fallback);
+          result.pages.push(fallback);
+          continue;
+        }
+        const images = includeImages ? await pageImages(pdf, path, number, signal) : [];
         if (!images) return { error: 'render', page: number };
         result.pages.push({ number, kind, images });
+      }
+      signal?.throwIfAborted();
+      if (failedPages.length && !recognized) return { error: 'recognition', reason };
+      for (const page of failedPages) {
+        page.images = await pageImages(pdf, path, page.number, signal);
+        if (!page.images) return { error: 'render', page: page.number };
+      }
+      if (plan && !shared.signal.aborted) {
+        try {
+          result.selectionImages = await prepareSelectionImages(pdf, path, plan, regionImages, shared.signal);
+        } catch (error) {
+          if (!shared.signal.aborted) throw error;
+        }
       }
       signal?.throwIfAborted();
       return result;
@@ -150,7 +211,7 @@ function createPdfFiles({ readBinary, loadPdfJs, loadMathJax, createCanvas, stor
       await pdf.release();
     }
   }
-  return { prepare, open, pageImages, createSearchWorker };
+  return { prepare, open, pageImages, regionImages, boxImage, createSearchWorker };
 }
 
-module.exports = { createPdfFiles, findPdfCut };
+module.exports = { createPdfFiles };

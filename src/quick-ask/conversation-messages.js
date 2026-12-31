@@ -110,7 +110,7 @@ function legacyConversationFromRecords(records, switches = null) {
       assistant = null; nativeReasoning = ""; turnId = payload.turnId; config = payload.config ?? null; editable = Boolean(payload.editDraft);
       turnStart = index;
       activeTurnId = turnId;
-      selections = selectionSnapshots(payload.additions);
+      selections = selectionSnapshots(payload.additions, payload.pdfs);
     }
     if (record.kind === "item/output") nativeReasoning += messageReasoning(payload.item);
     if (record.kind === "item/input") {

@@ -1,7 +1,8 @@
 const { isToolOutput, isUserMessage, messageText, toolOutputId } = require('./protocol');
-const { pageImageKey, pdfImages } = require('./pdf-input');
+const { pageImageKey, pdfImageParts, orderedPdfs } = require('./pdf-input');
 const { imageTarget, imageRef } = require('./session-format');
 const { selectImages, estimateImages } = require('./image-selection');
+const { isImageCachePath } = require('./image-files');
 
 function imageReadFailure(error) {
   const code = ['IMAGE_SIZE', 'IMAGE_TOTAL', 'IMAGE_COUNT', 'IMAGE_FORMAT', 'IMAGE_MISSING', 'IMAGE_READ'].includes(error?.code)
@@ -11,50 +12,77 @@ function imageReadFailure(error) {
 
 // Connection projections can copy native items. Keep the same slots on both
 // objects, without attaching application fields or bytes to provider history.
-function createImageHistory() {
+function createImageHistory(cacheDirectory) {
   const references = new WeakMap(), targets = new Map();
-  const slotsOf = item => references.get(item) ?? [];
+  const pageSources = new Map();
+  const slotsOf = item => references.get(item)?.slots ?? [];
   // Live input ends with the question. Replayed input can have trailing non-user items.
   const inputOwner = items => items.findLast(isUserMessage);
+  function bindImages(item, slots) {
+    // Resized Vault attachments keep the original path even if storedPath is cached.
+    const labels = isUserMessage(item) ? slots.map(({ path }) => isImageCachePath(path, cacheDirectory) ? undefined : path) : undefined;
+    references.set(item, { slots, labels });
+  }
   function remember(item, paths, turnId, refs) {
     if (!Array.isArray(paths) || !paths.length) return;
     const callId = isToolOutput(item) ? toolOutputId(item) : null;
-    references.set(item, paths.map((path, index) => {
+    const slots = paths.map((path, index) => {
       const target = imageTarget(turnId, callId, index, targets);
       const slot = { target, path, ref: refs?.[index] };
       targets.set(target, slot);
       return slot;
-    }));
-    return references.get(item)[0].target;
+    });
+    bindImages(item, slots);
+    return slots[0].target;
   }
   function bindPages(item, pdfs, turnId, offset = 0) {
-    const pages = pdfImages(pdfs);
+    const pages = pdfImageParts(pdfs);
     if (!pages.length) return;
     const callId = isToolOutput(item) ? toolOutputId(item) : null;
-    references.set(item, pages.map(({ path, reference, image, tokens }, i) => {
-      const slot = { path: image.path, ref: image, reference, label: path + ' ' + reference, pageKey: pageImageKey(image), tokens };
+    // Every reference shares its original slot and durable omission target.
+    // Only stored images advance the position within the turn or tool call.
+    // Labels belong to the occurrence. A retained reference may carry
+    // dimensions even when its original source was recorded without them.
+    const slots = [], labels = [];
+    for (const { path, reference, image, tokens, label } of pages) {
+      const key = path + ' ' + reference;
+      if (!image) {
+        const source = pageSources.get(key);
+        if (source) {
+          slots.push(source);
+          labels.push(label);
+        }
+        continue;
+      }
+      const slot = { path: image.path, ref: image, reference, pageKey: pageImageKey(image), tokens };
       if (turnId == null) slot.pending = image;
       else {
-        slot.target = imageTarget(turnId, callId, offset + i, targets);
+        slot.target = imageTarget(turnId, callId, offset++, targets);
         targets.set(slot.target, slot);
+        pageSources.set(key, slot);
       }
-      return slot;
-    }));
+      slots.push(slot);
+      labels.push(label);
+    }
+    references.set(item, { slots, labels });
   }
 
   function pageKeys(items) {
     return new Set(items.flatMap(slotsOf).filter(slot => slot.reference && !slot.placeholder).map(slot => slot.pageKey));
   }
 
-  // Freeze reference-only occurrences on acceptance. A later eviction or
-  // compaction must not add an image to an earlier, verbatim question.
+  // A reference carries no version. Replay binds it to the most recent
+  // source at this display path, including earlier parts of this input.
   function recordPdfs(items, pdfs) {
-    const seen = pageKeys(items);
-    return pdfs.map(pdf => ({ ...pdf, pages: pdf.pages.map(page => page.kind === 'text' ? page : {
+    const latest = new Map();
+    for (const slot of items.flatMap(slotsOf)) {
+      if (slot.reference) latest.set(slot.path, slot.placeholder ? null : slot.pageKey);
+    }
+    return orderedPdfs(pdfs, true).map(pdf => ({ ...pdf, pages: pdf.pages.map(page => !page.images ? page : {
       ...page, images: page.images.map(({ part, image }) => {
         const key = pageImageKey(image);
-        if (seen.has(key)) return { part, referenceOnly: true };
-        seen.add(key);
+        if (latest.get(image.path) === key) return { part, referenceOnly: true };
+        latest.set(image.path, key);
         return { part, image: imageRef(image) };
       }),
     }) }));
@@ -70,8 +98,7 @@ function createImageHistory() {
     }
   }
 
-  function retainedSlots(items) {
-    const seen = new Set();
+  function retainedSlots(items, seen = new Set()) {
     return items.flatMap(slotsOf).filter(slot => {
       if (slot.placeholder) return false;
       if (!slot.reference) return true;
@@ -85,17 +112,20 @@ function createImageHistory() {
   const pdfTokens = slots => slots.reduce((sum, slot) => sum + (slot.tokens ?? 0), 0);
 
   function project(items, protocol, selected, evicted) {
-    const results = new Map();
+    const results = new Map(), emitted = new Set();
     const projected = items.map(item => {
       const slots = slotsOf(item);
       if (!slots.length) return item;
-      const images = slots.flatMap(slot => {
+      const { labels } = references.get(item);
+      const images = slots.flatMap((slot, index) => {
+        if (emitted.has(slot)) return [];
+        emitted.add(slot);
         const placeholder = slot.placeholder ?? evicted?.get(slot);
         if (placeholder) return [{ placeholder }];
         const image = selected?.get(slot);
         if (slot.reference && !image) return [];
         if (selected && !image) return [{ placeholder: 'Image unavailable or not authorized in this session.' }];
-        return [{ path: slot.path, label: slot.label, url: image?.url }];
+        return [{ path: slot.path, label: labels?.[index], url: image?.url }];
       });
       if (!images.length) return item;
       if (!isToolOutput(item)) return protocol.imageMessage(messageText(item), images);
@@ -109,7 +139,7 @@ function createImageHistory() {
     remember, apply, recordPdfs, bindPages, pageKeys,
     stageInput(items, images = [], pdfs, pdfIndex) {
       bindPages(items[pdfIndex], pdfs);
-      if (images.length) references.set(inputOwner(items), images.map(pending => ({ path: pending.path, pending, ref: pending })));
+      if (images.length) bindImages(inputOwner(items), images.map(pending => ({ path: pending.path, pending, ref: pending })));
     },
     rememberInput(items, paths, turnId, refs, pdfs, pdfIndex) {
       bindPages(items[pdfIndex], pdfs, turnId, refs?.length ?? 0);
@@ -118,6 +148,15 @@ function createImageHistory() {
       if (item) remember(item, paths, turnId, refs);
     },
     copy(from, to) { if (references.has(from)) references.set(to, references.get(from)); },
+    // Compaction prices one item per history position. Full tool projection
+    // can insert extra messages, so expand only the labeled questions here.
+    withAttachmentLabels(items, protocol) {
+      return items.map(item => {
+        const bound = references.get(item);
+        if (!bound?.labels?.some((label, i) => label && !bound.slots[i].reference && !bound.slots[i].placeholder)) return item;
+        return project([item], protocol)[0];
+      });
+    },
     // Use the same placeholder text and tool framing for local estimates.
     estimate(items, protocol, turn, allowlist) {
       const slots = items.flatMap(slotsOf);
@@ -136,7 +175,7 @@ function createImageHistory() {
         Array.isArray(parts) && parts.some(part => part?.type === 'input_image' || part?.type === 'image_url'));
     },
     keys(items) { return imageKeys(retainedSlots(items)); },
-    pdfTokens(items) { return pdfTokens(retainedSlots(items)); },
+    pdfTokens(items, seen) { return pdfTokens(retainedSlots(items, seen)); },
     async materialize(items, options) {
       const slots = (options.active ?? items).flatMap(slotsOf);
       if (!slots.length) return items;

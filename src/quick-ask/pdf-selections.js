@@ -1,51 +1,48 @@
 const { createDragCapture } = require('./drag-source');
+const { viewer } = require('./pdfjs/index');
+const { selectionContext } = require('./selection-position');
 
-// The public API identifies the file, but exposes neither the selected
-// physical pages nor their text. Read only the intersecting PDF.js text
-// layers. A DOM Range is in document order even for a backwards selection.
-function selectedText(node, range) {
-  if (!range.intersectsNode(node)) return '';
-  if (node.nodeType === 3) {
-    return node.data.slice(node === range.startContainer ? range.startOffset : 0,
-      node === range.endContainer ? range.endOffset : undefined);
-  }
-  if (node.nodeName === 'BR') return '\n';
-  if (node.nodeName !== 'SPAN' || node.classList.contains('endOfContent')) return '';
-  return Array.from(node.childNodes, child => selectedText(child, range)).join('');
+function repeatedContext({ full, text, from, to }) {
+  const normalized = full.replace(/\s+/g, ' ');
+  const quote = text.replace(/\s+/g, ' ');
+  if (normalized.indexOf(quote) !== normalized.lastIndexOf(quote))
+    return selectionContext(full.slice(0, from), full.slice(to));
 }
 
 function capturePdfRange(path, pages, range) {
-  const parts = [];
-  let page, endPage, previous, incomplete = false;
+  const parts = [], spans = [];
+  let page, endPage, previous, first, lastOffset, incomplete = false;
   for (const element of pages) {
     if (!range.intersectsNode(element)) continue;
-    const number = Number(element.dataset.pageNumber);
-    if (!Number.isSafeInteger(number) || number < 1) return null;
-    if (previous && number !== previous + 1) incomplete = true;
+    const selected = viewer.readSelection(element, range);
+    if (!selected) return null;
+    const { number, complete, text, position } = selected;
+    if (!complete || (previous && number !== previous + 1)) incomplete = true;
     previous = number;
-    const layer = element.querySelector('.textLayer');
-    // PDF.js appends endOfContent once a page's text is complete.
-    if (!layer?.querySelector('.endOfContent')) incomplete = true;
-    const text = layer ? Array.from(layer.childNodes, child => selectedText(child, range)).join('') : '';
     // The range can touch the edge of a page, or cross one without text.
     if (!text.trim() && !incomplete) continue;
+    first ??= selected;
     page ??= number;
     endPage = number;
     parts.push(text);
+    if (position?.first != null) {
+      const { start, end, ...span } = position;
+      spans.push(span);
+      if (spans.length === 1) span.start = start;
+      lastOffset = end;
+    }
   }
   if (!page) return null;
-  return createDragCapture({ path, page, endPage, incomplete, text: incomplete ? '' : parts.join('\n') });
+  if (spans.length) spans.at(-1).end = lastOffset;
+  const context = !incomplete && page === endPage ? repeatedContext(first) : undefined;
+  return createDragCapture({ path, page, endPage, ...context, spans: incomplete ? undefined : spans,
+    incomplete, text: incomplete ? '' : parts.join('\n') });
 }
 
 function createPdfSelections({ workspace, metadataCache, parseLinktext, resolveRole, openLink }) {
-  function pageAt(target) {
-    const element = target?.nodeType === 3 ? target.parentElement : target;
-    return element?.closest?.('.page');
-  }
-
   function capture(doc, target) {
-    const page = pageAt(target);
-    if (!page?.dataset.pageNumber) return null;
+    const page = viewer.numberedPageAt(target);
+    if (!page) return null;
     const selection = doc.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) return null;
     const range = selection.getRangeAt(0);
@@ -71,7 +68,7 @@ function createPdfSelections({ workspace, metadataCache, parseLinktext, resolveR
       if (!path) return null;
     }
     if (resolveRole(path) !== 'pdf') return null;
-    return capturePdfRange(path, root.querySelectorAll('.page'), range);
+    return capturePdfRange(path, viewer.pagesIn(root), range);
   }
 
   function register(owner, observeWindowDocuments, holder) {
@@ -95,12 +92,7 @@ function createPdfSelections({ workspace, metadataCache, parseLinktext, resolveR
     openLink(path + '#page=' + page, event);
   }
 
-  function isPdfTarget(target) {
-    const page = pageAt(target);
-    return Boolean(page && (page.dataset.pageNumber || page.querySelector('.textLayer')));
-  }
-
-  return { register, open, isPdfTarget };
+  return { register, open, isPdfTarget: viewer.isPdfTarget };
 }
 
 module.exports = { createPdfSelections, capturePdfRange };

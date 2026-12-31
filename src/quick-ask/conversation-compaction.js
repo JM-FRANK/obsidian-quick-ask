@@ -62,13 +62,14 @@ function createConversationCompaction({
     } catch (error) {
       return { status: "failed", error: imageFailure(error) };
     }
+    const priced = state.imageHistory.withAttachmentLabels(projected, protocolFor(state.config));
     await transaction.start({
       turnId,
       range,
       mode,
       trigger: reason,
       shadowedIds: Array.from({ length: count }, (_, index) => `item-${range.from + index}`),
-      estimatedBefore: measureItems(wireItems(state, projected)) + state.imageHistory.pdfTokens(range.items),
+      estimatedBefore: measureItems(wireItems(state, priced)) + state.imageHistory.pdfTokens(range.items),
       provider: state.config?.baseUrl ?? null,
       model: state.config?.model ?? null,
     });

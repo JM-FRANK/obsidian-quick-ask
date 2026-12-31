@@ -1,18 +1,17 @@
-const { pdfMathPage } = require("./pdf-math-page");
-const { resolveGlyph, comparisonGlyph, oddCharacters, points, rounded } = require("./pdf-math-fonts");
+const { MATH, MATH_ONLY, resolveGlyph, comparisonGlyph, oddCharacters, points, rounded } = require("./pdf-math-fonts");
 const { restoreFormula } = require("./pdf-math-parse");
 
 const ROMAN = new Set("0123456789+=()[]/.,;:!*<>|'-−–·×{}");
 const LETTERS = /^\p{L}+$/u;
 
-function pdfMathBodySize(pages) {
+function pdfMathBodySize(pages, mathFont = MATH) {
   // Preserve first occurrence on ties. Most pages have only a handful
   // of sizes, so round once per distinct size across the document.
   const sizes = new Map();
   const counts = new Map();
   for (const page of pages) {
     for (const glyph of page.glyphs) {
-      if (glyph.math) continue;
+      if (mathFont.test(glyph.font)) continue;
       if (!sizes.has(glyph.size)) sizes.set(glyph.size, rounded(glyph.size, 1));
       const size = sizes.get(glyph.size);
       counts.set(size, (counts.get(size) ?? 0) + 1);
@@ -34,8 +33,8 @@ function near(a, b, limit) {
   return Math.abs(a.y - b.y) < 9 && space > -3 && space < limit;
 }
 
-function mathMask(glyphs, body) {
-  const mask = glyphs.map(g => g.math);
+function mathMask(glyphs, body, mathFont) {
+  const mask = glyphs.map(g => mathFont.test(g.font));
   const small = g => g.size < 0.85 * body;
   const n = mask.length;
   // Walk in both directions so multi-letter text subscripts stay together.
@@ -78,8 +77,68 @@ function mathMask(glyphs, body) {
   return mask;
 }
 
-function runsOf(glyphs, body) {
-  const mask = mathMask(glyphs, body);
+// Math fonts also supply text punctuation and list/footnote marks.
+// A bare run of Latin letters on one baseline may just be an italic word,
+// also in brackets.
+function textRun(run) {
+  const seeds = run.filter(g => MATH_ONLY.test(g.font));
+  if (seeds.every(g => /^[•∙◦·*∗†‡–—−‐'"‘’“”`-]$/u.test(g.char))) return true;
+  return run.every(g => g.y === run[0].y && (/^(CMMI|LMMathItalic)/i.test(g.font) || /^[()[\]]$/.test(g.char)))
+    && /^[([]*[.,;:]*[a-z]{2,}[.,;:]*[)\]]*$/i.test(run.map(g => g.char).join(""));
+}
+
+// Bridge normal math spacing only if the added glyphs finish the expression.
+// A new square bracket could start a citation. Only close one already in the run.
+function extendTexRuns(runs, glyphs) {
+  const operator = /^[+−=<>×÷±∈≤≥≠≈⋅·/-]$/;
+  const closes = { "(": ")", "[": "]", "{": "}" };
+  for (const [k, item] of runs.entries()) {
+    const { run } = item;
+    const last = run.at(-1);
+    if (item.broken || /[.;:]/.test(last.char)) continue;
+    const stack = [];
+    function trackBracket({ char }) {
+      if (/^[([{]$/.test(char)) stack.push(closes[char]);
+      else if (/^[)\]}]$/.test(char)) return stack.pop() === char;
+      return true;
+    }
+    if (!run.every(trackBracket) || (!stack.length && !operator.test(last.char))) continue;
+    const next = runs[k + 1];
+    const onRow = i => glyphs[i] && Math.abs(glyphs[i].y - last.y) < 0.5
+      && near(glyphs[i - 1], glyphs[i], 0.32 * last.size);
+    let i = item.start + run.length;
+    while (i !== next?.start && onRow(i)) {
+      const g = glyphs[i];
+      if (!/^CMR\d/i.test(g.font)) break;
+      if (g.char === stack.at(-1) || g.char === "(") trackBracket(g);
+      else if (!/^\d$/.test(g.char) && !operator.test(g.char) && !(stack.length && g.char === ",")) break;
+      if (/^\d$/.test(g.char) && /^\d$/.test(glyphs[i - 1].char) && gap(glyphs[i - 1], g) >= 1.2) break;
+      i++;
+      if (!stack.length && /[)\]}]/.test(g.char)) {
+        // Retain a tightly attached exponent, as in [-1,1]².
+        while (i !== next?.start && /^CMR\d/i.test(glyphs[i]?.font) && /^\d$/.test(glyphs[i].char)
+            && glyphs[i].size < 0.85 * last.size && glyphs[i].y > last.y + 0.8
+            && glyphs[i].y < last.y + 0.75 * last.size && near(glyphs[i - 1], glyphs[i], 1.2)) i++;
+        break;
+      }
+    }
+    if (i <= item.end) continue;
+    // A script on the closing bracket may start the next run, as in (x+1)^{2-n}.
+    const attached = i === next?.start && near(glyphs[i - 1], glyphs[i], 1.2) && !/[.,;:]/.test(glyphs[i].char);
+    if (operator.test(glyphs[i - 1].char) || stack.length || attached) {
+      if (i !== next?.start || next.broken || !(attached || onRow(i)) || glyphs[i].char === ".") continue;
+      if (!next.run.every(trackBracket) || stack.length || operator.test(next.run.at(-1).char)) continue;
+      i = next.start + next.run.length;
+      runs.splice(k + 1, 1);
+    }
+    run.push(...glyphs.slice(item.start + run.length, i));
+    item.end = i;
+    item.right = Math.max(...run.map(g => g.x + g.width));
+  }
+}
+
+function runsOf(glyphs, body, mathFont) {
+  const mask = mathMask(glyphs, body, mathFont);
   const runs = [];
   let continuation = -1;
   for (let i = 0; i < mask.length;) {
@@ -102,11 +161,13 @@ function runsOf(glyphs, body) {
       i++;
     }
     const run = glyphs.slice(start, i);
-    if (!run.some(g => g.math)) continue;
-    while (run.length > 1 && !run.at(-1).math && ".,;:".includes(run.at(-1).char)) run.pop();
+    if (!run.some(g => mathFont.test(g.font))) continue;
+    while (run.length > 1 && !mathFont.test(run.at(-1).font) && ".,;:".includes(run.at(-1).char)) run.pop();
+    if (mathFont === MATH_ONLY && textRun(run)) continue;
     runs.push({ run, broken, start, end: i,
       left: Math.min(...run.map(g => g.x)), right: Math.max(...run.map(g => g.x + g.width)) });
   }
+  if (mathFont === MATH_ONLY) extendTexRuns(runs, glyphs);
   const claimed = new Set(runs.flatMap(r => r.run));
   const text = glyphs.filter(g => !claimed.has(g) && g.size > 0.8 * body);
   const small = glyphs.filter(g => !claimed.has(g) && g.size < 0.85 * body && g.char.trim());
@@ -162,6 +223,25 @@ function formulaRules(glyphs, rules, used) {
   return inside;
 }
 
+// A one-sided bar can pass typesetting even when a Roman numerator or
+// denominator was left in the text. Compare baselines across the bar so
+// ordinary prose on the next line does not invalidate a real overline.
+function splitFraction(run, rules, glyphs, body) {
+  return rules.some(r => {
+    const y = (r.y0 + r.y1) / 2;
+    const underBar = g => {
+      const x = points(g.x + g.width / 2);
+      return r.x0 <= x && x <= r.x1;
+    };
+    const part = run.filter(underBar);
+    if (!part.length) return false;
+    const above = points(part[0].y) > y;
+    if (part.some(g => (points(g.y) > y) !== above)) return false;
+    return glyphs.some(g => g.char.trim() && underBar(g) && (points(g.y) > y) !== above
+      && part.some(p => Math.abs(p.y - g.y) < body));
+  });
+}
+
 // A nearby unclaimed bar with text above and below can be a fraction
 // whose numerator and denominator were both set in the body font.
 function markLoose(runs, glyphs, body, rules, used) {
@@ -179,16 +259,18 @@ function markLoose(runs, glyphs, body, rules, used) {
   }
 }
 
-function inlinePdfFormulas(page, body) {
-  if (!body || !page.glyphs.some(g => g.math && !g.rotated)) return [];
+function inlinePdfFormulas(page, body, mathFont = MATH) {
+  if (!body || !page.glyphs.some(g => mathFont.test(g.font) && !g.rotated)) return [];
   const glyphs = page.glyphs.filter(g => !g.rotated);
-  const runs = runsOf(glyphs, body);
+  const runs = runsOf(glyphs, body, mathFont);
   const horizontal = page.rules.filter(r => r.x1 - r.x0 >= 2 * Math.max(r.y1 - r.y0, r.thickness));
   const used = new Set();
   for (const item of runs) {
     const resolved = item.run.map(resolveGlyph);
     const rules = formulaRules(resolved, horizontal, used);
     const latex = restoreFormula(resolved, rules);
+    if (mathFont === MATH_ONLY && /\\(?:over|under)line/.test(latex)
+        && splitFraction(item.run, rules, glyphs, body)) item.loose = true;
     item.formula = {
       latex, glyphs: resolved.map(comparisonGlyph),
       rules: rules.map(r => ({ x0: rounded(r.x0, 2), x1: rounded(r.x1, 2), y: rounded((r.y0 + r.y1) / 2, 2) })),
@@ -199,4 +281,4 @@ function inlinePdfFormulas(page, body) {
   return runs.map(item => item.formula);
 }
 
-module.exports = { pdfMathPage, pdfMathBodySize, inlinePdfFormulas };
+module.exports = { pdfMathBodySize, inlinePdfFormulas };

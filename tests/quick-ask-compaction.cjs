@@ -31,6 +31,7 @@ function makeStore() {
 
 test('the fallback instruction names exactly the pinned sections without asking for a file list', () => {
   const instruction = buildSummaryInstruction();
+  assert.deepEqual(SUMMARY_SECTIONS, ['Goal', 'Constraints & Preferences', 'Questions and Conclusions', 'Open Questions', 'Critical Context']);
   for (const section of SUMMARY_SECTIONS) assert.match(instruction, new RegExp(`## ${section.replace(/[&]/g, '\\&')}`));
   assert.match(instruction, /Do not list a file inventory/);
   assert.equal(instruction.includes('<referenced-files>'), false, 'the inventory is appended by Quick Ask, not the model');
@@ -40,7 +41,7 @@ test('the fallback instruction names exactly the pinned sections without asking 
 test('an earlier checkpoint in the range is consolidated rather than nested', () => {
   const instruction = buildSummaryInstruction({ hasEarlierCheckpoint: true });
   assert.match(instruction, /An earlier compacted summary is included above/);
-  assert.match(instruction, /do not nest or quote the earlier summary/);
+  assert.match(instruction, /carry over the user's instructions and corrections word for word; do not nest the earlier summary/);
 });
 
 test('a framed checkpoint carries the preamble and the deterministic inventory', () => {

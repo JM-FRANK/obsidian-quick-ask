@@ -7,6 +7,7 @@ const { createMarkdownVisuals } = require("./markdown-visuals");
 const { createSelectionHover } = require("./selection-hover");
 const { observeStatusBarInset } = require("./status-bar-layout");
 const { imageMime, imagePaths } = require("./images");
+const { createImageFiles, isImageCachePath } = require("./image-files");
 const { droppedFilePaths } = require("./file-input");
 const { pickerOptions, isCompositionEvent } = require("./file-picker");
 const { selectionRange } = require("./pending-context");
@@ -91,7 +92,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
     const caches = [imageDirectory, ...["scholar-workbench", "quick-ask"].map(id => `${configDirectory}/plugins/${id}/quick-ask/image-cache`)];
     if (caches.some(directory => path.startsWith(`${directory}/`) && !path.slice(directory.length + 1).includes("/"))) return true;
     // A cache from a different configuration directory is not a Vault attachment.
-    return !/^[^/]+\/plugins\/(quick-ask|scholar-workbench)\/quick-ask\/image-cache\//.test(path) && resolveRole(path) === "image";
+    return !isImageCachePath(path) && resolveRole(path) === "image";
   }
 
 
@@ -190,7 +191,7 @@ function createQuickAskEnvironment(plugin, { getLanguage = () => "en", canNetwor
       resolveReference,
     },
 
-    images: require("./image-files").createImageFiles({
+    images: createImageFiles({
       adapter: vault.adapter, directory: imageDirectory, files: () => vault.getFiles(),
       readable: readableImagePath, owner: () => ownerWindow() ?? globalThis,
       encodeBase64(bytes) {

@@ -100,24 +100,36 @@ Details:
 
 Add a PDF from your Vault with `[[` or by dragging it from the file explorer. Quick Ask reads it at once and shows it above the input. It is sent with your next question.
 
-- **Short PDF** (up to about 50,000 tokens of text): the row says **whole** and the page count, and the whole file is sent.
+- **Short PDF** (up to about 50,000 tokens of text): the row says **whole** and the page count, and the whole file is sent. Only the reference list of a paper is left out; the model knows its pages and can read them. Appendices, author biographies and figures among the references are still sent.
 - **Long PDF**: the row shows a page field like the one in Obsidian's PDF toolbar, such as `book.pdf ( __ / 1000 )`. Leave it empty to send only the outline, or enter pages such as `5`, `5-8` or `5, 8-10`. Use the number shown in brackets in the PDF toolbar, not the number printed on the page.
-- A row turns red for a file that needs a password, is damaged, is not a PDF or is missing, and for a page that cannot be rendered. Remove it before sending. If the picked pages do not fit, pick fewer; nothing is trimmed for you.
+- A row turns red and says why if the file needs a password, is damaged, is not a PDF or is missing, or if Quick Ask cannot recognize its pages or make one of the images. Remove it before sending. To try again, add it once more, or click **Retry this question** if you had already sent the question. If the picked pages do not fit, pick fewer; nothing is trimmed for you.
 - The row stays after sending. The PDF is not sent again; enter pages in the field to send more of a long one. A line below the answer lists the pages sent with that question and the pages the model read while answering it. Ctrl/Cmd-hover a page number to preview it.
-- The model can also read further pages of a PDF already added to the conversation, and search it, but no other PDF. One search can look for several words, also in different languages. **Thoughts & tools** shows which pages it read, the regular expression it searched with, such as `扳手|wrench` for either word, and how many pages matched. Pages that only matched a search are not in the line below the answer.
+- The model can also read further pages of a PDF already added to the conversation, view a formula, table, figure or any other part of a page, and search it, but no other PDF. One search can look for several words, also in different languages. **Thoughts & tools** shows which pages it read, what it viewed, the regular expression it searched with, such as `扳手|wrench` for either word, and how many pages matched. Pages that only matched a search or where it only viewed an image are not in the line below the answer.
+
+Formulas, tables and figures reach the model as images, because their extracted text is often garbled:
+
+- **Display formulas and tables** go along with the text of their page, up to 50 images for one question, including the pages the model reads while answering. The model knows where the others are and can view them itself.
+- **Figures**: normally only the caption is sent. The model views a figure when it needs it.
+- **Paragraphs full of garbled inline formulas** are sent as text with a note that the formulas may be garbled. The model can view such a paragraph as an image.
+- A page that cannot be recognized is sent as an image of the whole page. If no page with text can be recognized, the question is not sent.
+- Preparing the images takes a moment. If you send before they are ready, the question waits for them.
 
 To ask about one passage, select it in a PDF tab or in a PDF embedded in a note, and drag it onto the input or the waiting items above it. The PDF comes along if the conversation does not have it yet; for a long one, the page field starts empty.
 
 - The selection shows its text and page number, the same number you would enter in the page field. A selection across two pages shows both, such as **pages 9–10**. Click it to open the first page, or Ctrl/Cmd-click to open it in a new tab.
+- If the same words occur more than once on the page, the text around your selection goes along, so that the model knows which place you mean.
 - Obsidian loads a PDF's text page by page. If the text of a selected page has not loaded yet, nothing is added and a notice says so. Drag the selection in smaller parts, a few pages at a time.
+- A selection that touches a formula, table or figure, or its caption, brings an image of it. Selected text with inline formulas can bring an image of that passage, one for each column. The selection then shows **with image** beside its page number, also after sending. If the image cannot be made, the selection turns red and says why, and the question is not sent. Remove the selection. To try again, drag it in once more. If these images do not fit into one request, the question is not sent; select less.
 - Removing a selection keeps the PDF. Removing a PDF you have not sent yet also removes its selections.
 
 Details:
 
-- Inline formulas are sent as LaTeX when a paper sets its formulas in TeX fonts and its body text in another font, as many conference papers do. Quick Ask typesets each formula again and compares it with the page; one that does not match is sent as the extracted text. Display formulas, formulas in other PDFs and formulas in a dragged selection are also sent as extracted text, which can be garbled. Check important formulas against the PDF.
-- Pages with little or no text, such as scans and handwriting, are sent as images, so the model needs **Supports images** turned on. Otherwise the model only gets a note that the page image is not included, and the page is not in the line below the answer. For a short PDF, hover over its row to see which pages these are. After you switch to a model that supports images, such pages are not sent again by themselves: remove the row and add the PDF again, pick the pages again for a long one, or ask the model to read them.
+- Inline formulas are sent as LaTeX when a paper sets its formulas in LaTeX's default fonts, Computer Modern or Latin Modern, as most papers written in LaTeX do. Quick Ask typesets each formula again and compares it with the page; one that does not match is sent as the extracted text, as are inline formulas in other PDFs and in a dragged selection. That text can be garbled.
+- Quick Ask can miss a display formula, cut off one that spans two columns or take one for a figure. The image of a paragraph can show only part of it. Check important formulas against the PDF.
+- Pages with little or no text, such as scans and handwriting, are sent as images. Images of whole pages have a ruler along the top and left edges, so that the model can ask for one part of the page. The model needs **Supports images** turned on. Otherwise it only gets a note that the page image is not included, and the page is not in the line below the answer. Formulas and tables are then sent as extracted text. For a short PDF, hover over its row to see which pages these are. After you switch to a model that supports images, such pages are not sent again by themselves: remove the row and add the PDF again, pick the pages again for a long one, or ask the model to read them.
+- If an image cannot be made while the model reads pages by itself, the model is told which page failed and can continue from the next one.
 - A question is still required: a PDF cannot be sent on its own.
-- Each request has a limit on images. When earlier PDF page images leave the context to stay within it, a line below that answer says how many.
+- Each request has a [limit on images](#images). When earlier images from a PDF leave the context to stay within it, a line below that answer says how many.
 - Later changes to the file are not tracked. Remove the row and add the file again to send the new version. PDF annotations are not read, and there is no OCR.
 
 #### Roles
@@ -128,7 +140,7 @@ Details:
 
 - A custom prompt replaces the built-in reading role. The fixed tool, read-only and formula/diagram formatting rules still apply.
 - Editing a role does not update conversations that already saved it. New conversations take the current conversation's role and the global default model.
-- An unedited Study Quiz preset from an older version upgrades to English; edited prompts and existing conversations keep their text.
+- An unedited Study Quiz preset from an older version upgrades to the current English text; edited prompts and existing conversations keep their text.
 
 #### Models and reasoning effort
 
@@ -165,7 +177,7 @@ Whenever a conversation is idle, you can switch it to any model in the model men
 - A compaction that only the previous connection can use is replaced by the full history, so the next question may compact again.
 - The context estimate starts afresh, and total token usage keeps adding up. Your search and effort choices stay, as far as the new model supports them.
 - If an earlier question cannot be carried over, for example because a tool call recorded with it is damaged, the switch does not happen. A notice names the question, and nothing changes.
-- While the conversation contains images or PDF page images, it cannot switch to a model without **Supports images**. The notice names the first question with an image. Withdraw back past it, compact the conversation to move earlier images out, start a new conversation, or turn the switch on if the model can view images.
+- While the conversation contains images, including those from a PDF, it cannot switch to a model without **Supports images**. The notice names the first question with an image. Withdraw back past it, compact the conversation to move earlier images out, start a new conversation, or turn the switch on if the model can view images.
 
 #### Images
 
@@ -173,6 +185,7 @@ Add **PNG/JPEG/WebP** images with `[[`, by dragging from the Vault or elsewhere,
 
 - Attach up to **20 images** per question, each up to **20 MiB**. Quick Ask resizes only images over 3000 pixels on either side or 7 MB.
 - The model needs **Supports images** turned on in **Model connections**. Without it, an image you drop, paste or pick is refused with a notice, and the model cannot read images from your notes. An image link in pasted text stays, marked red. Images already in the draft stay too. Remove them, switch models or turn the switch on before sending. Turning it off for a model in use keeps sending the images already in the conversation.
+- The model sees the Vault path of each image you attach, so you can refer to it by name, such as `b.png`. Pasted images have no name.
 - New attachments and images read with `get-image` stay in the conversation. Quick Ask resends them on follow-ups and tool calls until compaction removes them. It replaces changed or missing images with a permanent note. Send the image again to show a new or restored version. Thumbnails in the conversation mark such images. A file changed or deleted while Obsidian is open is marked at once, before your next question.
 - Each request can include **100 images** and **45 MB after base64 encoding**. Quick Ask replaces the oldest images first. If this question alone exceeds the limit, remove some attachments.
 - Quick Ask reuses matching Vault files and caches other pasted or external images. **Keep cached images** has been removed. Even if you turned it off, restarting Obsidian now keeps images. Deleting a conversation or clearing conversations removes unused cached images and keeps draft images.

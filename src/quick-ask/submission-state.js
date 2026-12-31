@@ -1,5 +1,5 @@
 const { submissionSelections } = require("./history-selections");
-const { settlePdfDraft } = require("./pdf-attachments");
+const { settlePdfDraft } = require("./pdf-draft");
 
 const pdfChoices = entries => JSON.stringify((entries ?? []).map(({ path, pages }) => [path, pages]));
 
@@ -52,7 +52,7 @@ function prepareSubmission(messages, current, submission, retry = false) {
     (submission.images ?? []).length === (current.pending.images ?? []).length &&
     (submission.images ?? []).every((path, at) => path === current.pending.images[at]) &&
     pdfChoices(current.pending.pdfs) === pdfChoices(submission.pending.pdfs);
-  const draft = !retry || restored ? clearSubmittedDraft(current, submission.pdfs) : current;
+  const draft = !retry || restored ? clearSubmittedDraft(current, submission.pdfs?.filter(row => !row.selectionOnly)) : current;
   // `cleared`: this retry took the restored draft, so a failure hands it back.
   return { messages: next, entry, cleared: Boolean(retry && restored), draft: { ...draft, failedSubmission: null } };
 }

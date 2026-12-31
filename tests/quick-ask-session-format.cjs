@@ -909,7 +909,7 @@ for (const protocol of ['responses','chat-completions']) {
     const f = fixture(legacy(options),n=>{
       if (n>2) return reply();
       const calls = ['a','b'].map((letter,index)=>({id:letter+n,index,type:'function',
-        function:{name:'get-full-file',arguments:'{"path":"missing.md"}'}}));
+        function:{name:'read-text-file',arguments:'{"path":"missing.md"}'}}));
       return cc ? chat({role:'assistant',content:'intermediate',tool_calls:calls},'tool_calls')
         : response([wire.assistantMessage('intermediate'),...calls.map(c=>({type:'function_call',call_id:c.id,...c.function}))]);
     });
@@ -920,11 +920,14 @@ for (const protocol of ['responses','chat-completions']) {
     const outputs = saved.records.filter(r=>r.kind==='history/output');
     assert.deepEqual(outputs.map(r=>r.payload.event.kind),['assistant','result','result','assistant','result','result','assistant']);
     assert.ok(outputs.slice(0,-1).every(r=>r.payload.tool));
+    const names = outputs.flatMap(r => r.payload.event.blocks ?? []).flatMap(block => block.parts ?? [block])
+      .filter(part => part.kind === 'call').map(part => part.name);
+    assert.deepEqual(names, Array(4).fill('read-text-file'));
     const reopened = fixture(f.text(),reply);
     const {state,parsed} = await reopened.runtime.load(id);
     assert.equal(JSON.stringify(state.items),JSON.stringify(f.runtime.stateFor(id).items));
     const process = conversationFromRecords(parsed.records).find(m=>m.kind==='process');
-    assert.equal(process.steps.filter(s=>s.call?.name==='get-full-file').length,4);
+    assert.equal(process.steps.filter(s=>s.call?.name==='read-text-file').length,4);
     await f.runtime.send(id,'next');
     await reopened.runtime.send(id,'next');
     assert.equal(f.requests.at(-1),reopened.requests.at(-1));
@@ -1191,12 +1194,12 @@ test('retrieve of hosted search and its process steps allows the first legacy co
 
 for (const mode of ['filtered','mixed','incomplete','failed','stopped']) {
   test('Responses commits missing outcomes before the next request for '+mode+' calls', async () => {
-    const call = {type:'function_call',call_id:'c',name:['filtered','mixed'].includes(mode)?'mystery':'get-full-file',arguments:'{}'};
+    const call = {type:'function_call',call_id:'c',name:['filtered','mixed'].includes(mode)?'mystery':'read-text-file',arguments:'{}'};
     const wire = protocolFor(config);
     const reply = () => response([wire.assistantMessage('ok')]);
     const f = fixture(legacy(),n=>{
       if (n > 1) return reply();
-      if (mode === 'mixed') return response([call,{...call,call_id:'known',name:'get-full-file'}]);
+      if (mode === 'mixed') return response([call,{...call,call_id:'known',name:'read-text-file'}]);
       if (mode === 'filtered' || mode === 'incomplete') return response([call],mode === 'incomplete');
       return {status:200,body:(async function* () {
         yield response([]).body[0];
@@ -1254,7 +1257,7 @@ test('Responses backfills the committed callId alias once, with identical live a
 });
 
 test('an empty terminal output keeps confirmed unknown calls alongside executed calls', async () => {
-  const calls = ['get-full-file','mystery'].map((name,i)=>({
+  const calls = ['read-text-file','mystery'].map((name,i)=>({
     type:'function_call',id:'fc'+i,call_id:'c'+i,name,arguments:'{}',
   }));
   const first = response([]);
@@ -1276,7 +1279,7 @@ test('an empty terminal output keeps confirmed unknown calls alongside executed 
 });
 
 test('a partial terminal output matches call_id before its shifted array index', async () => {
-  const a = {type:'function_call',id:'fc_a',call_id:'a',name:'get-full-file',arguments:'{}'};
+  const a = {type:'function_call',id:'fc_a',call_id:'a',name:'read-text-file',arguments:'{}'};
   const b = {type:'function_call',call_id:'b',name:'mystery',arguments:'{}'};
   const first = response([b]);
   first.body.splice(1,0,...[a,{...b,id:'fc_b'}].map((item,output_index)=>
@@ -1298,7 +1301,7 @@ test('a partial terminal output matches call_id before its shifted array index',
 });
 
 test('an accepted overflow settles usage and backfills confirmed calls without resubmitting', async () => {
-  const item = {type:'function_call',id:'fc',call_id:'c',name:'get-full-file',arguments:'{}'};
+  const item = {type:'function_call',id:'fc',call_id:'c',name:'read-text-file',arguments:'{}'};
   const failure = {error:{code:'CONTEXT_OVERFLOW'},output:[],usage:{input_tokens:18,output_tokens:2,total_tokens:20}};
   const f = fixture(legacy({...config,baseUrl:'https://api.openai.com/v1'}),n=>n===3 ? {status:200,body:[response([]).body[0],
     'data: '+JSON.stringify({type:'response.output_item.done',output_index:0,item})+'\n\n',
@@ -1324,7 +1327,7 @@ test('an accepted overflow settles usage and backfills confirmed calls without r
 });
 
 test('arguments.done with only an output index confirms the original call before a stream error', async () => {
-  const item = {type:'function_call',id:'fc',call_id:'c',name:'get-full-file',arguments:''};
+  const item = {type:'function_call',id:'fc',call_id:'c',name:'read-text-file',arguments:''};
   const args = '{"path":"x.md"}';
   const f = fixture(legacy(),()=>({status:200,body:[response([]).body[0],...[
     {type:'response.output_item.added',output_index:0,item},
@@ -1340,7 +1343,7 @@ test('arguments.done with only an output index confirms the original call before
 });
 
 test('a stream error preserves only completed calls, never partial argument deltas', async () => {
-  const call = {type:'function_call',id:'fc',call_id:'partial',name:'get-full-file',status:'in_progress'};
+  const call = {type:'function_call',id:'fc',call_id:'partial',name:'read-text-file',status:'in_progress'};
   const frame = (event,data) => 'event: '+event+'\ndata: '+JSON.stringify(data)+'\n\n';
   const f = fixture(legacy(),n=>n>1 ? response([]) : {status:200,body:[
     response([]).body[0],
@@ -1524,7 +1527,8 @@ test('replay keeps retained images on the last user message before a trailing no
   assert.equal((await f.runtime.send(id, 'Continue')).status, 'complete');
   const { input } = JSON.parse(f.requests[0]);
   const illustrated = input.filter(item => item.content?.some(part => part.type === 'input_image'));
-  assert.deepEqual(illustrated.map(messageText), ['Question']);
+  assert.deepEqual(illustrated.map(item => item.content.map(part => part.text ?? part.type)),
+    [['Question', 'fig.png', 'input_image']]);
   assert.ok(input.some(item => item.type === 'future-input'));
 });
 
@@ -1726,3 +1730,42 @@ test('switching checks inline images in imported legacy input even without a tur
     assert.equal(f.text(), before);
   }
 });
+
+for (const protocol of ['responses', 'chat-completions', 'anthropic-messages']) {
+  test(protocol + ' renames only the file calls in native and neutral history during replay', () => {
+    const config = { protocol }, name = 'get-full-file';
+    const input = { path: 'get-full-file.md' }, args = JSON.stringify(input);
+    const output = '1 | get-full-file';
+    const call = protocol === 'responses'
+      ? { type: 'function_call', call_id: 'c', name, arguments: args }
+      : protocol === 'chat-completions'
+        ? { role: 'assistant', content: null, reasoning_content: name,
+          tool_calls: [{ id: 'c', type: 'function', function: { name, arguments: args } }],
+          extra_content: { google: { nativeContent: { role: 'model', parts: [
+            { functionCall: { id: 'c', name, args: input }, thoughtSignature: name },
+          ] } } } }
+        : { type: 'anthropic_message', role: 'assistant', content: [
+          { type: 'thinking', thinking: name, signature: 'signed' },
+          { type: 'tool_use', id: 'c', name, input },
+        ] };
+    const result = protocolFor(config).toolContinuationItems({ calls: [{ name, callId: 'c' }], outputs: [output] }).at(-1);
+    const features = protocol === 'anthropic-messages' ? [NEUTRAL_HISTORY, 'anthropic-messages-v1'] : [NEUTRAL_HISTORY];
+    const records = [declaration(0, null, features),
+      line(1, 'turn/started', { turnId: 'old' }),
+      line(2, 'item/output', { item: call, tool: true }), line(3, 'item/output', { item: result, tool: true })];
+    const expected = copy(call);
+    if (protocol === 'responses') expected.name = 'read-text-file';
+    else if (protocol === 'chat-completions') {
+      expected.tool_calls[0].function.name = 'read-text-file';
+      expected.extra_content.google.nativeContent.parts[0].functionCall.name = 'read-text-file';
+    } else expected.content[1].name = 'read-text-file';
+    const native = protocol === 'anthropic-messages' ? records : records.slice(1);
+    for (const log of [native, sessionViews({ config }, records).neutral]) {
+      const original = copy(log);
+      const { replay, neutral } = sessionViews({ config }, log);
+      assert.deepEqual(replay.slice(-2).map(r => r.payload.item), [expected, result]);
+      assert.deepEqual(log, original);
+      assert.doesNotMatch(JSON.stringify(neutral), /read-text-file/);
+    }
+  });
+}

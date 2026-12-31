@@ -66,7 +66,7 @@ function fixture(t) {
   const workers = [], reads = [];
   const files = {
     async open() {
-      return { document: { numPages: 1 }, release() {},
+      return { totalPages: 1, release() {},
         async readPage(number) { reads.push(number); return { kind: 'text', text: 'a'.repeat(48) }; } };
     },
     createSearchWorker(source) {
@@ -88,6 +88,20 @@ function fixture(t) {
     tools.execute({ name: 'search-pdf', arguments: { path, pattern } }, {}, fits, signal);
   return { workers, reads, search, files };
 }
+
+test('validation and the worker accept redundant punctuation escapes without losing Unicode semantics', async t => {
+  const { search, files } = fixture(t);
+  files.open = async () => ({ totalPages: 1, release() {},
+    readPage: async () => ({ kind: 'text', text: 'A-文%:.' }) });
+  assert.equal((await search('(?i)^a\\-\\p{Script=Han}\\%\\:\\.$')).matches, 1);
+  assert.equal(match('[a\\-z]', 'm').matches, 0);
+  assert.equal(match('[a\\-z]', '-').matches, 1);
+  assert.equal(match('\\\\-', '\\-', '-').matches, 1);
+  assert.equal((await search('(?i)\\%\\p{Bad}')).ok, false);
+  for (const ch of `,=!"#&'<>@_~;\` ，-%:`) assert.equal(match('^\\' + ch + '$', ch).matches, 1, ch);
+  assert.equal(match('[\\w\\,\\-]+$', 'a,-').matches, 1);
+  assert.throws(() => match('\\h', 'h'), /Invalid escape/);
+});
 
 test('invalid Unicode patterns report the engine reason once before reading pages', async t => {
   const { search, reads, workers } = fixture(t);
@@ -127,7 +141,7 @@ test('Stop terminates the active worker without waiting for the timeout or disca
   assert.equal((await pending).output, 'Cancelled');
   assert.ok(performance.now() - start < 500);
   assert.equal(workers[0].terminate.mock.callCount(), 1);
-  assert.equal((await search('^')).output, '0 matches.');
+  assert.equal((await search('^')).output, '<quick_ask_context>\n0 matches.\n</quick_ask_context>');
   assert.deepEqual(reads, [1]);
 });
 
@@ -150,7 +164,7 @@ test('worker errors and failed posts terminate the worker and leave the cache us
 
 test('the context estimate includes the counts line and the complete excerpt', async t => {
   const { search } = fixture(t);
-  const output = '1 match.\nPages per matched text: a 1.\np. 1: ' + 'a'.repeat(48);
+  const output = '<quick_ask_context>\n1 match.\nPages per matched text: a 1.\np. 1: ' + 'a'.repeat(48) + '\n</quick_ask_context>';
   const costs = [];
   const result = await search('a', undefined, (path, tokens = 0) => {
     costs.push(tokens);

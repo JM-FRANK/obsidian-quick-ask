@@ -25,7 +25,7 @@ test('openPdf keeps the caller buffer intact and releases every loading task', a
   const released = [];
   const bytes = new TextEncoder().encode('%PDF-1.7');
   const pdf = await openPdf(bytes.buffer, fakeLoader({ numPages: 1 }, released));
-  assert.equal(pdf.document.numPages, 1);
+  assert.equal(pdf.totalPages, 1);
   assert.equal(bytes.length, 8);
   await pdf.release();
   for (const [input, name, result] of [
@@ -102,7 +102,7 @@ test('page and document use the same display path, count raw text and keep origi
 
 test('50,000 is full and the first excess token stops reading', async () => {
   const pdf = {
-    document: { numPages: 20 },
+    totalPages: 20,
     readPage: async number => {
       assert.ok(number <= 21);
       if (number === 20) return { kind: 'text', tokens: 2400, lines: [] };
@@ -111,19 +111,28 @@ test('50,000 is full and the first excess token stops reading', async () => {
     },
   };
   assert.equal((await readPdfContent(pdf)).tokens, 49900);
-  pdf.document.numPages = 30;
+  pdf.totalPages = 30;
   assert.deepEqual(await readPdfContent(pdf), { content: 'outline', tokens: 50001 });
-  pdf.document.numPages = 20;
+  pdf.totalPages = 20;
   pdf.readPage = async () => ({ kind: 'image', tokens: 0, lines: [] });
   const full = await readPdfContent(pdf);
   assert.equal(full.content, 'full');
   assert.equal(full.tokens, 50000);
 });
 
+async function readOutline(document) {
+  const pdf = await openPdf(new Uint8Array(), fakeLoader(document, []));
+  try {
+    return await readPdfOutline(pdf);
+  } finally {
+    await pdf.release();
+  }
+}
+
 test('bookmarks resolve physical pages, retain broken destinations and distinguish no outline', async () => {
-  assert.equal(await readPdfOutline({ getOutline: async () => null }), null);
+  assert.equal(await readOutline({ getOutline: async () => null }), null);
   const ref = { num: 22 };
-  const text = await readPdfOutline({
+  const text = await readOutline({
     numPages: 18,
     getOutline: async () => [
       { title: '1 Introduction', dest: [0], items: [
@@ -144,10 +153,10 @@ test('outline removes complete deepest levels before cutting top-level entries w
   const large = { title: 'a '.repeat(2001) };
   const child = { title: 'Child', items: [large] };
   const document = { getOutline: async () => [{ title: 'Root', items: [child] }, { title: 'Next' }] };
-  assert.equal(await readPdfOutline(document), 'Root\n  Child\nNext');
+  assert.equal(await readOutline(document), 'Root\n  Child\nNext');
   child.title = large.title;
-  assert.equal(await readPdfOutline(document), 'Root\nNext');
-  const cut = await readPdfOutline({ getOutline: async () => [{ title: 'First' }, large, { title: 'Last' }] });
+  assert.equal(await readOutline(document), 'Root\nNext');
+  const cut = await readOutline({ getOutline: async () => [{ title: 'First' }, large, { title: 'Last' }] });
   assert.equal(cut, 'First\n[2 entries not listed]');
   assert.ok(estimateText(cut) <= 2000);
 });
@@ -363,9 +372,16 @@ test('a single page and a full read share checked formulas, geometry and origina
   assert.equal(alone.items, parts);
   assert.equal(alone.lines[0].right, 56);
   assert.deepEqual(calls, [2, 1, 2]);
+  // Use the checker's TeX metrics for the x, not the PDF text item's advance.
+  assert.deepEqual(alone.checkedBoxes, [[20.07, 702.62, 20.07 + 5.74, 702.62 + 0.7 * 10.04]]);
+  const unavailable = await openPdf(new Uint8Array(), load, async () => []);
+  const unchecked = await unavailable.readPage(2);
+  assert.deepEqual(unchecked.checkedBoxes, []);
+  assert.equal(unchecked.text, joinPdfLines(pdfItemLines(parts)));
+  await unavailable.release();
   fonts.get('body').name = 'LMRoman10-Regular';
   const third = await open();
-  assert.equal((await third.readPage(2)).text, joinPdfLines(pdfItemLines(parts)));
+  assert.equal((await third.readPage(2)).text, alone.text);
   await second.release();
   await third.release();
 });

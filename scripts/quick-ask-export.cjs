@@ -118,6 +118,10 @@ function managedFiles({ source, ref, worktree = false }) {
   const readmeAssets = ['assets/video-cover.jpg', 'assets/selection-exploration.gif', 'assets/context-control.gif', 'assets/model-and-role.png', 'assets/rich-answers.png'];
   const managed = new Map();
   const put = (name, from, bytes = read(from)) => managed.set(name, { bytes, from });
+  for (const name of ['src/quick-ask/pdf-layout-008/index.mjs', 'tests/fixtures/quick-ask-pdf/images.pdf',
+    'tests/fixtures/quick-ask-pdf/images.json', 'tests/fixtures/quick-ask-pdf/.gitattributes']) {
+    if (worktree ? fs.existsSync(path.join(source, name)) : available.has(name)) put(name, name);
+  }
   for (const name of [...available].sort()) {
     if (name.startsWith('release/quick-ask/docs/adr/')) throw new Error('Maintain Quick Ask ADRs only in docs/adr/');
     if (name.startsWith('src/quick-ask/') && /\.(js|css)$/.test(name) ||

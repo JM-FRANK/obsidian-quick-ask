@@ -7,13 +7,14 @@
 const DRAG_MIME = "application/x-scholar-quick-ask-selection";
 const { selectionUnitPosition } = require('./selection-position');
 
-function createDragCapture({ path, from, to, text, fileText, page, endPage, incomplete }) {
+function createDragCapture({ path, from, to, text, fileText, page, endPage, spans, before, after, incomplete }) {
   if (typeof path !== "string" || path.length === 0) return null;
   if (page != null) {
     if (!Number.isSafeInteger(page) || page < 1 ||
         (endPage != null && (!Number.isSafeInteger(endPage) || endPage < page))) return null;
     if (!incomplete && (typeof text !== "string" || !text.length)) return null;
-    return { path, text, page, ...(endPage > page && { endPage }), ...(incomplete && { incomplete: true }) };
+    return { path, text, page, ...(endPage > page && { endPage }), ...(spans && { spans }),
+      ...(before !== undefined && { before, after }), ...(incomplete && { incomplete: true }) };
   }
   if (typeof text !== "string" || text.length === 0) return null;
   return {

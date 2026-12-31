@@ -892,7 +892,7 @@ for (const mode of ['official', 'fallback', 'chat-completions']) {
     const loop = createToolLoop({ executor: createToolExecutor({ vault }), tracker,
       config: { protocol: mode === 'chat-completions' ? mode : 'responses', rendererVersion: RENDERER_VERSION } });
     const question = loop.beginQuestion({ allowlist: tracker.allowlist() });
-    const read = await loop.runBatch([{ id: 'f1', callId: 'f1', name: 'get-full-file', arguments: { path: 'z.md' } }], question);
+    const read = await loop.runBatch([{ id: 'f1', callId: 'f1', name: 'read-text-file', arguments: { path: 'z.md' } }], question);
     assert.equal(read.results[0].output, files.get('z.md'));
     assert.equal(read.results[0].ok, true);
     assert.equal(loop.remaining, undefined, 'compaction does not reinstate a total-call limit');
@@ -1058,7 +1058,7 @@ test('compacting on another connection ignores the unusable checkpoint range, so
 });
 
 const commentary = { type: 'message', role: 'assistant', phase: 'commentary', content: [{ type: 'output_text', text: 'Checking.' }] };
-const summaryCall = { type: 'function_call', call_id: 'c', name: 'get-full-file', arguments: '{}' };
+const summaryCall = { type: 'function_call', call_id: 'c', name: 'read-text-file', arguments: '{}' };
 const streamedCommentary = [
   { type: 'response.output_item.added', data: { output_index: 0, item: { ...commentary, id: 'c', content: [] } } },
   { type: 'response.output_text.delta', data: { output_index: 0, item_id: 'c', delta: 'Checking.' } },
@@ -1186,4 +1186,27 @@ test('an image prefix goes directly to one summary with no provider compaction o
   assert.ok(isSummary(summary));
   const first = JSON.parse(f.requests[0].options.body).input;
   assert.deepEqual(summary.input.slice(0, first.length), first);
+});
+
+test('a summary keeps the complete wrapped Markdown result in its cached prefix', async () => {
+  const f = makeFixture({ official: 'unsupported' });
+  const id = await start(f);
+  const stored = require('../src/quick-ask/prompt-renderer').renderContextEnvelope([
+    { kind: 'file', path: 'note.md', text: 'word '.repeat(1000) },
+  ], { rendererVersion: 16 });
+  const write = (kind, payload) => f.sessionStore.append(id, kind, payload);
+  await write('turn/started', { turnId: 'old', question: 'Read', rendererVersion: 16 });
+  await write('item/input', { item: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Read' }] } });
+  await write('item/output', { item: { type: 'function_call', call_id: 'c', name: 'read-text-file', arguments: '{}' }, tool: true });
+  await write('item/output', { item: { type: 'function_call_output', call_id: 'c', output: stored }, tool: true });
+  await write('turn/finished', { turnId: 'old', state: 'complete' });
+  f.conversation.forget(id);
+  await f.conversation.load(id);
+  await f.conversation.send(id, 'Next');
+  await f.conversation.compactNow(id);
+  const bodies = f.requests.map(r => JSON.parse(r.options.body));
+  const results = body => body.input.filter(i => i.type === 'function_call_output').map(i => i.output);
+  assert.deepEqual(results(bodies[0]), [stored]);
+  assert.deepEqual(results(bodies.find(isSummary)), [stored]);
+  assert.deepEqual(results({ input: f.conversation.stateFor(id).items }), [stored]);
 });

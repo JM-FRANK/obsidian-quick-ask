@@ -1,4 +1,4 @@
-const { MATH } = require("./pdf-math-page");
+const { MATH } = require("./pdf-math-fonts");
 const data = require("./pdf-math-data");
 const { createTypesetter } = require("./pdf-math-boxes");
 

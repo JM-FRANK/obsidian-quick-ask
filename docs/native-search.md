@@ -54,7 +54,7 @@
 
 新建会话后开启联网。**Chat Completions** 请求保持 `/v1/chat/completions`，在既有文件／图片函数之外增加 `google_search`，保留 `tool_choice: "auto"` 和并行调用设置，不发送 `web_search_options`。当前CPA返回回答及正文链接，但不返回结构化搜索记录；Quick Ask 不把普通文本链接伪造成已执行搜索的证据。
 
-选择 **Responses** 时，此路径保持 Responses 协议，发送到 `/v1/responses`，在 `get-full-file`、`get-image` 之外增加 `{"type":"web_search"}`，使用 `tool_choice: "auto"`。显式添加的上下文仍随请求发送。关闭联网后仅移除搜索工具，文件与图片工具持续可用，并在实际执行时检查路径授权。
+选择 **Responses** 时，此路径保持 Responses 协议，发送到 `/v1/responses`，在 `read-text-file`、`get-image` 之外增加 `{"type":"web_search"}`，使用 `tool_choice: "auto"`。显式添加的上下文仍随请求发送。关闭联网后仅移除搜索工具，文件与图片工具持续可用，并在实际执行时检查路径授权。
 
 **已有会话保存自己的协议、地址和模型，修改设置不会影响它。改完设置后，请在模型菜单中重新选择模型，或新建会话再测试。** 不会在请求失败后自动换协议。
 

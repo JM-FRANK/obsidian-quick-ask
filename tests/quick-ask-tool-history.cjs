@@ -6,7 +6,7 @@ const { conversationFromRecords } = require('../src/quick-ask/conversation-messa
 const { createToolLoop } = require('../src/quick-ask/tool-loop');
 const { createToolExecutor } = require('../src/quick-ask/tool');
 const { createToolHistoryView } = require('../src/quick-ask/tool-history-view');
-const { toolReadPages } = require('../src/quick-ask/pdf-sources');
+const { toolReadPages, renderRemovedPages } = require('../src/quick-ask/pdf-sources');
 const { t } = require('../src/quick-ask/i18n');
 const { installDom } = require('./dom-shim.cjs');
 const record = (kind, payload = {}) => ({ kind, payload });
@@ -26,6 +26,14 @@ test('presentation metadata and canonical results reconcile to one ordered call 
   assert.equal(groups.length, 1); assert.deepEqual(groups[0].calls.map(call => call.callId), ['a', 'b']);
   assert.ok(groups[0].calls.every(call => call.status === 'complete'));
   assert.equal(JSON.stringify(records), original);
+});
+
+for (const name of ['get-full-file', 'read-text-file']) test(name + ' reads keep English and legacy failure statuses', () => {
+  const status = text => toolHistory([begin('t'), record('item/output', { item: call('a', name), tool: true }),
+    record('item/output', { item: output('a', text), tool: true }), record('turn/finished', { state: 'complete' })])[0].calls[0].status;
+  for (const text of ['File not found.', 'File read failed.', 'Context space exhausted; cannot read the full file.',
+    '文件不存在', '文件读取失败', '上下文空间不足，无法读取完整文件']) assert.equal(status(text), 'failed', text);
+  assert.equal(status('alpha'), 'complete');
 });
 
 for (const protocol of ['responses', 'chat-completions']) test(`${protocol}: legacy call/result history renders without file reads or log rewrites`, () => {
@@ -111,7 +119,7 @@ test('per-call callbacks bracket execution in order without changing canonical t
   const executor = createToolExecutor({ vault: { readText: async path => { facts.push(`read:${path}`); return 'alpha'; } } });
   const loop = createToolLoop({ executor });
   const question = loop.beginQuestion({ allowlist: ['a.md'] });
-  const calls = ['a', 'b'].map(callId => ({ callId, name: 'get-full-file', arguments: { path: 'a.md' } }));
+  const calls = ['a', 'b'].map(callId => ({ callId, name: 'read-text-file', arguments: { path: 'a.md' } }));
   const result = await loop.runBatch(calls, question, {
     onCallStart: async call => facts.push(`start:${call.callId}`),
     onCallEnd: async (call, _index, result) => facts.push(`end:${call.callId}:${result.ok}`),
@@ -120,7 +128,7 @@ test('per-call callbacks bracket execution in order without changing canonical t
   assert.ok(facts.indexOf('start:b') < facts.indexOf('end:b:true'));
   assert.equal(facts.filter(value => value === 'read:a.md').length, 1);
   assert.equal(question.state.reads.size, 1);
-  assert.deepEqual(result.items.filter(item => item.type === 'function_call_output').map(item => item.output), ['alpha', 'alpha']);
+  assert.deepEqual(result.items.filter(item => item.type === 'function_call_output').map(item => item.output), Array(2).fill("<quick_ask_context>\n<context_file path=\"a.md\" content_length=\"9\" original_length=\"5\" line_numbers=\"physical\">\n1 | alpha\n</context_file>\n</quick_ask_context>"));
 });
 
 test('stopping an in-flight tool records cancellation without reading the next image or exposing image bytes', async () => {
@@ -201,7 +209,7 @@ test('PDF failures show their cause, and an image limit is not a call limit', ct
   assert.equal(failed.line, '读取 book.pdf 第 900 页 失败');
   assert.equal(failed.fields.at(-1), `错误: ${output}`);
   const limited = renderTool(ctx, { ...call, summary: toolSummary(call.name, { ok: false, output: 'x', status: 'limit' }) });
-  assert.equal(limited.fields.at(-1), '错误: 这一问的页图超过上限');
+  assert.equal(limited.fields.at(-1), '错误: 这一问的图片超过上限');
 });
 
 test('PDF search failures read the same live and rebuilt from the result text', ctx => {
@@ -241,6 +249,7 @@ test('rebuilt PDF searches read their counts from the first line only', () => {
     ['0 matches.', 0, 0],
   ]) {
     const value = rebuild(text);
+    assert.deepEqual(rebuild('<quick_ask_context>\n' + text + '\n</quick_ask_context>'), value);
     assert.equal(value.status, 'complete');
     assert.deepEqual(value.summary, { path: '', matches, skipped });
     assert.equal(value.arguments.pattern, 'q');
@@ -265,4 +274,105 @@ test('PDF calls without activity records are rebuilt from their results', () => 
   // Only completed reads of the asked turn add pages to the line under the answer.
   assert.deepEqual(toolReadPages([{ turnId: 't', calls }], 't'), [{ path: 'book.pdf', content: 'pages', pages: [1, 2] }]);
   assert.deepEqual(toolReadPages([{ turnId: 't', calls }], 'other'), []);
+});
+
+test('a region read rebuilt without activity records names its page without crediting it', ctx => {
+  const args = { path: 'papers/book.pdf', region: 'p8-r2' };
+  const [group] = toolHistory([begin('t'),
+    record('item/output', { item: { ...call('a', 'read-pdf-region'), arguments: JSON.stringify(args) } }),
+    record('item/output', { item: output('a', ''), pdfs: [{ path: args.path, content: 'region', pages: [{ number: 8 }] }] })]);
+  assert.deepEqual(toolReadPages([group], 't'), []);
+  const done = renderTool(ctx, group.calls[0]);
+  assert.equal(done.line, '读取 book.pdf 第 8 页截图 完成');
+  assert.deepEqual(done.fields, ['路径: papers/book.pdf', '页码: 8', '结果: 图片读取成功']);
+  assert.deepEqual(group.calls[0].summary, { path: args.path, image: true });
+});
+
+// The same call as the sidebar shows it live and as it is read back after a restart.
+function regionCalls(status, value, region = 'p8-r2') {
+  const base = { turnId: 't', batchId: 'local-0', callId: 'a', name: 'read-pdf-region',
+    arguments: { path: 'papers/book.pdf', region } };
+  const activity = { ...base, status, ...(value && { summary: toolSummary(base.name, value) }) };
+  const live = updateToolGroups([], activity).group.calls[0];
+  const pending = ['queued', 'running'].includes(status);
+  const [{ calls: [replayed] }] = toolHistory([begin('t'), record('turn/tool-started', { ...base, status: 'running' }),
+    record(pending ? 'turn/tool-started' : 'turn/tool-finished', activity)], { runningTurnIds: new Set(['t']) });
+  return [live, replayed];
+}
+
+test('a region read names what was looked at, live and after a restart', ctx => {
+  const seen = (caption, page = 8) => ({ ok: true, path: 'papers/book.pdf', region: { page, region: `p${page}-r2`, ...caption } });
+  for (const [caption, zh, en] of [
+    [{ type: 'figure', labels: ['4'] }, '图 4', 'Figure 4'],
+    [{ type: 'table', labels: ['IV'] }, '表 IV', 'Table IV'],
+    [{ type: 'formula', labels: ['10'] }, '公式 (10)', 'Formula (10)'],
+    [{ type: 'formula', labels: ['10'] }, '公式 (10)', 'Formula (10)'],
+    [{ type: 'formula', labels: ['10', '11'] }, '公式 (10)–(11)', 'Formulas (10)–(11)'],
+    [{ type: 'figure' }, '插图', 'figure'],
+    [{ type: 'table', labels: [] }, '表格', 'table'],
+    [{ type: 'formula' }, '公式', 'formula'],
+    [{ type: 'paragraph' }, '段落', 'paragraph'],
+  ]) for (const value of regionCalls('complete', seen(caption))) {
+    const shown = renderTool(ctx, value);
+    assert.equal(shown.icon, 'file-text');
+    assert.equal(shown.line, `读取 book.pdf 第 8 页${zh} 完成`);
+    assert.deepEqual(shown.fields, ['路径: papers/book.pdf', '页码: 8', `区域: ${zh}`, '结果: 图片读取成功']);
+    assert.equal(renderTool(ctx, value, 'en').line, `Read book.pdf page 8, ${en} Complete`);
+  }
+});
+
+test('a region read without a caption yet shows its page in every state', ctx => {
+  const failure = { ok: false, path: 'papers/book.pdf', output: 'Region not found. Use a region ID from the page text.' };
+  for (const [status, value, zh, en] of [
+    ['queued', null, '排队中', 'Queued'], ['running', null, '执行中', 'Running'],
+    ['failed', failure, '失败', 'Failed'], ['cancelled', { ...failure, output: 'Cancelled' }, '已取消', 'Cancelled'],
+    ['interrupted', null, '已中断', 'Interrupted'],
+  ]) for (const call of regionCalls(status, value)) {
+    assert.equal(renderTool(ctx, call).line, `读取 book.pdf 第 8 页截图 ${zh}`);
+    assert.equal(renderTool(ctx, call, 'en').line, `Read book.pdf page 8, image ${en}`);
+    assert.doesNotMatch(JSON.stringify(renderTool(ctx, call)), /r2/);
+  }
+  // Only a made-up ID, which names no page, is shown as the model wrote it.
+  for (const call of regionCalls('failed', failure, 'figure-4')) {
+    const shown = renderTool(ctx, call);
+    assert.equal(shown.line, '读取 book.pdf 失败');
+    assert.deepEqual(shown.fields, ['路径: papers/book.pdf', '区域: figure-4', `错误: ${failure.output}`]);
+  }
+  for (const call of regionCalls('failed', { ...failure, status: 'limit' }))
+    assert.equal(renderTool(ctx, call, 'en').fields.at(-1), 'Error: Too many images for one question');
+});
+
+test('the note about removed PDF images fits whole pages and regions', () => {
+  const note = (language, count) => {
+    let text;
+    renderRemovedPages(null, count, { ui: { createEl: (_parent, _tag, options) => { text = options.text; } }, translate: (key, values) => t({ language }, key, values) });
+    return text;
+  };
+  assert.equal(note('zh-CN', 1), '较早的 1 张 PDF 图片已移出上下文，需要时会重新读取');
+  assert.equal(note('zh-CN', 3), '较早的 3 张 PDF 图片已移出上下文，需要时会重新读取');
+  assert.equal(note('en', 1), '1 earlier PDF image was removed from context and will be read again when needed.');
+  assert.equal(note('en', 3), '3 earlier PDF images were removed from context and will be read again when needed.');
+});
+
+test('a percent crop shows the requested page and box before and after completion', ctx => {
+  const base = { turnId: 't', batchId: 'local-0', callId: 'a', name: 'read-pdf-region',
+    arguments: { path: 'papers/book.pdf', page: 8, box: [0, 2.5, 50, 100], region: null } };
+  const live = updateToolGroups([], { ...base, status: 'running' }).group.calls[0];
+  const [group] = toolHistory([begin('t'), record('turn/tool-started', { ...base, status: 'running' }),
+    record('turn/tool-finished', { ...base, status: 'complete', summary: { page: 8, region: 'p8-r1', image: true } })]);
+  for (const call of [live, group.calls[0]]) {
+    const shown = renderTool(ctx, call);
+    assert.match(shown.line, /读取 book.pdf 第 8 页截图/);
+    assert.deepEqual(shown.fields.slice(0, 3), ['路径: papers/book.pdf', '页码: 8', '区域: 0%, 2.5%, 50%, 100%']);
+  }
+});
+
+test('file history uses the same display and raw character count with either tool name', ctx => {
+  const restored = (name, text) => toolHistory([begin('t'),
+    record('item/output', { item: { ...call('a', name), arguments: '{"path":"a/b/c.md"}' } }),
+    record('item/output', { item: output('a', text) })])[0].calls[0];
+  const old = restored('get-full-file', 'alpha');
+  const current = restored('read-text-file', '<quick_ask_context>\n<context_file path="a/b/c.md" content_length="9" original_length="5" line_numbers="physical">\n1 | alpha\n</context_file>\n</quick_ask_context>');
+  assert.deepEqual(current.summary, { characters: 5 });
+  assert.deepEqual(renderTool(ctx, current), renderTool(ctx, old));
 });

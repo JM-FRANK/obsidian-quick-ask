@@ -3,7 +3,7 @@ const { PROCESS_VERSION, createTurnProcess } = require("./turn-process");
 const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor, toolOutputId } = require("./protocol");
-const { pdfImages, orderedPdfs, pdfSummary, pdfDetails, renamePdfSelections } = require('./pdf-input');
+const { pdfSummary, pdfDetails, renamePdfSelections } = require('./pdf-input');
 const { removedPageImages } = require('./pdf-sources');
 const { createImageTurn } = require('./image-selection');
 const { createImageHistory } = require('./image-tool-results');
@@ -59,7 +59,7 @@ function createConversation(options) {
     searchEnabled, availableReasoningEfforts, reasoningEffort, nextSearchRoute, validateSearchForSend,
     renderTurnInput, modelItems, wireItems, usableCompaction, currentSurface, compactionHistory, compactionRange,
     trackedPaths, trackedFileReferences, pdfReferences, buildBody, materializeImages, imageFailure, streamHistory, buildModelBody,
-    resolveApiKey, validateForSend, committedPrice, pricePendingRequest,
+    resolveApiKey, validateForSend, committedPrice, pricePendingRequest, prepareTurnImages,
   } = createConversationRequests({
     sessionStore, trackerFor, environment, getSettings, stateFor, pushProjection, SESSION_RELOAD,
   });
@@ -114,7 +114,7 @@ function createConversation(options) {
         itemOrigins: new WeakMap(),
         searchStates: new WeakMap(),
         authorizedImagePaths: new Set(),
-        imageHistory: createImageHistory(),
+        imageHistory: createImageHistory(environment.images?.cacheDirectory),
         toolGroups: [],
         nonStreaming: false,
         turn: null,
@@ -173,6 +173,7 @@ function createConversation(options) {
       !["item/input", "item/output"].includes(r.kind) && !r.kind.startsWith("compaction/")) : parsed.records;
     replayHistory(state, {
       header: parsed.header,
+      imageCacheDirectory: environment.images?.cacheDirectory,
       records: history,
       rawRecords: records,
       quickAskSettings: getSettings()?.quickAsk,
@@ -302,6 +303,7 @@ function createConversation(options) {
     state.requestSupportsImages = includeImages;
     state.preparing = true;
     state.activeController = controller;
+    const stagedPdfs = reservation?.stagedPdfs ?? trackerFor(sessionId).stagePdfs?.(pdfs);
     const prepareAndRun = async () => {
       if (controller.signal.aborted) return { status: "stopped", accepted: false };
       const turnId = `turn-${environment.scheduler.now?.() ?? Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -310,9 +312,7 @@ function createConversation(options) {
       try {
         paths = normalizeImagePaths(images);
         preparedImages = paths.length ? await environment.images.readForSend(paths) : [];
-        pdfs = orderedPdfs(pdfs, includeImages);
-        const pages = pdfImages(pdfs).map(entry => entry.image);
-        state.imageTurn = createImageTurn(turnId, preparedImages, pages);
+        pdfs = prepareTurnImages(state, turnId, preparedImages, pdfs);
       } catch (error) {
         if (controller.signal.aborted) return { status: "stopped", accepted: false };
         return { status: "failed", accepted: false, error: { code: error.code ?? "IMAGE_MISSING", path: error.path, message: error.message } };
@@ -336,7 +336,7 @@ function createConversation(options) {
       if (preflight.blocked) return preflight;
       const turn = { turnId, config: { ...state.config, contextWindowTokens: state.requestCapacity }, editDraft, processVersion: PROCESS_VERSION, process: createTurnProcess(), question, imagePaths: paths, images: preparedImages, pdfs, additions: stagedAdditions, explorations, status: "running", text: "", reasoning: "", responseId: null, controller, searchSources: [], searchStatuses: [], searchSettings, searchEnabled: enabled, reasoningEffort: effort, reasoningAnchor: effortPlan(state, effort).topLevel, rendererVersion };
       state.editableTurn = await sessionStore.append(sessionId, "turn/started", { turnId, config: turn.config, ...(recoverableDraft(editDraft) ? { editDraft } : {}), processVersion: PROCESS_VERSION, question, ...(paths.length ? { images: paths } : {}), ...(pdfs.length ? { pdfs: pdfs.map(pdfSummary) } : {}), ...(removedPdfPages && { removedPdfPages }), additions: stagedAdditions, webSearch: enabled, searchExecution: selectedSearch.kind === 'provider-search' ? 'independent' : 'mixed', nextSearchEnabled: searchSettings.defaultEnabled ? enabled : false, reasoningEffort: effort, reasoningAnchor: turn.reasoningAnchor, rendererVersion }, { upgradeGuard: state.upgradeGuard });
-      trackerFor(sessionId).stagePdfs?.(pdfs);
+      stagedPdfs?.started();
       state.usage = createTurnUsage();
       state.usageSamples = [];
       state.pendingMutations = stagedAdditions;
@@ -368,6 +368,8 @@ function createConversation(options) {
             message: "Context compaction did not complete. Retry this question.",
           } });
         }
+        // A region formerly in context may now need an automatic image slot.
+        if (pdfs.length) turn.pdfs = pdfs = prepareTurnImages(state, turnId, preparedImages, pdfs);
         // Include the checkpoint, file references AND the pending question
         // and additions. Never send an oversized request after shrinking history.
         const after = await pricePendingRequest(state, { question, additions: stagedAdditions, rendererVersion, allowCompaction: false, images: preparedImages, explorations, pdfs });
@@ -391,6 +393,7 @@ function createConversation(options) {
       if (controller.signal.aborted && state.turn?.controller !== controller) return { status: "stopped", accepted: false };
       throw error;
     } finally {
+      if (!reservation?.stagedPdfs) stagedPdfs?.finish();
       if (state.turn?.toolQuestion) {
         await state.turn.toolQuestion.state.pdfTools?.release();
         delete state.turn.toolQuestion;
@@ -536,8 +539,14 @@ function createConversation(options) {
       consumed: false,
       stagedEntry: null,
       controller: createAbortController(environment.network),
+      stagePdfs(pdfs) {
+        reservation.stagedPdfs = trackerFor(sessionId).stagePdfs(pdfs);
+      },
       release() {
-        if (state.staging === reservation) state.staging = null;
+        if (state.staging === reservation) {
+          reservation.stagedPdfs?.finish();
+          state.staging = null;
+        }
         finish();
       },
     };
@@ -614,8 +623,9 @@ function createConversation(options) {
       const draft = turn.payload.editDraft;
       // Recorded paths are those of the time; later renames move them.
       const renames = parsed.records.filter(record => record.kind === "context/file-renamed" && record.seq > turn.seq);
-      const pdfs = (input?.payload.pdfs?.map(pdfDetails) ?? turn.payload.pdfs)?.map(pdf => ({ ...pdf,
-        path: renames.reduce((path, { payload }) => payload.oldPath === path ? payload.newPath : path, pdf.path) }));
+      const pdfs = (input?.payload.pdfs?.map(pdfDetails) ?? turn.payload.pdfs)
+        ?.filter(pdf => pdf.content !== 'region').map(pdf => ({ ...pdf,
+          path: renames.reduce((path, { payload }) => payload.oldPath === path ? payload.newPath : path, pdf.path) }));
       const pending = { ...draft.pending, ...(explorations.length && { explorations }), ...(pdfs && { pdfs }) };
       for (const { payload } of renames) {
         pending.selections = renamePdfSelections(pending.selections, payload.oldPath, payload.newPath);

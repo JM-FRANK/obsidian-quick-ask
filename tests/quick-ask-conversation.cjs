@@ -153,7 +153,7 @@ test('the production conversation executor shares the live global cap across ses
   const f = makeConversation({ files, settings: { toolConcurrency: 1 }, script: (_url, options) => {
     const body = JSON.parse(options.body);
     return body.input.some(item => item.type === 'function_call_output')
-      ? sseResponse(streamedTurn()) : imageToolResponse('responses', 'get-full-file', `${body.model}.md`, `call-${body.model}`);
+      ? sseResponse(streamedTurn()) : imageToolResponse('responses', 'read-text-file', `${body.model}.md`, `call-${body.model}`);
   } });
   f.tracker.allowlist = () => ['a.md', 'b.md'];
   const a = await newSession(f.sessionStore, f.conversation, { ...f.settings, model: 'a', toolConcurrency: 10 });
@@ -173,13 +173,13 @@ for (const protocol of ['responses', 'chat-completions']) {
     let requests = 0;
     const f = makeConversation({ settings: { protocol }, script: () => {
       requests++;
-      return requests <= 8 ? imageToolResponse(protocol, 'get-full-file', 'missing.md', `round-${requests}`)
+      return requests <= 8 ? imageToolResponse(protocol, 'read-text-file', 'missing.md', `round-${requests}`)
         : protocol === 'responses' ? sseResponse(streamedTurn()) : chatResponse();
     } });
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, callLimit: 1, fullFileCallLimit: 1 });
     assert.equal((await f.conversation.send(id, 'Use the requested tools')).status, 'complete');
     assert.equal(requests, 9);
-    assert.ok(f.network.requests.every(request => JSON.parse(request.options.body).tools.length === 5));
+    assert.ok(f.network.requests.every(request => JSON.parse(request.options.body).tools.length === 6));
     const records = f.sessionStore.records.get(id);
     assert.equal(records.filter(record => record.kind === 'turn/tool-finished').length, 8);
   });
@@ -231,7 +231,7 @@ for (const protocol of ['responses', 'chat-completions']) {
       stat: async () => ({ size: bytes.length }), readBinary: async () => { reads++; return bytes; },
     }, script: [answer,
       () => imageToolResponse(protocol, 'get-image', 'fig.png', 'image-1'),
-      () => imageToolResponse(protocol, 'get-full-file', 'missing.md', 'file-1'), answer, answer, answer,
+      () => imageToolResponse(protocol, 'read-text-file', 'missing.md', 'file-1'), answer, answer, answer,
       () => imageToolResponse(protocol, 'get-image', 'fig.png', 'image-2'), answer] });
     const id = await newSession(f.sessionStore, f.conversation, { ...f.settings, protocol });
     await f.sessionStore.append(id, 'session/features', { features: ['retained-images-v1'], minVersion: '1.2.0' });
@@ -616,7 +616,7 @@ test('a committed local checkpoint retains its summary and all later turns acros
 });
 
 test('local tool continuation includes provider reasoning and each tool item exactly once', async () => {
-  const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'get-full-file', arguments: '{"path":"missing.md"}' };
+  const call = { type: 'function_call', id: 'fc_1', call_id: 'call_1', name: 'read-text-file', arguments: '{"path":"missing.md"}' };
   const reasoning = { type: 'reasoning', id: 'r_1', encrypted_content: 'terminal-ciphertext', summary: [{ type: 'summary_text', text: 'Readable tool reasoning' }] };
   const first = [
     { type: 'response.created', data: { response: { id: 'resp_call' } } },
@@ -635,7 +635,7 @@ test('local tool continuation includes provider reasoning and each tool item exa
 });
 
 function streamedFileCall(argumentsDone) {
-  const item = { type: 'function_call', id: 'fc', call_id: 'c', name: 'get-full-file', arguments: '' };
+  const item = { type: 'function_call', id: 'fc', call_id: 'c', name: 'read-text-file', arguments: '' };
   const ref = { output_index: 0, item_id: item.id };
   const events = [
     { type: 'response.created', data: { response: { id: 'resp_call' } } },
@@ -681,7 +681,7 @@ for (const output of [[], undefined]) {
 for (const end of ['response.incomplete', 'response.failed', 'error', 'EOF']) {
   test(`${end} preserves arguments.done but discards unconfirmed deltas`, async () => {
     const events = streamedFileCall(true);
-    const item = { type: 'function_call', id: 'fc2', call_id: 'partial', name: 'get-full-file' };
+    const item = { type: 'function_call', id: 'fc2', call_id: 'partial', name: 'read-text-file' };
     events.push({ type: 'response.output_item.added', data: { output_index: 1, item } },
       { type: 'response.function_call_arguments.delta', data: { output_index: 1, item_id: item.id, delta: '{"path":' } });
     if (end !== 'EOF') events.push({ type: end, data: { response: { output: [] } } });
@@ -992,7 +992,7 @@ test('Chat Completions replays native history and keeps the session protocol aft
   assert.deepEqual(body.messages.slice(-3), [{ role: 'user', content: 'First' }, { role: 'assistant', content: 'CC answer' }, { role: 'user', content: 'Next' }]);
   assert.ok(body.messages.some(m => m.content.includes('FULL_CC_FILE')));
   for (const key of ['input', 'instructions', 'previous_response_id', 'truncation', 'store']) assert.equal(body[key], undefined);
-  assert.equal(body.tools[0].function.name, 'get-full-file');
+  assert.equal(body.tools[0].function.name, 'read-text-file');
   const visible = require('../src/quick-ask/conversation-messages').conversationFromRecords(sessionStore.records.get(id));
   assert.deepEqual(visible.filter(m => m.role === 'assistant').map(m => m.text), ['CC answer', 'CC answer']);
 });
@@ -1000,8 +1000,8 @@ test('Chat Completions replays native history and keeps the session protocol aft
 test('Chat Completions continues a batch of native function calls without duplicating assistant calls', async () => {
   const { conversation, sessionStore, network, settings } = makeConversation({ settings: { protocol: 'chat-completions' },
     script: [() => chatResponse({ role: 'assistant', content: null, tool_calls: [
-      { index: 0, id: 'call-a', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } },
-      { index: 1, id: 'call-b', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"b.md"}' } },
+      { index: 0, id: 'call-a', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"a.md"}' } },
+      { index: 1, id: 'call-b', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"b.md"}' } },
     ] }), () => chatResponse()],
   });
   const id = await newSession(sessionStore, conversation, settings);
@@ -1009,8 +1009,8 @@ test('Chat Completions continues a batch of native function calls without duplic
   const body = JSON.parse(network.requests[1].options.body);
   assert.equal(body.messages.filter(m => m.tool_calls).length, 1);
   assert.deepEqual(body.messages.slice(-2), [
-    { role: 'tool', tool_call_id: 'call-a', content: '文件不存在' },
-    { role: 'tool', tool_call_id: 'call-b', content: '文件不存在' },
+    { role: 'tool', tool_call_id: 'call-a', content: 'File not found.' },
+    { role: 'tool', tool_call_id: 'call-b', content: 'File not found.' },
   ]);
   assert.equal(body.messages.some(m => m.type === 'function_call'), false);
 });
@@ -1107,7 +1107,7 @@ test('incomplete Chat Completions tool batches remain replayable after restart w
 test('unknown Chat Completions tools receive an explicit error alongside known tools', async () => {
   const { conversation, sessionStore, network, settings } = makeConversation({ settings: { protocol: 'chat-completions' }, script: [
     () => chatResponse({ role: 'assistant', content: null, tool_calls: [
-      { index: 0, id: 'a', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } },
+      { index: 0, id: 'a', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"a.md"}' } },
       { index: 1, id: 'b', type: 'function', function: { name: 'unknown', arguments: '{"path":"a.md"}' } },
     ] }), () => chatResponse(),
   ] });
@@ -1163,7 +1163,7 @@ test('draft search toggles write nothing until valid send, then restore the comm
 
 test('reasoning effort uses the send snapshot through tools and changes only the next request', async () => {
   const f = makeConversation({ settings: { protocol: 'chat-completions' }, script: [
-    () => { f.conversation.setReasoningEffort(id, 'none'); return chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } }] }); },
+    () => { f.conversation.setReasoningEffort(id, 'none'); return chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"a.md"}' } }] }); },
     () => chatResponse(), () => chatResponse(),
   ] });
   const id = await newSession(f.sessionStore, f.conversation, f.settings);
@@ -1197,7 +1197,7 @@ test('a session uses visible efforts from its own connection even when another p
 
 test('CC reasoning stays visible across tool rounds and is replayed as native reasoning', async () => {
   const f = makeConversation({ settings: { protocol: 'chat-completions' }, script: [
-    () => chatResponse({ role: 'assistant', content: null, reasoning_content: 'First reasoning.', tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } }] }),
+    () => chatResponse({ role: 'assistant', content: null, reasoning_content: 'First reasoning.', tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"a.md"}' } }] }),
     () => chatResponse({ role: 'assistant', content: 'Answer', reasoning_content: 'Final reasoning.' }),
     () => chatResponse(),
   ] });
@@ -1335,7 +1335,7 @@ test('old retry hints use current pricing and current numbering through a full-f
   const tracker = makeTracker();
   tracker.allowlist = () => ['a.md'];
   const environment = conversationEnvironment([
-    () => chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'read', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } }] }),
+    () => chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'read', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"a.md"}' } }] }),
     () => chatResponse(),
   ]);
   environment.vault = { normalizePath: path => path, readText: async () => 'alpha\nbeta' };
@@ -1350,7 +1350,7 @@ test('old retry hints use current pricing and current numbering through a full-f
   const result = await conversation.send(id, 'q', { additions, rendererVersion: 1 });
   assert.equal(result.status, 'complete');
   const body = JSON.parse(environment.network.requests.at(-1).options.body);
-  assert.equal(body.messages.find(m => m.role === 'tool').content, '1 | alpha\n2 | beta');
+  assert.equal(body.messages.find(m => m.role === 'tool').content, "<quick_ask_context>\n<context_file path=\"a.md\" content_length=\"18\" original_length=\"10\" line_numbers=\"physical\">\n1 | alpha\n2 | beta\n</context_file>\n</quick_ask_context>");
 });
 
 test('CC Stop before the first frame leaves canonical history untouched', async () => {
@@ -1406,8 +1406,9 @@ for (const protocol of ['responses', 'chat-completions']) {
     const wire = JSON.parse(first);
     const input = protocol === 'responses' ? wire.input : wire.messages;
     const user = input.findLast(item => item.role === 'user');
-    assert.equal(user.content.length, 1);
-    assert.equal(user.content[0].type, protocol === 'responses' ? 'input_image' : 'image_url');
+    assert.equal(user.content.length, 2);
+    assert.deepEqual(user.content[0], { type: protocol === 'responses' ? 'input_text' : 'text', text: 'papers/figure.png' });
+    assert.equal(user.content[1].type, protocol === 'responses' ? 'input_image' : 'image_url');
     const records = f.sessionStore.records.get(id);
     assert.deepEqual(f.conversation.stateFor(id).turn.images, [], 'settled turns release transient image bytes');
     assert.equal(f.conversation.snapshot(id).occupancy.source, 'provider');
@@ -1437,7 +1438,7 @@ for (const protocol of ['responses', 'chat-completions']) {
   });
 
   test(`${protocol}: tool continuation resends the image`, async () => {
-    const call = { type: 'function_call', id: 'fc', call_id: 'read', name: 'get-full-file', arguments: '{"path":"missing.md"}' };
+    const call = { type: 'function_call', id: 'fc', call_id: 'read', name: 'read-text-file', arguments: '{"path":"missing.md"}' };
     const toolResponse = protocol === 'responses' ? () => sseResponse([
       { type: 'response.created', data: { response: { id: 'with-tool' } } },
       { type: 'response.completed', data: { response: { id: 'with-tool', output: [call] } } },
@@ -1495,7 +1496,7 @@ test('legacy usage records and terminal sample arrays can coexist without double
 
 test('tool-attempt usage is retained once in the terminal record and replays with the final attempt anchor', async () => {
   const f = makeConversation({ settings: { protocol: 'chat-completions' }, script: [
-    () => chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"a.md"}' } }] }),
+    () => chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"a.md"}' } }] }),
     () => chatResponse(),
   ] });
   const id = await newSession(f.sessionStore, f.conversation, f.settings);
@@ -1523,7 +1524,7 @@ test('Vertex native search sends only documented search options and keeps citati
   const body = JSON.parse(f.network.requests[0].options.body);
   assert.equal(f.network.requests[0].url, GOOGLE_VERTEX_BASE + '/chat/completions');
   assert.deepEqual(body.web_search_options, {});
-  assert.deepEqual(body.tools.map(tool=>tool.function.name), ['get-full-file','get-image','read-pdf-pages','search-pdf']); assert.equal(body.tool_choice, 'auto'); assert.equal(body.parallel_tool_calls, true);
+  assert.deepEqual(body.tools.map(tool=>tool.function.name), ['read-text-file','get-image','read-pdf-pages','read-pdf-region','search-pdf']); assert.equal(body.tool_choice, 'auto'); assert.equal(body.parallel_tool_calls, true);
   assert.ok(JSON.stringify(body.messages).includes('EXPLICIT_CONTEXT'));
   assert.deepEqual(result.sources.map(s => s.url), ['https://example.org/grounded']);
   assert.ok(result.displayText.includes('](https://example.org/grounded)'));
@@ -1544,7 +1545,7 @@ test('Vertex native search sends only documented search options and keeps citati
 test('Vertex server search keeps local functions enabled and applies file permissions at execution', async () => {
   let attempt = 0;
   const f = makeConversation({ settings: { protocol: 'chat-completions', baseUrl: GOOGLE_VERTEX_BASE, model: 'google/gemini-3.1-pro-preview', webSearch: { provider: 'server' } },
-    script: () => attempt++ === 0 ? chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'read', type: 'function', function: { name: 'get-full-file', arguments: '{"path":"unauthorized.md"}' } }] }) : chatResponse(),
+    script: () => attempt++ === 0 ? chatResponse({ role: 'assistant', content: null, tool_calls: [{ index: 0, id: 'read', type: 'function', function: { name: 'read-text-file', arguments: '{"path":"unauthorized.md"}' } }] }) : chatResponse(),
   });
   const id = await newSession(f.sessionStore, f.conversation, f.settings);
   const result = await f.conversation.send(id, 'Question', { webSearch: true });
@@ -1650,7 +1651,7 @@ test('ordinary Gemini API keys use native search on relay URLs and preserve grou
   assert.equal(first.url,GEMINI_STUDIO_BASE.replace('/openai','')+'/models/'+model.replace('google/','')+':generateContent');
   assert.equal(first.options.headers['x-goog-api-key'],'sk-test');assert.equal(first.options.headers.Authorization,undefined);
   const body=JSON.parse(first.options.body);
-  assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['get-full-file',...(model === 'google/gemini-4-argon' ? [] : ['get-image']),'read-pdf-pages','search-pdf']);assert.ok(body.tools.some(tool=>tool.google_search));assert.equal(body.model,undefined);assert.equal(body.stream,undefined);
+  assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['read-text-file',...(model === 'google/gemini-4-argon' ? ['read-pdf-pages'] : ['get-image','read-pdf-pages','read-pdf-region']),'search-pdf']);assert.ok(body.tools.some(tool=>tool.google_search));assert.equal(body.model,undefined);assert.equal(body.stream,undefined);
   assert.ok(JSON.stringify(body.contents).includes('EXPLICIT_NATIVE_CONTEXT'));
   const records=f.sessionStore.records.get(id);
   f.conversation.forget(id);await f.conversation.load(id);
@@ -1694,7 +1695,7 @@ test('CPA Gemini hosted search sends the proven Responses shape and replays opaq
  const result=await f.conversation.send(id,'Search public facts',{webSearch:true,additions:[{kind:'file',path:'fixture.md',text:'USER_CONTEXT_SENTINEL'}]});
  assert.equal(result.status,'complete');assert.ok(result.text);assert.ok(result.sources.length);
  const sent=f.network.requests[0];const body=JSON.parse(sent.options.body);
- assert.equal(sent.url,'http://127.0.0.1:8317/v1/responses');assert.deepEqual(body.tools.map(tool=>tool.name??tool.type),['get-full-file','get-image','read-pdf-pages','search-pdf','web_search']);assert.equal(body.tool_choice,'auto');
+ assert.equal(sent.url,'http://127.0.0.1:8317/v1/responses');assert.deepEqual(body.tools.map(tool=>tool.name??tool.type),['read-text-file','get-image','read-pdf-pages','read-pdf-region','search-pdf','web_search']);assert.equal(body.tool_choice,'auto');
  assert.ok(JSON.stringify(body.input).includes('USER_CONTEXT_SENTINEL'));
  const canonical=f.sessionStore.records.get(id).filter(r=>r.kind==='item/output').flatMap(r=>r.payload.items ?? [r.payload.item]);
  assert.deepEqual(canonical,successful.output);
@@ -1711,14 +1712,14 @@ test('CPA Gemini CC searches without changing protocol and does not fabricate st
  const result=await f.conversation.send(id,'Question',{webSearch:true,additions:[{kind:'file',path:'a.md',text:'EXPLICIT_CPA_CC_CONTEXT'}]});
  assert.equal(result.status,'complete');assert.equal(f.network.requests.length,1);
  const request=f.network.requests[0],body=JSON.parse(request.options.body);
- assert.equal(request.url,'http://127.0.0.1:8317/v1/chat/completions');assert.deepEqual(body.tools.map(tool=>tool.function?.name??(tool.google_search?'google_search':'')),['get-full-file','get-image','read-pdf-pages','search-pdf','google_search']);
+ assert.equal(request.url,'http://127.0.0.1:8317/v1/chat/completions');assert.deepEqual(body.tools.map(tool=>tool.function?.name??(tool.google_search?'google_search':'')),['read-text-file','get-image','read-pdf-pages','read-pdf-region','search-pdf','google_search']);
  assert.equal(body.web_search_options,undefined);assert.equal(body.tool_choice,'auto');assert.equal(body.parallel_tool_calls,true);
  assert.ok(JSON.stringify(body.messages).includes('EXPLICIT_CPA_CC_CONTEXT'));
  assert.deepEqual(result.sources,[]);assert.deepEqual(result.searchStatuses,[]);
  f.conversation.forget(id);await f.conversation.load(id);
  await f.conversation.send(id,'No new search',{webSearch:false,additions:[]});
  const off=JSON.parse(f.network.requests.at(-1).options.body);
- assert.ok(off.tools.some(tool=>tool.function?.name==='get-full-file'));assert.equal(off.tools.some(tool=>tool.google_search),false);
+ assert.ok(off.tools.some(tool=>tool.function?.name==='read-text-file'));assert.equal(off.tools.some(tool=>tool.google_search),false);
  assert.ok(off.messages.some(message=>message.content.includes('Answer with')));
 });
 
@@ -1727,7 +1728,7 @@ for (const protocol of ['responses', 'chat-completions']) test(`${protocol}: ord
   let attempt = 0;
   const f = makeConversation({ settings: { protocol }, files: { 'a.md': 'alpha' }, script: () => {
     const round = attempt++;
-    const calls = round < 2 ? [{ type: 'function_call', id: `fc-${round}`, call_id: `call-${round}`, name: 'get-full-file', arguments: '{"path":"a.md"}' }] : [];
+    const calls = round < 2 ? [{ type: 'function_call', id: `fc-${round}`, call_id: `call-${round}`, name: 'read-text-file', arguments: '{"path":"a.md"}' }] : [];
     if (protocol === 'chat-completions') return chatResponse({ role: 'assistant', content: round < 2 ? null : 'Final answer',
       reasoning_content: reasoning[round] ?? 'Next thought',
       ...(calls.length ? { tool_calls: calls.map(call => ({ index: 0, id: call.call_id, type: 'function', function: { name: call.name, arguments: call.arguments } })) } : {}) });
@@ -1793,7 +1794,7 @@ test('failed optional process writes retain canonical response and reasoning fal
 
 for (const protocol of ['responses','chat-completions']) test(`${protocol}: Gemini hosted search keeps both read tools and permits a mixed parallel batch with path-level rejection`, async () => {
   let attempt=0;
-  const calls=[{callId:'read',name:'get-full-file',arguments:'{"path":"allowed.md"}'},
+  const calls=[{callId:'read',name:'read-text-file',arguments:'{"path":"allowed.md"}'},
     {callId:'image',name:'get-image',arguments:'{"path":"forbidden.png","sourcePath":null}'}];
   const f=makeConversation({settings:{protocol,model:'gemini-3.8-flash-high',baseUrl:'http://127.0.0.1:8317/v1',webSearch:{provider:'server'}},files:{'allowed.md':'CURRENT_AUTHORIZED_TEXT'},script:()=>{
     const first=attempt++===0;
@@ -1808,13 +1809,13 @@ for (const protocol of ['responses','chat-completions']) test(`${protocol}: Gemi
   assert.equal(result.status,'complete');assert.equal(attempt,2);
   for(const request of f.network.requests){
     const body=JSON.parse(request.options.body),names=body.tools.map(tool=>tool.function?.name??tool.name??tool.type??'google_search');
-    assert.ok(names.includes('get-full-file'));assert.ok(!names.includes('get-image'));
+    assert.ok(names.includes('read-text-file'));assert.ok(!names.includes('get-image'));
     assert.ok(body.tools.some(tool=>tool.type==='web_search'||tool.google_search));
     assert.equal(body.tool_choice,'auto');
   }
   const records=f.sessionStore.records.get(id),finished=records.filter(record=>record.kind==='turn/tool-finished');
-  assert.deepEqual(finished.map(record=>record.payload.name).sort(),['get-full-file','get-image']);
-  assert.equal(finished.find(record=>record.payload.name==='get-full-file').payload.status,'complete');
+  assert.deepEqual(finished.map(record=>record.payload.name).sort(),['get-image','read-text-file']);
+  assert.equal(finished.find(record=>record.payload.name==='read-text-file').payload.status,'complete');
   assert.equal(finished.find(record=>record.payload.name==='get-image').payload.status,'failed');
   f.conversation.forget(id);await f.conversation.load(id);
   const before=JSON.stringify(f.conversation.snapshot(id).items);
@@ -1827,7 +1828,7 @@ for (const protocol of ['responses','chat-completions']) test(`${protocol}: Gemi
 
 test('native Gemini Google search continues local functions, replays signed results, and keeps file permissions', async () => {
   let attempt=0;
-  const nativeCall={role:'model',parts:[{functionCall:{id:'native-read',name:'get-full-file',args:{path:'allowed.md'}},thoughtSignature:'preserve-me'}]};
+  const nativeCall={role:'model',parts:[{functionCall:{id:'native-read',name:'read-text-file',args:{path:'allowed.md'}},thoughtSignature:'preserve-me'}]};
   const f=makeConversation({settings:{protocol:'chat-completions',baseUrl:GEMINI_STUDIO_BASE,model:'gemini-3.8-flash',webSearch:{provider:'server'}},files:{'allowed.md':'NATIVE_FILE_CONTENT'},script:()=>({status:200,json:{responseId:`native-${attempt}`,candidates:[{content:attempt++===0?nativeCall:{role:'model',parts:[{text:'Read finished'}]},finishReason:'STOP'}]}})});
   f.tracker.allowlist=()=>['allowed.md'];
   const id=await newSession(f.sessionStore,f.conversation,f.settings);
@@ -1836,7 +1837,7 @@ test('native Gemini Google search continues local functions, replays signed resu
   for(const request of f.network.requests){
     const body=JSON.parse(request.options.body);
     assert.ok(body.tools.some(tool=>tool.google_search));
-    assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['get-full-file','get-image','read-pdf-pages','search-pdf']);
+    assert.deepEqual(body.tools.find(tool=>tool.functionDeclarations).functionDeclarations.map(tool=>tool.name),['read-text-file','get-image','read-pdf-pages','read-pdf-region','search-pdf']);
     assert.equal(body.toolConfig.includeServerSideToolInvocations,true);
   }
   const next=JSON.parse(f.network.requests[1].options.body);
@@ -1882,7 +1883,7 @@ for(const protocol of ['responses','chat-completions']) test(`${protocol}: manua
   const result=await f.conversation.send(id,'Find public facts',{webSearch:true,additions:[{kind:'file',path:'private.md',text:'PRIVATE_NOTE_SENTINEL'}]});
   assert.equal(result.status,'complete');assert.equal(f.network.requests.length,3);
   const [first,child,last]=f.network.requests.map(request=>JSON.parse(request.options.body));
-  assert.deepEqual(first.tools.map(tool=>tool.function?.name??tool.name),['get-full-file','get-image','read-pdf-pages','search-pdf','web_search']);
+  assert.deepEqual(first.tools.map(tool=>tool.function?.name??tool.name),['read-text-file','get-image','read-pdf-pages','read-pdf-region','search-pdf','web_search']);
   assert.equal(first.tools.some(tool=>tool.type==='web_search'||tool.google_search),false);
   assert.equal(JSON.stringify(first).includes('PRIVATE_NOTE_SENTINEL'),true);
   assert.equal(JSON.stringify(child).includes('PRIVATE_NOTE_SENTINEL'),false);assert.equal(JSON.stringify(child).includes('PRIVATE_ROLE_SENTINEL'),false);
@@ -1890,7 +1891,7 @@ for(const protocol of ['responses','chat-completions']) test(`${protocol}: manua
     assert.equal(child.instructions,undefined);
     assert.deepEqual(child.input,[{type:'message',role:'user',content:[{type:'input_text',text:'public query'}]}]);
   } else assert.deepEqual(child.messages,[{role:'user',content:'public query'}]);
-  assert.equal(JSON.stringify(child).includes('get-full-file'),false);assert.equal(JSON.stringify(child).includes('get-image'),false);
+  assert.equal(JSON.stringify(child).includes('read-text-file'),false);assert.equal(JSON.stringify(child).includes('get-image'),false);
   assert.equal(child.previous_response_id,undefined);assert.equal(child.store,protocol==='responses'?false:undefined);
   assert.ok(child.tools.some(tool=>tool.type==='web_search'||tool.google_search));
   assert.ok(JSON.stringify(last).includes('Public search summary'));
@@ -1908,7 +1909,7 @@ for(const protocol of ['responses','chat-completions']) test(`${protocol}: manua
   assert.equal(f.network.requests.length,3);
   await f.conversation.send(id,'Without search',{webSearch:false});
   const off=JSON.parse(f.network.requests.at(-1).options.body);
-  assert.equal(off.tools.length,5);assert.equal(f.network.requests.length,4);
+  assert.equal(off.tools.length,6);assert.equal(f.network.requests.length,4);
 });
 
 test('mixed search errors carry a short manual-switch hint without probing, retrying or changing mode',async()=>{

@@ -91,10 +91,6 @@ function modelId(model) {
   return model?.replace(/-\d{4}-\d{2}-\d{2}$/, '');
 }
 
-function shrinksImages(model) {
-  return modelId(model) === 'deepseek-flash';
-}
-
 // A dated snapshot inherits its base model's input modalities. Relays use
 // both dots and hyphens between version digits, and often drop "-preview".
 const IMAGE_MODELS = [
@@ -287,6 +283,6 @@ function geminiChatUsage(usage) {
 
 module.exports = {
   BASE_URL_PRESETS, anthropicParameters, isOfficialAnthropic, knownModel, isOfficialOpenAI, supportsExtendedCache, generationBody, supportsEffortUpdates, usesOfficialCompaction, serverSearch, cachedInputTokens, cacheWriteUsage,
-  inputUsage, outputUsage, reasoningUsage, totalUsage, geminiChatUsage, shrinksImages, supportsImages,
+  inputUsage, outputUsage, reasoningUsage, totalUsage, geminiChatUsage, supportsImages,
   chatCompat, responsesCompat, chatHistoryItem, chatSearchFields, geminiThinkingConfig: providers.google.thinkingConfig,
 };

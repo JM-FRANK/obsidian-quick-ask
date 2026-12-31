@@ -6,10 +6,11 @@
 
 ### Added
 
-- **PDF input.** Add a PDF with `[[` or by dragging it from the file explorer, or drag selected text from an open or embedded PDF: the selection shows its page and brings the PDF along. A short PDF is sent whole. A long one sends its outline, and a page field picks the pages that go with your question. The model can read further pages of, and search, the PDFs already added to the conversation, and no others. A line below the answer lists the pages sent or read. Inline formulas of many papers are sent as LaTeX. Display formulas and formulas in other PDFs can still arrive garbled.
+- **PDF input.** Add a PDF with `[[` or by dragging it from the file explorer, or drag selected text from an open or embedded PDF: the selection shows its page and brings the PDF along. If the same words occur more than once on the page, the text around them goes along. A short PDF is sent whole, without the reference list of a paper. A long one sends its outline, and a page field picks the pages that go with your question. The model can read further pages of, and search, the PDFs already added to the conversation, and no others. A line below the answer lists the pages sent or read.
+- **Formulas, tables and figures of a PDF as images.** Display formulas and tables go along as images, up to 50 with a question. The model opens the others, and figures, when it needs them, and can view any other part of a page. A selection brings the images of the formulas, tables and figures it touches. If an image cannot be made, the question is not sent, and the PDF or selection says why. Inline formulas of many papers are sent as LaTeX, and in other PDFs they can still arrive garbled. The model is told which paragraphs are full of garbled formulas and can view them as images. Quick Ask can miss a display formula, cut off one that spans two columns or take one for a figure.
 - **Anthropic Messages** is a third request protocol, for Claude models on Anthropic's API or a relay that offers the same protocol. It streams reasoning, keeps file and image tools and uses prompt caching. A refusal without any text says that the model declined. There is a new **Anthropic** address preset.
 - **Switch protocols within a conversation.** The model menu lists the models of all your connections, and an idle conversation can move between Responses, Chat Completions and Anthropic Messages and back. The new model keeps your questions, answers, images, tool results and readable summaries. Reasoning and provider search records stay with the connection that produced them. If an earlier question cannot be carried over, the switch is refused and nothing changes.
-- **Supports images**, a switch for each model in **Model connections**. Official OpenAI, Claude, Gemini and DeepSeek models that Quick Ask recognizes by name have a default. Other models start with it off. With the switch off, you cannot add images, the model cannot read images itself, and PDF pages without text are left out. Images already in the conversation are still sent. A conversation that contains images cannot switch to a model with the switch off.
+- **Supports images**, a switch for each model in **Model connections**. Official OpenAI, Claude, Gemini and DeepSeek models that Quick Ask recognizes by name have a default. Other models start with it off. With the switch off, you cannot add images, the model cannot read images itself, PDF pages without text are left out, and formulas and tables of a PDF are sent as extracted text. Images already in the conversation are still sent. A conversation that contains images cannot switch to a model with the switch off.
 - With web search set to the model provider's search, Claude models on this protocol search in a separate request.
 - If the provider rejects earlier Claude reasoning after the conversation changed, Quick Ask drops that reasoning and sends the request once more.
 - Token usage lists **Cache writes** when the provider reports them.
@@ -23,6 +24,9 @@
 ### Changed
 
 - New attachments and `get-image` results stay in the conversation for follow-ups. Requests allow up to 100 images and 45 MB of base64 image data. Changed, missing or excess older images leave permanent text notes, and their thumbnails show why.
+- The model sees the Vault path of each image you attach, so you can ask about `b.png` by name.
+- The built-in instructions for the model were reviewed as a whole. Answers follow your line of thought and explain the points you are likely to find unclear, in conversations and in explorations. In conversations, the model points out where your materials contradict what it knows. An unedited Study Quiz role now speaks of study materials instead of notes, since PDFs can be added too.
+- A compaction summary written by the model is organized by questions and conclusions with their sources, and is asked to keep your instructions and corrections in your own words.
 - Selection explorations no longer have a size limit. The 8 MiB and 32 MiB limits on asking are gone.
 - **Clear all Quick Ask data** also deletes saved explorations.
 - Removed **Keep cached images**. If you had it off, restarting Obsidian now keeps your images. Deleting or clearing conversations removes unused cached images and preserves draft images.
@@ -49,6 +53,7 @@
 
 - **After upgrading, check models you added yourself.** A model that Quick Ask does not recognize by name can no longer take images until you turn on **Supports images** for it in **Model connections**.
 - 1.2.0-beta.1 opens conversations with retained images read-only.
+- 1.2.0-beta.1 and 1.2.0-beta.2 open conversations with a PDF read-only.
 - 1.2.0-beta.2 shows a card from a sidebar exploration as an ordinary message, and withdrawing its question there loses the card. Do not go back to it with such a conversation.
 - Quick Ask 1.1.x and 1.2.0-beta.1 cannot open or continue conversations that started on Anthropic Messages.
 - Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open a conversation that has switched protocols read-only. Do not use 1.1.0 with one.

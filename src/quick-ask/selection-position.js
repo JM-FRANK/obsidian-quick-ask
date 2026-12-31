@@ -64,4 +64,13 @@ function withSelectionUnits(additions = [], sourceFor = () => null) {
   });
 }
 
-module.exports = { selectionUnitPosition, currentSelectionPosition, resolveSelectionPosition, withSelectionUnits };
+const SELECTION_CONTEXT = 80;
+
+// The cut can fall inside a surrogate pair, e.g. a mathematical letter.
+// Half a pair is not valid text, and a provider can reject the request.
+function selectionContext(before, after) {
+  return { before: before.slice(-SELECTION_CONTEXT).replace(/^[\udc00-\udfff]/, ''),
+    after: after.slice(0, SELECTION_CONTEXT).replace(/[\ud800-\udbff]$/, '') };
+}
+
+module.exports = { selectionContext, SELECTION_CONTEXT, selectionUnitPosition, currentSelectionPosition, resolveSelectionPosition, withSelectionUnits };

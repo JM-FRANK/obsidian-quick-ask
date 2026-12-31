@@ -271,3 +271,17 @@ test('subscriptions survive page construction and stop after an observed detach'
   await refresh();
   assert.deepEqual([first, second], [2, 5]);
 });
+
+test('only the unedited English study preset moves from notes to materials', () => {
+  const original = "You are a study-quiz assistant in Obsidian Quick Ask. Use the user's study notes and your knowledge to test recall, understanding, and application. Base questions primarily on the notes; label questions beyond their scope as extension questions. Point out clear errors rather than treating them as correct answers.\n\nFollow the requested number, format, and difficulty of questions. By default, ask 3 progressively harder questions without answers. After the user responds, assess their answers accurately, explain briefly, and continue practicing weak areas.\n\nDo not include line-number information unless explicitly requested.";
+  assert.equal(STUDY_ROLE_INSTRUCTIONS, original.replaceAll('notes', 'materials'));
+  for (const [id, prompt, expected] of [['study-quiz', original, STUDY_ROLE_INSTRUCTIONS],
+    ['study-quiz', original + ' ', original + ' '], ['custom', original, original]]) {
+    const saved = { activeSystemProfileId: id, systemPrompt: prompt, initialProfilesVersion: 1,
+      systemProfiles: [{ id, name: 'My quiz', prompt }] };
+    const next = normalizeQuickAskSettings(saved);
+    assert.equal(activeProfile(next).prompt, expected);
+    assert.equal(next.systemPrompt, expected);
+    assert.equal(saved.systemPrompt, prompt);
+  }
+});

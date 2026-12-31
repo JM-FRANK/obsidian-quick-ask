@@ -1,18 +1,19 @@
 const { protocolFor } = require("./protocol");
 // The read-only tool continuation. When a completed attempt asks for
-// `get-full-file`, Quick Ask executes the calls, appends the canonical
+// `read-text-file`, Quick Ask executes the calls, appends the canonical
 // function-call and function-call-output items, and continues the same turn.
 // Tool calls, outputs, and the resulting synchronization baselines are
 // append-only additions to the conversation.
 
-const { GET_FULL_FILE_TOOL, numberLines } = require("./prompt-renderer");
+const { estimateText } = require("./tokens");
+const { CONTEXT_SPACE_EXHAUSTED, GET_IMAGE_TOOL } = require("./tool");
+const { READ_TEXT_FILE_TOOL, numberLines, renderContextEnvelope, RENDERER_VERSION } = require("./prompt-renderer");
 const { responsesFunctionCallsFrom } = require("./transport");
 const { PDF_TOOLS } = require('./pdf-tools');
-const { GET_IMAGE_TOOL } = require('./tool');
 
 // Which calls Quick Ask accepts is domain policy. Reading the wire function
 // calls belongs to transport with the rest of the Responses vocabulary.
-const TOOL_NAMES = Object.freeze([GET_FULL_FILE_TOOL.name, "web_search", GET_IMAGE_TOOL.name, ...PDF_TOOLS.map(tool => tool.name)]);
+const TOOL_NAMES = Object.freeze([READ_TEXT_FILE_TOOL.name, "web_search", GET_IMAGE_TOOL.name, ...PDF_TOOLS.map(tool => tool.name)]);
 
 function functionCallsFrom(output) {
   return responsesFunctionCallsFrom(output).filter((call) => TOOL_NAMES.includes(call.name));
@@ -42,6 +43,8 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
   async function runBatch(calls, question, { normalizePath = (value) => value, fitsInContext = () => true, search = null, signal = null,
     onCallQueued = async () => {}, onCallStart = async () => {}, onCallEnd = async () => {} } = {}) {
     question.state.pdfTools?.beginBatch();
+    const outputs = [];
+    const rendererVersion = config.rendererVersion ?? RENDERER_VERSION;
     const results = await Promise.all(calls.map(async (call, index) => {
       await onCallQueued(call, index);
       let result;
@@ -53,17 +56,25 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
       } catch {
         result = { ok: false, output: signal?.aborted ? 'Cancelled' : 'Tool execution failed.' };
       }
+      if (result.ok && call.name === READ_TEXT_FILE_TOOL.name) {
+        const { path, output: text } = result;
+        const rendered = rendererVersion >= 16
+          ? renderContextEnvelope([{ kind: 'file', path, text }], { rendererVersion })
+          : rendererVersion >= 2 ? numberLines(text) : text;
+        if (fitsInContext(path, estimateText(rendered))) outputs[index] = rendered;
+        else result = { ok: false, path, output: CONTEXT_SPACE_EXHAUSTED, status: 'context', read: false };
+      }
+      outputs[index] ??= result.output ?? "";
       await onCallEnd(call, index, result);
       return result;
     }));
     // Native continuation results and file baselines stay in model call order,
     // regardless of completion order. One failure never cancels its siblings.
-    const fileRead = (result, index) => result.ok && calls[index].name === GET_FULL_FILE_TOOL.name;
     for (const [index, result] of results.entries()) {
       question.statuses.push(result.search ? { kind: "search", ok: result.ok, code: result.result?.code, sources: result.result?.sources ?? [] } : result.ok
         ? { kind: "read", path: result.path }
         : { kind: "error", path: result.path, output: result.output });
-      if (fileRead(result, index)) {
+      if (result.ok && calls[index].name === READ_TEXT_FILE_TOOL.name) {
         tracker?.applyFullFileResult?.(result.path, result.output);
         question.state.documentAllowlist?.add(result.path);
       }
@@ -71,7 +82,7 @@ function createToolLoop({ executor, tracker = null, config = {} }) {
     return {
       items: protocolFor(config).toolContinuationItems({
         calls: wireCalls(calls),
-        outputs: results.map((result, index) => config.rendererVersion >= 2 && fileRead(result, index) ? numberLines(result.output) : result?.output ?? ""),
+        outputs,
       }),
       results,
     };

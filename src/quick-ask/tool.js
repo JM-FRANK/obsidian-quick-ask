@@ -2,9 +2,9 @@
 // A call resolves an exact normalized Vault Path from the session allowlist and
 // returns the current complete content through the public read-only Vault API.
 
-const FILE_NOT_FOUND = "文件不存在";
-const FILE_READ_FAILED = "文件读取失败";
-const CONTEXT_SPACE_EXHAUSTED = "上下文空间不足，无法读取完整文件";
+const FILE_NOT_FOUND = "File not found.";
+const FILE_READ_FAILED = "File read failed.";
+const CONTEXT_SPACE_EXHAUSTED = "Context space exhausted; cannot read the full file.";
 
 const { createToolScheduler, DEFAULT_TOOL_CONCURRENCY } = require('./tool-scheduler');
 const MAX_CONCURRENT_CALLS = DEFAULT_TOOL_CONCURRENCY;
@@ -62,7 +62,7 @@ function createToolExecutor({
     // The same normalized path executes at most once per question; a repeat
     // returns the cached content without another source read.
     if (question.reads.has(path)) return { status: "cached", ...question.reads.get(path) };
-    if (!question.allowlist.has(path)) {
+    if (!question.allowlist.has(path) || !/\.(?:md|markdown)$/i.test(path)) {
       // A non-allowlisted path and a missing allowlisted path return the same
       // text, so the result never discloses whether another Vault path exists.
       return { status: "denied", output: FILE_NOT_FOUND };

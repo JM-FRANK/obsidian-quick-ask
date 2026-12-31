@@ -1,5 +1,7 @@
 const data = require("./pdf-math-data");
 
+const MATH = /^(CM(MI|SY|EX|BSY|MIB|R|BX|B|SL)\d|MSAM|MSBM|EUFM|EUSM|RSFS|BBOLD|PazoMath|FdSymbol|mwb_cm|LMMath|LMRoman)/i;
+const MATH_ONLY = /^(CM(MI|SY|EX|BSY|MIB)\d|MSAM|MSBM|EUFM|EUSM|RSFS|BBOLD|LMMath)/i;
 const ACCENTS = new Set(["circumflex", "tilde", "macron", "dotaccent", "dieresis",
   "vector", "caron", "breve", "acute", "grave"]);
 const SAME = {
@@ -104,4 +106,4 @@ function oddCharacters(glyphs) {
   return odd;
 }
 
-module.exports = { resolveGlyph, comparisonGlyph, oddCharacters, points, rounded };
+module.exports = { MATH, MATH_ONLY, resolveGlyph, comparisonGlyph, oddCharacters, points, rounded };

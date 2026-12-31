@@ -836,7 +836,9 @@ button.scholar-quick-ask-effort-trigger {
 }
 .scholar-quick-ask-pdf-hint { display: block; color: var(--text-error); }
 .scholar-quick-ask-pdf-hint[hidden] { display: none; }
+.scholar-quick-ask-selection-row.is-error,
 .scholar-quick-ask-pdf-row.is-error { background: color-mix(in oklch, var(--text-error) 10%, var(--background-primary)); }
+.scholar-quick-ask-selection-row.is-error .scholar-quick-ask-selection-pages { color: var(--text-error); white-space: normal; flex-shrink: 1; }
 .scholar-quick-ask-pdf-row.is-error .scholar-quick-ask-pdf-state { color: var(--text-error); }
 .scholar-quick-ask-pdf-note {
   margin-top: 6px;

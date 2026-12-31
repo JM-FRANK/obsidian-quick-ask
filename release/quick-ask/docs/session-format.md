@@ -14,7 +14,7 @@ Quick Ask keeps its data in the plugin directory, usually `.obsidian/plugins/qui
 | `quick-ask/sessions/<session-id>.jsonl` | One append-only log per conversation. |
 | `quick-ask/index.json` | The session list: titles, activity times, order and the active session. |
 | `quick-ask/explorations/<exploration-id>.jsonl` | One append-only log per selection exploration, described [below](#selection-explorations). `index.json` beside them is a cache of the cards. |
-| `quick-ask/image-cache/` | Pasted and external images that have no identical file in the Vault, images shrunk before sending and rendered PDF pages. Files are named by content hash. |
+| `quick-ask/image-cache/` | Pasted and external images that have no identical file in the Vault, images shrunk before sending and rendered PDF pages and regions. Files are named by content hash. |
 
 The index is a cache. If it is missing or invalid, Quick Ask rebuilds it from the session files. The order and the active selection may reset, but no conversation content is lost, because none is stored there.
 
@@ -81,7 +81,7 @@ Each record serves one or more readers: **replay** rebuilds the history sent to 
 | `context/file-added` | A file's full text was accepted as context, on first inclusion or on a full refresh. | replay, tracking |
 | `context/file-diff` | A filtered diff of a tracked file was accepted. | tracking |
 | `context/file-updated` | A tracked file changed only in ways the diff filter ignores. The new text becomes the baseline without sending anything. | tracking |
-| `context/tool-baseline` | `get-full-file` read a tracked file, which resets its baseline. | tracking |
+| `context/tool-baseline` | `read-text-file` read a tracked file, which resets its baseline. | tracking |
 | `context/file-renamed`, `context/file-deleted`, `context/file-removed` | A tracked file was renamed, deleted from the Vault or removed by the user. | tracking |
 | `context/selection-added` | A selection was accepted. | tracking |
 | `context/file-reference` | A file reference was accepted. | tracking |
@@ -112,7 +112,7 @@ This generation asked for a file. It is shortened to one record:
 ```json
 {"kind":"assistant","origin":{"protocol":"responses","baseUrl":"https://api.openai.com/v1","model":"gpt-6.2-sol","secretId":"openai"},"blocks":[
   {"kind":"reasoning","summary":["Check the current text."],"replay":{"v":1,"origin":{"protocol":"responses","baseUrl":"https://api.openai.com/v1","model":"gpt-6.2-sol","secretId":"openai"},"fields":{"id":"rs_1","encrypted_content":"..."}}},
-  {"kind":"call","callId":"call_1","name":"get-full-file","args":"{\"path\":\"Papers/Smith 2024.md\"}"}
+  {"kind":"call","callId":"call_1","name":"read-text-file","args":"{\"path\":\"Papers/Smith 2024.md\"}"}
 ]}
 ```
 
@@ -124,13 +124,13 @@ An Anthropic Messages generation is one `message` block. Its `parts` keep the pr
 ```json
 {"kind":"message","role":"assistant","parts":[
   {"kind":"thinking","text":"Check the current text.","replay":{"v":1,"origin":{"protocol":"anthropic-messages","baseUrl":"https://api.anthropic.com/v1","model":"claude-sonnet-5-5","secretId":"anthropic"},"fields":{"signature":"..."}}},
-  {"kind":"call","callId":"toolu_1","name":"get-full-file","args":{"path":"Papers/Smith 2024.md"}}
+  {"kind":"call","callId":"toolu_1","name":"read-text-file","args":{"path":"Papers/Smith 2024.md"}}
 ]}
 ```
 
 `session/thinking-discarded` holds the `origin` of the connection that rejected its thinking. Its position in the log matters: thinking that connection recorded before it is no longer sent, and thinking recorded after it is. Other connections are not affected. It is written before the request is sent again, and it stays in effect after a withdrawal. The earlier events are not rewritten.
 
-Quick Ask converts events back into protocol items when it reads a log. A block or event of an unknown kind is skipped. An event whose `origin` contradicts the configuration in force at that point makes the history invalid, and Quick Ask then refuses to build a request from it.
+Quick Ask converts events back into protocol items when it reads a log. The file tool was called `get-full-file` in 1.1.x and in test builds before 1.2.0. Calls recorded under that name, including those in `item/*` records and in replay fields, are sent as `read-text-file` and stay unchanged on disk. A block or event of an unknown kind is skipped. An event whose `origin` contradicts the configuration in force at that point makes the history invalid, and Quick Ask then refuses to build a request from it.
 
 If the model completed a tool call that Quick Ask never ran, for example because you stopped the answer, the log gets a `result` saying that the outcome is unknown. If the plugin closed before writing it, the result is added when the session next opens, with `recovered: true`. It is appended at the end of the log and read as part of the turn it belongs to.
 
@@ -204,7 +204,7 @@ Images stay in the conversation: every request that includes a question or an im
 {"path":"figures/a.png","sha256":"<64 hex digits>","size":184320}
 ```
 
-`path` is the path the model was given and never changes. `storedPath` is added when the bytes that were sent live in another file, such as a shrunk copy. Before each request, Quick Ask reads the file and compares its hash. If the path is gone, it looks in the Vault for a file with the same size and hash.
+`path` is the original attachment or tool result path and never changes. Quick Ask sends a Vault attachment's path as a separate text part immediately before the image. Attachments from either plugin's image cache have no label. `storedPath` is added when the bytes that were sent live in another file, such as a shrunk copy. Before each request, Quick Ask reads the file and compares its hash. If the path is gone, it looks in the Vault for a file with the same size and hash.
 
 When the original bytes are not available, or the request would exceed 100 images or 45 MB of base64 data, `session/images` records a replacement text for that image. A replacement is written once and stays, even if the file returns. Each change names its image by turn ID, tool call ID (`null` for an attachment) and zero-based position. If a tool call ID repeats in the same turn, the position continues across its results in log order. A read error that does not prove the file is missing stops the send and records nothing.
 
@@ -236,25 +236,61 @@ The accepted `history/input` payload adds two fields alongside `event`. In this 
 }
 ```
 
-- `pdfIndex` is the zero-based index of the user block with `purpose: "context"` in `event.blocks`. The stored envelope contains the non-PDF additions only. It can be empty. Projection inserts the PDF elements between notes and selections. Empty text pages contribute no page element. The page object reserves `regions` for future region IDs, types, labels and coordinates. This version neither writes nor validates it.
+- `pdfIndex` is the zero-based index of the user block with `purpose: "context"` in `event.blocks`. The stored envelope contains the non-PDF additions only. It can be empty. Projection inserts the PDF elements between notes and selections. Empty text pages contribute no page element.
 - `full` has pages and no outline field. `outline` has an empty page list. `pages` carries selected pages and includes the outline on first attachment. A null outline records that the PDF has no bookmarks. No PDF baseline or file hash is stored.
 - An image page with an empty image list, such as `{"number":4,"kind":"image","images":[]}`, records that image input was disabled for that question. This applies to attachments and tool reads, including explicit image reads. The page has no slot or cache file. Its body always reads `[Page image not included: the model used for this question cannot view images.]`. A new attachment or read can supply the image later. The setting itself lives only in the model profile. Changing it leaves earlier pages and retained images intact.
-- A whole page has one image with `part: null`. A split page has two entries with parts `"top"` and `"bottom"` in that order. The display path gains `-top` or `-bottom`. Only `storedPath` is read. Neither path grants access to `get-image`. An image already present in active context is recorded as `{"part":null,"referenceOnly":true}` (or the corresponding half). It has no slot.
+- An image page shows a whole page when it has no usable text, the model requested an image, or recognition failed during attachment or a tool read. It has one image with `part: null`. Test builds before 1.2.0 could split a page into two, `"top"` and `"bottom"` in that order, with `-top` or `-bottom` added to the display path. This version reads such pages but no longer writes them. Only `storedPath` is read. Neither path grants access to `get-image`. An image already present in active context is recorded as `{"part":null,"referenceOnly":true}`. It has no slot. If compaction later takes the image out of the context, the first remaining reference sends it.
 - Page images use `retained-images-v1` and share the request limits. Their `session/images` targets have a null call ID and positions starting after the last ordinary attachment, in PDF, page and part order. On the wire each label and image pair follows the envelope text in the same message. Ordinary attachments stay with the question.
 - A summary replaces compacted PDF bodies. Projection derives one reference per still-attached path from the covered inputs, with total pages and any outline, after the summary. The recent tail keeps its original content. A later question can send an omitted or compacted image again.
 - Withdrawal restores `draft.pending.pdfs` as the turn summaries with `totalPages` when the input was accepted. Export keeps the structured input and image references without image bytes.
+
+### PDF regions
+
+A region is a part of a page that is sent as one image, at once or when the model asks for it: a display formula or several adjacent ones, a table, a figure, or a paragraph dense with inline formulas that could not be restored. A text page with regions also has `regions`, `marks` and, if any of them was sent, `images`, in questions and in `read-pdf-pages` results alike.
+
+```json
+{"number": 8, "kind": "text", "text": "Page text", "size": [612, 792],
+ "regions": [{"id": "r2", "box": [51.6, 67.6, 560.4, 264.55]}],
+ "marks": [{"at": 9, "region": "r2", "type": "formula", "labels": ["10", "11"]}],
+ "images": [{"part": "r2", "image": {"path": "papers/a.pdf#page=8-r2", "sha256": "<64 hex digits>", "size": 4321, "storedPath": ".obsidian/plugins/quick-ask/quick-ask/image-cache/<hash>.webp"}}]}
+```
+
+| Field | Meaning |
+|---|---|
+| `size` | Width and height of the displayed page in points, rounded to two decimals, with rotation and cropping applied. With it, projection turns `box` into percent for the text sent before an image, such as `papers/a.pdf p8-r2 box=[8.4, 8.5, 91.6, 33.4]`: left, top, right, bottom. Optional. Without it, that text has no box. |
+| `regions` | `id` and `box`. `box` is the image's left, top, right and bottom edge on the displayed page, in points from the top left corner, rounded to two decimals. Rotation, cropping and margin are already applied, so the box is all that is needed to render the image again. |
+| `marks` | Where projection puts a placeholder such as `[Formulas (10)-(11), region p8-r2: image attached]`, in ascending order. `at` is a UTF-16 offset in `text`, `region` is the ID of a region on this page and `type` is `formula`, `table`, `figure` or `paragraph`. `labels` holds the numbers read from the page and is empty if there are none. Only adjacent formulas have more than one. Several marks can share an offset or a region. |
+| `images` | As on an image page, with the region ID as `part`. A region without an entry was not sent, and its placeholder tells the model to call `read-pdf-region`. `regions` and `marks` are required. |
+
+- `text` leaves out what a placeholder replaces. A region that contains prose keeps its text as well. So does a paragraph: its mark follows the text and has no labels, and the page has no image of it. For a model without image support, projection skips the mark. Neither the placeholders nor the original text is stored.
+- A page without regions, or read for a model without image support, has none of these fields. Readers ignore fields they do not know in a page, region, mark or image.
+- A region ID counts from `r1` within its page. Numbers can be missing, because regions in omitted references are not recorded. Within a page, a box that the history already holds keeps its ID, and any other box gets an unused one. The model sees it with the page, as `p8-r2`. `read-pdf-region` looks up path, page and ID in the effective history, where the latest record of an ID counts. A rename moves the regions to the new path, and deleting the file drops them. Reading a page again detects its regions again and leaves earlier records as they are.
+- A selection adds one PDF entry per region it touches, after the entries for whole files and picked pages. The page has `kind: "image"`, no text and no marks:
+
+```json
+{"path": "papers/a.pdf", "totalPages": 12, "content": "region",
+ "pages": [{"number": 8, "kind": "image", "size": [612, 792], "regions": [{"id": "r2", "box": [51.6, 67.6, 560.4, 264.55]}],
+   "images": [{"part": "r2", "referenceOnly": true}]}]}
+```
+
+- A selection can also bring a box without a mark in the page text: a table or small figure that the page leaves unmarked, or the box around selected inline formulas. It gets an ID by the same rule.
+- `region` entries do not make a PDF count as long. Withdrawal and retry leave them out and derive them from the selections again.
+- Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 and beta.2 do not know `pdf-input-v1` and open such a log read-only.
 
 ### PDF selections
 
 A PDF selection in `draft.pending.selections` and the accepted `context/selection-added` payload has this shape.
 
 ```json
-{"path":"books/a.pdf","text":"was also sup-4784\nported by","page":9,"endPage":10}
+{"path":"books/a.pdf","text":"was also sup-4784\nported by","page":9,"endPage":10,
+ "spans":[{"page":9,"first":212,"last":214,"count":215,"start":17},{"page":10,"first":0,"last":1,"count":188,"end":9}]}
 ```
 
-`page` is the first physical page, starting at 1. The inclusive `endPage` is omitted for a single page. The captured text preserves line breaks and joins pages with one newline. PDF selections have no editor offsets or line positions.
+`page` is the first physical page, starting at 1. The inclusive `endPage` is omitted for a single page. The captured text preserves line breaks and joins pages with one newline. PDF selections have no editor offsets or line positions. The optional `spans` holds, for each page with selected text, the zero-based index of the first and last selected span in the text layer and the number of spans there. These four fields are required, and the entries run in page order from `page` to `endPage`. `start`, only in the first entry, is where the selection begins within its first span. `end`, only in the last entry, is where it stops within its last span, exclusive. Both are UTF-16 offsets into the text of the span with ligatures spelled out, so that ﬁ counts as two. Without them the whole span counts. `spans` locates the regions the selection touches. Without it, or for a model without image support, only the text is sent. Otherwise, if `count` does not match the page, the question is not sent.
 
-`turn/started.additions` carries the same fields with `kind: "selection"` and a staging ID. The context block in `history/input` keeps the selection text with a `page="9-10"` or `page="9"` attribute. A first attachment declares `pdf-input-v1` as above. Later selections alone add no PDF body. Withdrawal restores the selection with its question.
+If the selected text occurs more than once on its page, `before` and `after` hold up to 80 UTF-16 units of the page text on each side. Either can be empty, but both are present or neither. A selection over several pages has neither. Projection puts them around the text as `<before>`, `<text>` and `<after>`.
+
+`turn/started.additions` carries the same fields with `kind: "selection"` and a staging ID. It adds `images` to a selection that brought any: their page and region ID in reading order, such as `["p9-r1", "p10-r2"]`. Each has a `region` entry in the same turn. Projection writes them as `images="p9-r1 p10-r2"`, and the conversation marks the selection as sent with an image. Drafts and withdrawn questions leave `images` out. Test builds before 1.2.0 did not write it. A question without it marks its selections by the `region` entries on their pages. The context block in `history/input` keeps the selection text with a `page="9-10"` or `page="9"` attribute. A first attachment declares `pdf-input-v1` as above. Later selections alone add no PDF body. Withdrawal restores the selection with its question.
 
 ### PDF tool results
 
@@ -272,15 +308,19 @@ A successful `read-pdf-pages` writes one `history/output` with the following pay
 }
 ```
 
-The single PDF holds the pages actually read, in order, including reference entries. The empty text part reserves the tool result's position. Projection generates the page elements from the recorded pages. If the read stopped at the token limit, `unreadTo` gives the last requested page, so the example reports pages 4–5 as unread.
+The single PDF holds the pages actually read, in order, including reference entries. The empty text part reserves the tool result's position. Projection generates the page elements from the recorded pages and puts them in a `<quick_ask_context>` envelope. If the read stopped early, `unreadTo` gives the last requested page, so the example reports pages 4–5 as unread.
+
+When an image failure stops a partial read, `unreadReason` accompanies `unreadTo`, even for one unread page. It describes the first page after the recorded pages. `"screenshot"` means a region screenshot failed and `"render"` means the whole page could not be drawn. Projection generates the failure message from these fields. A read stopped by a limit omits `unreadReason`. If the first page fails, the tool returns only a text error.
+
+A successful `read-pdf-region` has the same payload, with one `content: "region"` entry as shown under [PDF regions](#pdf-regions) and no `unreadTo`. If the model gave a page and a box in percent instead of a region ID, the box is converted to points and recorded like any other region. The model can use its ID in later calls.
 
 Images follow the input rules above. Their `session/images` targets use the tool call ID and count only stored images, in page and part order. A reference-only part takes no position. Responses and Messages put labeled images in the result. Chat Completions sends them after all results in the batch.
 
-A search or failed read is an ordinary text result. Search excerpts grant no access and contribute no read pages. Only accepted PDF inputs in effective history authorize the exact path. Removal and deletion end tracking but leave the grant, as for notes. An accepted rename moves the grant. Compaction retains grants, and withdrawal of the only granting input revokes access while leaving the feature declaration on disk.
+A search or failed read is an ordinary text result. The text of a successful search, like that of `read-text-file`, is stored with its envelope. Results from older versions have none and are sent as recorded. Search excerpts grant no access and contribute no read pages. Only accepted PDF inputs in effective history authorize the exact path. Removal and deletion end tracking but leave the grant, as for notes. An accepted rename moves the grant. Compaction retains grants, and withdrawal of the only granting input revokes access while leaving the feature declaration on disk.
 
-For display, `turn/tool-started` records the PDF path and the requested range and mode for a read, or the regular expression in `pattern` for a search. Earlier searches retain their original `query` argument and text result on replay.
+For display, `turn/tool-started` records the PDF path and what was asked for: the range and mode for `read-pdf-pages`, the region reference, such as `p8-r2`, or `page` and `box` for `read-pdf-region`, and the regular expression in `pattern` for a search. Earlier searches retain their original `query` argument and text result on replay.
 
-For a successful read, the `turn/tool-finished` summary lists `pages`, `imagePages` for those returned as images and `omittedPages` for those left out because the model has no image support. For a successful search, it records `matches` (matching pages) and `skipped` (pages without usable text). Counts per matched text and excerpts stay in the text result.
+For a viewed region, the `turn/tool-finished` summary holds `page`, `region` and, if known, `type` and `labels`. For a page read, it lists `pages`, `imagePages` for those returned as images and `omittedPages` for those left out because the model has no image support. For a successful search, it records `matches` (matching pages) and `skipped` (pages without usable text). Counts per matched text and excerpts stay in the text result.
 
 ## Selection explorations
 

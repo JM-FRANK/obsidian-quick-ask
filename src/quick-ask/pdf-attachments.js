@@ -1,108 +1,12 @@
-// PDFs waiting above the composer. A draft keeps only paths and page choices
-// (`pending.pdfs`: { path, pages, chip?, sent? }). What opening a file returned
-// lives here, in memory, per session and only as long as its row, and is never
-// written into a draft.
-//
-// A row comes from three places: PDFs already in the session (the tracker),
-// unsent entries of the draft, and `[[ ]]` chips in the composer. A `chip`
-// entry remembers a chip and its page field, so its row stays when the file is
-// renamed or deleted; it is `true`, or the chip's text where that differs from
-// the path. `sent` marks the rows of a question still on its way.
-const { parsePageRange, formatPageList } = require('./pdf-pages');
-const { shrinksImages } = require('./provider-compat');
-const { pdfImages, renamePdfSelections } = require('./pdf-input');
+// In-memory readings belong to the document or to its waiting selections.
+// The draft holds paths, page choices and selections, never rendered images.
+const { parsePageRange } = require('./pdf-pages');
+const { pdfImages } = require('./pdf-input');
+const { numberPrepared } = require('./pdf-region-index');
 
-const isPdf = path => /\.pdf$/i.test(path);
 // Failures with their own text. Anything else reads as "could not be read".
-const ERRORS = ['password', 'damaged', 'not-pdf', 'missing', 'render', 'range'];
-const failureState = ({ error, page }) => ({ status: 'error', error: ERRORS.includes(error) ? error : 'failed', page });
-
-// A withdrawn question hands back what was sent; a draft keeps the choice only.
-function pageChoice({ path, content, pages }) {
-  return { path, pages: content === 'pages' ? formatPageList(pages) : '' };
-}
-
-function restorePdfDraft(pending) {
-  if (!pending.pdfs?.some(entry => entry.content)) return pending;
-  return { ...pending, pdfs: pending.pdfs.map(entry => entry.content ? pageChoice(entry) : entry) };
-}
-
-function settlePdfDraft(pending) {
-  return pending.pdfs?.some(entry => entry.sent) ? { ...pending, pdfs: pending.pdfs.filter(entry => !entry.sent) } : pending;
-}
-
-function setPdfPages(pending, path, pages, chip) {
-  const entry = { path, pages, ...(chip && { chip }) };
-  const pdfs = pending.pdfs ?? [];
-  return { ...pending, pdfs: pdfs.some(item => item.path === path)
-    ? pdfs.map(item => item.path === path ? entry : item) : [...pdfs, entry] };
-}
-
-function removePdfDraft(pending, path) {
-  return pending.pdfs ? { ...pending, pdfs: pending.pdfs.filter(entry => entry.path !== path) } : pending;
-}
-
-// Keeps one entry for every PDF chip in the composer, for as long as some chip
-// means its file. `resolve` gives the file a chip's text means now, or null.
-function syncPdfChips(pending, texts, resolve, attached) {
-  const before = pending.pdfs ?? [];
-  const chips = texts.map(text => ({ text, path: resolve(text) }));
-  const target = text => text.split(/[|#]/, 1)[0];
-  const pdfs = [];
-  const moved = new Map();
-  const add = entry => { if (!pdfs.some(item => item.path === entry.path)) pdfs.push(entry); };
-  for (const entry of before) {
-    if (!entry.chip) { add(entry); continue; }
-    const text = entry.chip === true ? entry.path : entry.chip;
-    // Its own chip, or an edit of it: another alias, or another way to say the file.
-    const chip = chips.find(item => item.text === text) ?? chips.find(item =>
-      item.path === entry.path || (!item.path && target(item.text) === target(text)));
-    if (!chip) continue;
-    const path = chip.path ?? entry.path;
-    // A chip that now means another PDF of the draft or session is no move.
-    if (path !== entry.path && isPdf(path) && ![...before, ...attached].some(pdf => pdf.path === path)
-        && !attached.some(pdf => pdf.path === entry.path)) moved.set(entry.path, path);
-    add(path === entry.path && chip.text === text ? entry : { ...entry, path, chip: chip.text === path || chip.text });
-  }
-  for (const { text, path } of chips) {
-    if (path && isPdf(path)) add({ path, pages: '', chip: text === path || text });
-  }
-  const same = pdfs.length === before.length && pdfs.every((entry, index) => entry === before[index]);
-  if (same) return pending;
-  // Deleting the last chip removes an unsent row and its selections together.
-  const removed = before.filter(entry => entry.chip && !moved.has(entry.path) && !pdfs.some(pdf => pdf.path === entry.path)
-    && !attached.some(pdf => pdf.path === entry.path));
-  if (!removed.length && !moved.size) return { ...pending, pdfs };
-  const selections = pending.selections.filter(selection => !removed.some(pdf => pdf.path === selection.path))
-    .map(selection => moved.has(selection.path) ? { ...selection, path: moved.get(selection.path) } : selection);
-  return { ...pending, pdfs, selections };
-}
-
-// A PDF of the session was renamed: its entry moves with it. A chip keeps its
-// text, which still names the old path.
-function renamePdfDraft(pending, from, to, moved) {
-  if (pending?.selections?.some(item => item.page != null && item.path === from)) {
-    pending = { ...pending, selections: renamePdfSelections(pending.selections, from, to, moved) };
-  }
-  if (!pending?.pdfs?.some(entry => entry.path === from)) return pending;
-  return { ...pending, pdfs: pending.pdfs.filter(entry => entry.path !== to)
-    .map(entry => entry.path === from ? { ...entry, path: to, ...(entry.chip === true && { chip: from }) } : entry) };
-}
-
-function pdfRows({ pending, chips = [], attached = [] }) {
-  const entries = new Map((pending.pdfs ?? []).map(entry => [entry.path, entry]));
-  const rows = new Map();
-  const add = (path, chip = false) => {
-    if (rows.has(path)) return;
-    rows.set(path, { path, pages: entries.get(path)?.pages ?? '', attached: attached.find(pdf => pdf.path === path) ?? null, chip });
-  };
-  for (const pdf of attached) add(pdf.path);
-  for (const entry of entries.values()) if (!entry.chip) add(entry.path);
-  for (const path of chips) if (isPdf(path)) add(path, entries.get(path)?.chip ?? true);
-  // Chips whose file is gone.
-  for (const entry of entries.values()) add(entry.path, entry.chip);
-  return [...rows.values()];
-}
+const ERRORS = ['password', 'damaged', 'not-pdf', 'missing', 'render', 'range', 'screenshot', 'recognition'];
+const failureState = ({ error, page, reason }) => ({ status: 'error', error: ERRORS.includes(error) ? error : 'failed', page, reason });
 
 function untilAborted(promise, signal) {
   if (!signal) return promise;
@@ -115,65 +19,157 @@ function untilAborted(promise, signal) {
 }
 
 function createPdfAttachments({ prepare, exists, onChange }) {
-  // Session id -> path -> what is known about that row's file: background
-  // readings (one per kind of page image), a failure found while sending, and
-  // how many sends are waiting for it.
+  // Session id -> path -> background readings and sends waiting for them.
   const sessions = new Map();
   // Sessions with a send that is still preparing its PDFs.
   const preparing = new Set();
+  // A group can change when another selection is added or removed. A
+  // failed selection stays blocked until the user retries that question.
+  const failedSelections = new WeakMap();
 
   const entries = () => [...sessions.values()].flatMap(rows => [...rows.values()]);
-  const readings = () => entries().flatMap(entry => [...entry.readings.values()]);
+  const readings = () => entries().flatMap(entry => [...entry.readings]);
 
   function entryFor(sessionId, path) {
     if (!sessions.has(sessionId)) sessions.set(sessionId, new Map());
     const rows = sessions.get(sessionId);
-    if (!rows.has(path)) rows.set(path, { readings: new Map(), failure: null, waiting: 0 });
+    if (!rows.has(path)) rows.set(path, { readings: new Set(), failure: null, picked: null, waiting: 0 });
     return rows.get(path);
   }
 
-  function cancel(entry) {
-    for (const reading of entry.readings.values()) reading.controller.abort();
-    entry.readings.clear();
-    entry.failure = null;
+  function discard(entry, matches) {
+    for (const job of entry.readings) {
+      if (!matches(job)) continue;
+      job.controller.abort();
+      entry.readings.delete(job);
+    }
   }
 
   function read(path, options) {
-    return Promise.resolve().then(() => prepare(path, options)).catch(error => {
+    return Promise.resolve().then(() => {
+      options.signal?.throwIfAborted();
+      return prepare(path, options);
+    }).catch(error => {
       if (options.signal?.aborted) throw error;
       console.error(`Quick Ask: failed to read ${path}`, error);
       return { error: 'failed' };
     });
   }
 
-  // A send can still be waiting for the previous setting while a draft
-  // starts reading the same PDF with a different image policy.
-  function start(entry, path, { model, includeImages }) {
-    const mode = !includeImages ? 'text' : shrinksImages(model) ? 'split' : 'whole';
-    let reading = entry.readings.get(mode);
-    if (reading) return reading;
+  function start(entry, path, { model, includeImages, pageRegions }, selections) {
+    const document = [...entry.readings].find(job => !job.selections && job.includeImages === includeImages);
+    if (!selections && document) return document;
     const controller = new AbortController();
-    reading = { controller, result: null };
-    entry.readings.set(mode, reading);
-    reading.done = read(path, { firstAttachment: true, pages: [], model, includeImages, signal: controller.signal }).then(result => {
+    const whole = selections && document;
+    const reading = { controller, includeImages, selections, whole, result: null };
+    entry.readings.add(reading);
+    // A whole read can finish a pending selection on its own document.
+    // Any other group starts fresh and never inherits boxes from that file.
+    let shared;
+    function pendingSelections() {
+      shared = [...entry.readings].find(job => job.whole === reading);
+      if (shared) return { selections: shared.selections, signal: shared.controller.signal };
+    }
+    async function run() {
+      if (reading.result) return reading.result;
+      const { selectionImages, ...result } = await read(path, { firstAttachment: !selections, pages: [], model,
+        includeImages, pageRegions, selections, pendingSelections, signal: controller.signal });
+      if (selectionImages && !shared.controller.signal.aborted) shared.result = selectionImages;
+      return result;
+    }
+    reading.done = (whole ? whole.done.then(run) : run()).then(result => {
       reading.result = result;
-      if (!controller.signal.aborted) onChange();
+      if (controller.signal.aborted) return;
+      if (selections) {
+        // Retain only the successful subset. Its crops are already
+        // deduplicated by the selection reader.
+        reading.selections = selections.filter((item, i) => {
+          const state = result.error ? { error: 'failed' } : result.states[i];
+          if (state.error) failedSelections.set(item, state);
+          return !state.error;
+        });
+        if (!reading.selections.length) entry.readings.delete(reading);
+        else reading.result = { ...result, states: result.states.filter(state => !state.error) };
+      }
+      onChange();
     }, () => {});
     return reading;
   }
 
-  function drop(sessionId, path) {
-    const entry = sessions.get(sessionId)?.get(path);
-    if (!entry) return;
-    cancel(entry);
-    sessions.get(sessionId).delete(path);
+  function selectedOn(selections, path) {
+    return selections.filter(item => item.path === path && item.spans?.length);
   }
 
-  // Releases what rows that are gone left behind. A send keeps what it waits for.
-  function retain(sessionId, paths) {
-    for (const [path, entry] of sessions.get(sessionId) ?? []) {
-      if (!entry.waiting && !paths.includes(path)) drop(sessionId, path);
+  // Reuse completed or pending crops and batch only the missing selections.
+  // Keep a group together because several selections may share one crop.
+  function selectionReadings(entry, path, options, group) {
+    const missing = new Set(group.filter(item => !failedSelections.has(item)));
+    const jobs = [];
+    for (const job of entry.readings) {
+      if (!job.selections?.every(item => missing.has(item))) continue;
+      jobs.push(job);
+      for (const item of job.selections) missing.delete(item);
     }
+    if (missing.size) jobs.push(start(entry, path, options, [...missing]));
+    return jobs;
+  }
+
+  // A detached PDF can still have selections. They own their readings but
+  // must never create a visible file row or submit the document again.
+  function tasks(rows, selections) {
+    const paths = new Set(selections.filter(item => item.spans?.length).map(item => item.path));
+    for (const row of rows) paths.delete(row.path);
+    return paths.size ? rows.concat([...paths].map(path => ({ path, selectionOnly: true }))) : rows;
+  }
+
+  // Prepare every selected page, including rows hidden by the collapsed view.
+  // A send which just cleared its draft still owns the readings it awaits.
+  function stageSelections(sessionId, rows, selections, options, sending = []) {
+    const paths = new Set(rows.map(row => row.path));
+    for (const item of sending) if (item.spans?.length) paths.add(item.path);
+    for (const [path, entry] of sessions.get(sessionId) ?? []) {
+      if (!entry.waiting && !paths.has(path)) drop(sessionId, path);
+    }
+    const states = new Map();
+    for (const row of rows) {
+      const entry = entryFor(sessionId, row.path);
+      const group = options.includeImages ? selectedOn(selections, row.path) : [];
+      for (const item of group) if (failedSelections.has(item)) states.set(item, failedSelections.get(item));
+      discard(entry, job => job.selections && !job.waiting &&
+        !job.selections.every(item => group.includes(item)) && !job.selections.every(item => sending.includes(item)));
+      if (!group.length) continue;
+      if (!exists(row.path)) {
+        for (const item of group) states.set(item, { error: 'failed' });
+        continue;
+      }
+      if (!row.selectionOnly && !row.attached) start(entry, row.path, options);
+      for (const job of selectionReadings(entry, row.path, options, group)) {
+        job.selections.forEach((selection, i) => states.set(selection, job.result?.states[i] ?? 'preparing'));
+      }
+    }
+    return states;
+  }
+
+  async function waitForReading(entry, reading, signal) {
+    reading.waiting = true;
+    try {
+      await untilAborted(reading.done, signal);
+      if (!reading.result) reading.controller.signal.throwIfAborted();
+      return reading.result;
+    } catch (error) {
+      discard(entry, job => job === reading || job.whole === reading);
+      throw error;
+    } finally {
+      reading.waiting = false;
+    }
+  }
+
+  function drop(sessionId, path, keepSelections = false) {
+    const entry = sessions.get(sessionId)?.get(path);
+    if (!entry) return;
+    discard(entry, job => !keepSelections || !job.selections);
+    entry.picked = entry.failure = null;
+    if (!entry.readings.size) sessions.get(sessionId).delete(path);
   }
 
   function forget(sessionId) {
@@ -183,15 +179,20 @@ function createPdfAttachments({ prepare, exists, onChange }) {
 
   const clear = () => { for (const sessionId of [...sessions.keys()]) forget(sessionId); };
 
+  function blockingFailure(entry, includeImages) {
+    const failure = entry.failure;
+    return includeImages || !['recognition', 'render', 'screenshot'].includes(failure?.error) ? failure : null;
+  }
+
   // What a row shows now. Starts reading a new PDF as soon as it is seen.
   function describe(sessionId, row, options) {
     const entry = entryFor(sessionId, row.path);
     if (!exists(row.path)) {
       // A file that comes back is read again.
-      if (!entry.waiting) cancel(entry);
+      if (!entry.waiting) drop(sessionId, row.path);
       return failureState({ error: 'missing' });
     }
-    if (entry.failure) return failureState(entry.failure);
+    if (blockingFailure(entry, options.includeImages)) return failureState(entry.failure);
     let info = row.attached, unseen = [];
     if (!info) {
       const { result } = start(entry, row.path, options);
@@ -205,68 +206,108 @@ function createPdfAttachments({ prepare, exists, onChange }) {
       invalid: info.long && Boolean(parsePageRange(row.pages, info.totalPages).error) };
   }
 
-  function blocked(sessionId, rows, options) {
+  function blocked(sessionId, rows, options, selections) {
+    if (options.includeImages && selections.some(item =>
+      item.spans?.length && (failedSelections.has(item) || !exists(item.path)))) return true;
     return rows.some(row => {
       const state = describe(sessionId, row, options);
-      return state.status === 'error' || state.invalid === true;
+      return state.status === 'error' || state.invalid;
     });
   }
 
   // The additions for `conversation.send`, in row order. A PDF already in the
-  // session goes again only with picked pages. Null when a row turned red.
+  // session goes again only with picked pages. Report the failing item
+  // even if the draft has changed.
   // A rename while this waits moves a row's `path`, and it is read again.
-  async function prepareForSend(sessionId, rows, { model, includeImages, signal, attachedAt }) {
-    const additions = [];
-    const held = [];
+  async function prepareForSend(sessionId, rows, options) {
+    const { model, includeImages, signal, attachedAt, pageRegions, selections } = options;
+    const held = new Set();
     const hold = path => {
       const entry = entryFor(sessionId, path);
-      entry.waiting++;
-      held.push(entry);
+      if (!held.has(entry)) entry.waiting++;
+      held.add(entry);
       return entry;
     };
-    for (const row of rows) hold(row.path);
+    for (const row of rows) {
+      const entry = hold(row.path);
+      if (!options.retry) continue;
+      if (includeImages) for (const item of selectedOn(selections(), row.path)) failedSelections.delete(item);
+      if (row.selectionOnly) continue;
+      entry.failure = null;
+      discard(entry, job => !job.selections && job.result?.error);
+    }
     preparing.add(sessionId);
 
-    async function prepareRow(path, pages) {
-      const entry = hold(path);
+    async function prepareRow(entry, row) {
+      const { path, pages } = row;
       const fail = result => {
-        entry.failure = { error: result.error, page: result.page };
+        entry.failure = { error: result.error, page: result.page, reason: result.reason };
         onChange();
-        return null;
+        return { failure: entry.failure };
       };
       signal?.throwIfAborted();
       if (!exists(path)) return fail({ error: 'missing' });
-      if (entry.failure) return null;
+      if (blockingFailure(entry, includeImages)) return { failure: entry.failure };
       const attached = attachedAt(path);
       let info = attached, whole = null;
       if (!info) {
-        const reading = start(entry, path, { model, includeImages });
-        await untilAborted(reading.done, signal);
-        if (!reading.result) reading.controller.signal.throwIfAborted();
-        whole = reading.result;
-        if (whole.error) return null;
+        whole = await waitForReading(entry, start(entry, path, options), signal);
+        if (whole.error) return { failure: whole };
         info = { totalPages: whole.totalPages, long: whole.content !== 'full' };
       }
       const picked = info.long ? parsePageRange(pages, info.totalPages) : { pages: [] };
-      if (picked.error) { onChange(); return null; }
+      if (picked.error) { onChange(); return { failure: { invalid: true } }; }
       if (!picked.pages.length) return { addition: whole };
-      const result = await untilAborted(read(path, { firstAttachment: !attached, pages: picked.pages, model, includeImages, signal }), signal);
+      // Keep a successful page choice only for this submission, while a
+      // different reading (for example its selection) may still fail.
+      if (options.retry && entry.picked?.row === row && entry.picked.includeImages === includeImages)
+        return { addition: entry.picked.result };
+      const result = await untilAborted(read(path, { firstAttachment: !attached, pages: picked.pages, model, includeImages, pageRegions, signal }), signal);
       signal?.throwIfAborted();
       if (result.error) return fail(result);
+      entry.picked = { row, includeImages, result };
       return { addition: result };
     }
 
     try {
+      // Recheck every row after the last await. A rename can affect a PDF
+      // whose pages were ready while another row or its crops were pending.
+      const ready = new Map();
+      do {
+        for (const row of rows) {
+          const { path } = row;
+          if (ready.get(row)?.path === path) continue;
+          const entry = hold(path);
+          const prepared = row.selectionOnly ? {} : await prepareRow(entry, row);
+          if (path !== row.path) continue;
+          if (prepared.failure) return { failure: { path, ...prepared.failure } };
+          const group = includeImages ? selectedOn(selections(), path) : [];
+          const crops = [], bySelection = new Map();
+          for (const job of selectionReadings(entry, path, options, group)) {
+            const result = await waitForReading(entry, job, signal);
+            if (!result.pdfs?.length) continue;
+            crops.push(...result.pdfs);
+            for (const [item, selected] of result.bySelection) bySelection.set(item, selected);
+          }
+          if (path !== row.path) continue;
+          const failed = group.find(item => failedSelections.has(item));
+          if (failed) return { failure: { path, selection: { page: failed.page, endPage: failed.endPage,
+            screenshotState: failedSelections.get(failed) } } };
+          ready.set(row, { path, ...prepared, crops, bySelection });
+        }
+      } while (rows.some(row => ready.get(row)?.path !== row.path));
+      const pdfs = [], regions = [], selectionImages = new Map();
       for (const row of rows) {
-        let path, prepared;
-        do {
-          path = row.path;
-          prepared = await prepareRow(path, row.pages);
-        } while (row.path !== path);
-        if (!prepared) return null;
-        if (prepared.addition) additions.push(prepared.addition);
+        const { addition, crops, bySelection } = ready.get(row);
+        const numbered = numberPrepared(addition, crops, pageRegions);
+        if (numbered.document) pdfs.push(numbered.document);
+        regions.push(...numbered.regions);
+        for (const [item, selected] of bySelection) {
+          selectionImages.set(item, selected.map(crop => numbered.references.get(crop)));
+        }
       }
-      return additions;
+      for (const entry of held) entry.picked = null;
+      return { pdfs: pdfs.concat(regions), selectionImages };
     } finally {
       for (const entry of held) entry.waiting--;
       preparing.delete(sessionId);
@@ -275,13 +316,15 @@ function createPdfAttachments({ prepare, exists, onChange }) {
 
   // Page images already stored but not in any session log yet. Image cleanup
   // must count them as in use, and wait while more are being written.
-  const heldImages = () => pdfImages(readings().map(reading => reading.result).filter(result => result && !result.error))
+  const heldImages = () => pdfImages([
+    ...readings().flatMap(({ result }) => !result || result.error ? [] : result.pdfs ?? [result]),
+    ...entries().flatMap(entry => entry.picked ? [entry.picked.result] : []),
+  ])
     .map(({ image }) => image.storedPath);
   const reading = () => readings().some(item => !item.result);
   const sending = sessionId => preparing.has(sessionId);
 
-  return { describe, blocked, prepareForSend, drop, retain, forget, clear, heldImages, reading, sending };
+  return { tasks, describe, stageSelections, blocked, prepareForSend, drop, forget, clear, heldImages, reading, sending };
 }
 
-module.exports = { createPdfAttachments, pdfRows, syncPdfChips, renamePdfDraft, pageChoice, restorePdfDraft, settlePdfDraft,
-  setPdfPages, removePdfDraft };
+module.exports = { createPdfAttachments };

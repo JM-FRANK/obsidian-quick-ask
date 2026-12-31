@@ -172,3 +172,35 @@ test('a later I/O failure cannot leave rejected bytes in the turn cache', async 
   }), /IMAGE_READ/);
   assert.equal(turn.reads.size, 0);
 });
+
+test('parallel PDF reads allocate the remaining automatic regions in call order', async () => {
+  const turn = createImageTurn('t');
+  const region = n => image('x.pdf#page=' + n + '-r2');
+  const pages = Array.from({ length: 49 }, (_, i) => ({ number: i + 1, kind: 'text', text: '',
+    regions: [{ id: 'r2', box: [0, 0, 10, 10] }], marks: [{ at: 0, region: 'r2', type: 'formula', labels: [] }],
+    images: [{ part: 'r2', image: region(i + 1) }] }));
+  turn.selectPdfs([{ path: 'x.pdf', content: 'full', totalPages: 49, pages }], true);
+  assert.equal(turn.regionSlots(), 1);
+  assert.equal(turn.regionSlots(true), 51);
+  const rendered = [];
+  async function read(call, n, explicit = false) {
+    try {
+      await call.ready;
+      if (!turn.regionSlots(explicit)) return false;
+      rendered.push(n);
+      return turn.acceptRegion(region(n), explicit);
+    } finally { call.finish(); }
+  }
+  const first = turn.queueRegionCall(), cancelled = turn.queueRegionCall(), last = turn.queueRegionCall();
+  const later = read(last, 51);
+  cancelled.finish();
+  assert.equal(await read(first, 50), true);
+  assert.equal(await later, false);
+  assert.deepEqual(rendered, [50]);
+  assert.equal(turn.acceptRegion(region(50)), true);
+  for (let n = 51; n <= 100; n++) assert.equal(await read(turn.queueRegionCall(), n, true), true);
+  assert.equal(await read(turn.queueRegionCall(), 101, true), false);
+  assert.equal(rendered.at(-1), 100);
+  const full = createImageTurn('t', [image('a.png', 16875000), image('b.png', 16875000)]);
+  assert.equal(full.regionSlots(true), 0);
+});

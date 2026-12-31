@@ -19,7 +19,7 @@ function createPdfRows({ ui, translate, onPages, onRemove, onSubmit }) {
       ui.renderInternalLink(label, { path: row.path, label: row.path.split('/').at(-1), sourcePath: row.path, previewOwner });
       const note = text => ui.createEl(label, 'span', { cls: 'scholar-quick-ask-pdf-state', text });
       if (state.status === 'reading') note(` · ${translate('pdf.reading')}`);
-      else if (state.status === 'error') note(` · ${translate(`pdf.error.${state.error}`, { page: state.page })}`);
+      else if (state.status === 'error') note(` · ${translate(`pdf.error.${state.error}`, { page: state.page, reason: state.reason })}`);
       else if (!state.long) {
         note(` · ${translate(state.totalPages === 1 ? 'pdf.wholeOne' : 'pdf.whole', { count: state.totalPages })}`);
         if (state.unseen) ui.setTooltip(label, translate(state.unseen.length === 1 ? 'pdf.unseenPage' : 'pdf.unseenPages',

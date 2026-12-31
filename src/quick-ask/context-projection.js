@@ -32,8 +32,8 @@ function createContextProjection() {
     bindPdfs(item, pdfs, mutations, rendererVersion) {
       envelopes.set(item, { pdfs, mutations, rendererVersion });
     },
-    bindPdfResult(item, pdf, unreadTo) {
-      envelopes.set(item, { pdf, unreadTo });
+    bindPdfResult(item, { pdfs: [pdf], unreadTo, unreadReason }) {
+      envelopes.set(item, { pdf, unreadTo, unreadReason });
     },
     hasPdf: item => envelopes.has(item),
     pdfsOf(item) { return envelopes.get(item)?.pdfs; },
@@ -56,19 +56,19 @@ function createContextProjection() {
       else projected.set(item, { ...item, content: item.content.map(block => block.text === before ? { ...block, text: after } : block) });
     },
     replace(item, replacement) { projected.set(item, replacement); },
-    items(items = [], copy) {
+    items(items = [], copy, includeImages = true) {
       return items.map(item => {
         if (unavailable.has(item)) throw new Error('Legacy selection context cannot be projected without editor offsets. Its structured source metadata is missing or inconsistent.');
         const envelope = envelopes.get(item);
         if (envelope?.pdf) {
-          const text = renderPdfResult(envelope.pdf, envelope.unreadTo);
+          const text = renderPdfResult(envelope.pdf, envelope.unreadTo, includeImages, envelope.unreadReason);
           const next = { ...item, [item.type === 'function_call_output' ? 'output' : 'content']: text };
           copy?.(item, next);
           return next;
         }
         if (!envelope?.pdfs) return projected.get(item) ?? item;
         const { mutations, pdfs, rendererVersion } = envelope;
-        const text = renderContextEnvelope([...mutations, ...pdfs.map(pdf => ({ ...pdf, kind: 'pdf' }))], { rendererVersion });
+        const text = renderContextEnvelope([...mutations, ...pdfs.map(pdf => ({ ...pdf, kind: 'pdf' }))], { rendererVersion, includeImages });
         const next = { ...item, content: typeof item.content === 'string' ? text : [{ ...item.content[0], text }] };
         copy?.(item, next);
         return next;

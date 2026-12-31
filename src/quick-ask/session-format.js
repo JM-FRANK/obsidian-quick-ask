@@ -1,7 +1,8 @@
 // The disk format is independent of the request libraries. The replay view
 // reconstructs the source protocol before any connection or Context projection.
 const { isUserMessage, isMessage, messageText, isToolOutput, responsesCallId, callsFromItem, toolOutputId } = require('./protocol');
-const { pdfImages, pdfSummary } = require('./pdf-input');
+const { pdfImages } = require('./pdf-input');
+const { createPdfChecks } = require('./pdf-session-format');
 const { imagePaths } = require('./images');
 const { effectiveRecords } = require('./session-editing');
 const { acceptedExplorations } = require('./selection-transfer');
@@ -43,10 +44,11 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  *   {kind:'result',origin:Origin,result:Result}} HistoryEvent
  * @typedef {{path:string,text:string,from:number|null,to:number|null,id?:string,
  *   startLine?:number|null,startColumn?:number|null,startUnit?:number|null,lineOrigin?:'current'|'capture'|'callout'}|
- *   {path:string,text:string,page:number,endPage?:number,id?:string}} Selection
+ *   {path:string,text:string,page:number,endPage?:number,before?:string,after?:string,
+ *    spans?:{page:number,first:number,last:number,count:number,start?:number,end?:number}[],id?:string}} Selection
  * @typedef {{kind:'file',path:string,text:string}|{kind:'diff',path:string,diff:string,rawText:string,projection:string}|
  *   {kind:'reference'|'deleted',path:string}|{kind:'renamed',oldPath:string,newPath:string}|
- *   ({kind:'selection'}&Selection)} Mutation
+ *   ({kind:'selection',images?:string[]}&Selection)} Mutation
  * @typedef {{quote:string|null,question:string|null,answer:string,parent?:number,skeleton?:boolean}} BranchTurn
  * @typedef {{path:string}|{sourceKind:'sidebar',sessionId:string,messageKey:string,messageNumber:number,
  *   sessionTitle:string,explorationId:string,nodeIds:number[]}} TransferSource
@@ -57,12 +59,16 @@ const { compactionCoordinates, isStructurallyBalanced } = require('./compaction'
  * @typedef {{systemPrompt:string,rendererVersion:number}} SystemPrompt
  * @typedef {{rendered:string,additions:Mutation[],rendererVersion:number}} ContextEnvelope
  * @typedef {{path:string,sha256:string,size:number,storedPath?:string}} ImageRef
- * @typedef {{path:string,content:'full'|'outline'|'pages',pages:number[]}} PdfSummary
- * @typedef {{number:number,kind:'text',text:string}|{number:number,kind:'image',
- *   images:{part:null|'top'|'bottom',image?:ImageRef,referenceOnly?:true}[]}} PdfPage
- * @typedef {{path:string,totalPages:number,content:'full'|'outline'|'pages',outline?:string|null,pages:PdfPage[]}} PdfInput
+ * @typedef {{path:string,content:'full'|'outline'|'pages'|'region',pages:number[]}} PdfSummary
+ * @typedef {{id:string,box:number[]}} PdfRegion
+ * @typedef {{at:number,region:string,type:'formula'|'table'|'figure'|'paragraph',labels:string[]}} PdfMark
+ * @typedef {{part:string|null,image?:ImageRef,referenceOnly?:true}} PdfImage
+ * @typedef {{number:number,kind:'text',text:string,size?:[number,number],regions?:PdfRegion[],marks?:PdfMark[],images?:PdfImage[]}|
+ *   {number:number,kind:'image',size?:[number,number],regions?:PdfRegion[],images:PdfImage[]}} PdfPage
+ * @typedef {{path:string,totalPages:number,content:'full'|'outline'|'pages'|'region',outline?:string|null,pages:PdfPage[]}} PdfInput
  * @typedef {{target:string,ref?:ImageRef,placeholder?:string}} ImageChange
- * @typedef {{pdfs?:PdfInput[],pdfIndex?:number,unreadTo?:number,retainedImages?:ImageRef[],items?:JsonObject[],item?:JsonObject,tool?:boolean,images?:string[],imagePaths?:string[],
+ * @typedef {{pdfs?:PdfInput[],pdfIndex?:number,unreadTo?:number,unreadReason?:'screenshot'|'render',
+ *   retainedImages?:ImageRef[],items?:JsonObject[],item?:JsonObject,tool?:boolean,images?:string[],imagePaths?:string[],
  *   searchState?:{index:number,enabled:boolean},explorations?:TransferRef[]}} LegacyItems
  * @typedef {LegacyItems & {event:HistoryEvent,recovered?:true,turnId?:string}} ItemPayload
  * @typedef {{url:string,title:string,snippet?:string}} Source
@@ -187,43 +193,7 @@ function checkImage(ref, path, page = false) {
   imagePaths(page ? [ref.storedPath] : [path, ref.storedPath ?? path]);
 }
 
-// Like note paths, PDF paths may contain characters that image paths reject.
-function checkPdfSummary(pdf) {
-  check(typeof pdf?.path === 'string' && /\.pdf$/i.test(pdf.path) && !/[\r\n\0]/.test(pdf.path)
-    && pdf.path.split('/').every(part => part && part !== '.' && part !== '..'));
-  check(pdf.outline === undefined && pdf.totalPages === undefined);
-  check(['full', 'outline', 'pages'].includes(pdf.content) && Array.isArray(pdf.pages)
-    && (pdf.content === 'outline') === (pdf.pages.length === 0));
-  check(pdf.pages.every((number, i) => Number.isSafeInteger(number) && number > (pdf.pages[i - 1] ?? 0)));
-}
-
-function checkPdf(pdf, summary) {
-  check(pdf?.path === summary.path && pdf.content === summary.content
-    && Number.isSafeInteger(pdf.totalPages) && pdf.totalPages > 0
-    && Array.isArray(pdf.pages) && pdf.pages.length === summary.pages.length);
-  if (pdf.content === 'full') check(pdf.outline === undefined);
-  else if (pdf.content === 'outline' || pdf.outline !== undefined) check(pdf.outline === null || typeof pdf.outline === 'string');
-  for (const [i, page] of pdf.pages.entries()) {
-    check(page?.number === summary.pages[i] && page.number <= pdf.totalPages);
-    if (page.kind === 'text') {
-      check(typeof page.text === 'string' && page.images === undefined);
-      continue;
-    }
-    check(page.kind === 'image' && page.text === undefined && Array.isArray(page.images));
-    if (!page.images.length) continue; // The question did not permit image input.
-    const parts = page.images.length === 1 ? [null] : ['top', 'bottom'];
-    check(page.images.length === parts.length);
-    for (const [j, entry] of page.images.entries()) {
-      check(entry?.part === parts[j]);
-      if (entry.referenceOnly === true) check(entry.image === undefined);
-      else {
-        const path = pdf.path + '#page=' + page.number + (entry.part ? '-' + entry.part : '');
-        check(entry.referenceOnly === undefined && entry.image?.path === path && entry.image.url === undefined);
-        checkImage(entry.image, path, true);
-      }
-    }
-  }
-}
+const { checkPdfRecord, checkPdfInput, checkPdfResult } = createPdfChecks({ check, checkImage });
 
 function declaration(seq, at, feature = NEUTRAL_HISTORY) {
   return { seq, ...(at && { at }), kind: 'session/features',
@@ -371,7 +341,7 @@ function decodeAnthropicMessage(block, source) {
     const fields = extras(part, source);
     if (part.kind === 'call') {
       check(role === 'assistant' && typeof part.callId === 'string' && typeof part.name === 'string' && object(part.args));
-      return extend({ type: 'tool_use', id: part.callId, name: part.name, input: part.args }, fields);
+      return extend({ type: 'tool_use', id: part.callId, name: replayToolName(part.name), input: part.args }, fields);
     }
     check(typeof part.text === 'string');
     if (part.kind === 'thinking') {
@@ -421,7 +391,7 @@ function decodeMessage(block, source, fields) {
     } else if (part.kind === 'call') {
       const { function: details, callType, ...extra } = extras(part, source);
       calls.push(extend({ id: part.callId, type: callType ?? 'function',
-        function: extend({ name: part.name, arguments: part.args }, details ?? {}) }, extra));
+        function: extend({ name: replayToolName(part.name), arguments: part.args }, details ?? {}) }, extra));
     } else if (part.kind === 'refusal' && part.topLevel) {
       check(typeof part.text === 'string' && !Object.hasOwn(part, 'replay'));
       attributes.refusal = part.text;
@@ -430,6 +400,14 @@ function decodeMessage(block, source, fields) {
   check(!block.empty || !parts.length);
   const content = block.empty ? null : decodeParts(parts, source, role === 'assistant', chat);
   check(!['type','tool_calls','refusal'].some(key => Object.hasOwn(fields, key)));
+  // Gemini sends the preserved functionCall alongside its thought signature.
+  const extra = fields.extra_content, native = extra?.google?.nativeContent;
+  if (chat && role === 'assistant' && Array.isArray(native?.parts)
+      && native.parts.some(part => part?.functionCall?.name === 'get-full-file')) {
+    const parts = native.parts.map(part => part?.functionCall
+      ? { ...part, functionCall: { ...part.functionCall, name: replayToolName(part.functionCall.name) } } : part);
+    fields = { ...fields, extra_content: { ...extra, google: { ...extra.google, nativeContent: { ...native, parts } } } };
+  }
   return extend({ ...(!chat && { type: 'message' }), role, content, ...attributes,
     ...(calls.length && { tool_calls: calls }) }, fields);
 }
@@ -500,6 +478,12 @@ function checkConversion(records, protocol) {
   }
 }
 
+// Both 1.1.x native items and neutral records pass through this decoder.
+// Rename only structured calls in the request copy, leaving the log intact.
+function replayToolName(name) {
+  return name === 'get-full-file' ? 'read-text-file' : name;
+}
+
 function decodeItem(block, config) {
   if (!knownBlock(block)) return null;
   const source = origin(config);
@@ -521,7 +505,7 @@ function decodeItem(block, config) {
         : { type: 'function_call_output', call_id: block.callId, output: value }, fields);
     }
     case 'call': return extend({ type: 'function_call', call_id: block.callId,
-      name: block.name, arguments: block.args }, fields);
+      name: replayToolName(block.name), arguments: block.args }, fields);
     case 'reasoning': {
       const { summary, ...extra } = fields;
       check(Array.isArray(block.summary) && (!summary || summary.length === block.summary.length));
@@ -754,13 +738,7 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
     }
     imagesDeclared ||= declaresImages(record);
     pdfsDeclared ||= declaresPdfs(record);
-    if (payload.pdfs !== undefined && ['turn/started', 'item/input', 'item/output'].includes(kind)) {
-      check(pdfsDeclared && declared && Array.isArray(payload.pdfs) && payload.pdfs.length);
-      if (kind === 'turn/started') {
-        check(typeof payload.turnId === 'string' && payload.turnId.length);
-        payload.pdfs.forEach(checkPdfSummary);
-      }
-    }
+    checkPdfRecord(kind, payload, pdfsDeclared && declared);
     if (kind === 'session/thinking-discarded')
       check(config.protocol === 'anthropic-messages' && sameSource(payload.origin, origin(config)));
     if (kind === 'session/images') {
@@ -834,34 +812,14 @@ function sessionViews(header, records, { writing = null, validateOnly = false, e
           items: records.slice(start, i + 1).map(r => r.payload.item) } };
         stored = encodeEvent(batch, source, turn);
       }
-      if (kind === 'item/input' && (turn?.pdfs || payload.pdfs || payload.pdfIndex !== undefined)) {
-        check(turn?.pdfs && payload.pdfs?.length === turn.pdfs.length && (payload.turnId ?? turn.turnId) === turn.turnId);
-        payload.pdfs.forEach((pdf, index) => checkPdf(pdf, turn.pdfs[index]));
-        const index = payload.pdfIndex, blocks = stored.payload.event.blocks;
-        check(Number.isSafeInteger(index) && index >= 0 && index < blocks.length - 1
-          && blocks[index]?.kind === 'message' && blocks[index].purpose === 'context' && blocks[index].role === 'user'
-          && blocks.slice(index + 1).some(block => block.role === 'user' && block.purpose === 'question')
-          && blocks[index].parts.length === 1 && blocks[index].parts[0].kind === 'text'
-          && blocks[index].parts[0].text === renderContextEnvelope(turn.additions, { rendererVersion: turn.rendererVersion }));
-      }
+      if (kind === 'item/input') checkPdfInput(payload, turn, stored);
       decoded = decodeEvent(stored, source);
       const input = kind === 'item/input';
       const paths = input ? payload.images : payload.imagePaths ?? payload.images;
       const refs = payload.retainedImages;
       const item = decoded[0]?.payload.item;
       const tool = !input && payload.tool === true && isToolOutput(item);
-      if (!input && payload.pdfs) {
-        const [pdf] = payload.pdfs;
-        check(tool && turn?.turnId && (payload.turnId ?? turn.turnId) === turn.turnId && stored.payload.event.kind === 'result'
-          && payload.pdfs.length === 1 && !paths && !refs && (item.output ?? item.content) === ''
-          && pdf?.content === 'pages' && pdf.outline === undefined && Array.isArray(pdf.pages));
-        const summary = pdfSummary(pdf);
-        checkPdfSummary(summary);
-        checkPdf(pdf, summary);
-        check(summary.pages.every((number, i) => number === summary.pages[0] + i));
-        if (payload.unreadTo !== undefined) check(Number.isSafeInteger(payload.unreadTo)
-          && payload.unreadTo > summary.pages.at(-1) && payload.unreadTo <= pdf.totalPages);
-      }
+      if (!input && payload.pdfs) checkPdfResult(payload, turn, stored, item, tool, paths, refs);
       if (payload.pdfs) {
         for (const [i, { image }] of pdfImages(payload.pdfs).entries()) {
           const target = imageTarget(turn.turnId, tool ? toolOutputId(item) : null, (refs?.length ?? 0) + i, imageSlots);

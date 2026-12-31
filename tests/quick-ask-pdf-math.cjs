@@ -1,7 +1,9 @@
 // quick-ask-suite: portable
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { pdfMathPage, pdfMathBodySize, inlinePdfFormulas } = require("../src/quick-ask/pdf-math");
+const { glyphsAndRules } = require("../src/quick-ask/pdfjs/glyphs");
+const { pdfMathBodySize, inlinePdfFormulas } = require("../src/quick-ask/pdf-math");
+const { MATH_ONLY } = require("../src/quick-ask/pdf-math-fonts");
 
 const OPS = {
   setFont: 1, setTextMatrix: 2, showText: 3, save: 4, restore: 5, transform: 6,
@@ -29,7 +31,7 @@ function page(...items) {
       unicode: char, originalCharCode: code ?? char.codePointAt(0), width: 500, isSpace: code === 32,
     })));
   }
-  return pdfMathPage({ fnArray, argsArray }, id => fonts.get(id), OPS);
+  return glyphsAndRules({ fnArray, argsArray }, id => fonts.get(id), OPS, s => s);
 }
 
 const body = ["Times", "abc", 0];
@@ -115,6 +117,33 @@ test("an unclaimed short bar with a text-font numerator and denominator marks a 
   assert.equal(f.loose, true);
 });
 
+test("a TeX body digit across a claimed bar prevents a false overline or underline", () => {
+  const x = ["CMMI10", "x", 20];
+  for (const [bar, side, command] of [[106, 1, "\\overline"], [98.8, -1, "\\underline"]]) {
+    const candidate = other => {
+      const p = page(["CMR10", "abc", 0], ...(side > 0 ? [other, x] : [x, other]), mask(20, bar, 5.7));
+      return inlinePdfFormulas(p, 10, MATH_ONLY)[0];
+    };
+    const split = candidate(["CMR7", "1", 21, 100 + side * 8, 7]);
+    assert.equal(split.loose, true);
+    assert.equal(checkedLatex(split, () => assert.fail("incomplete fraction reached MathJax")), null);
+    const real = candidate(["CMR10", "abc", 20, 100 + side * 12]);
+    assert.equal(real.latex, command + "{x}");
+    assert.equal(real.loose, false);
+  }
+});
+
+test("a centered Roman numerator cannot disappear above a wide scripted denominator", () => {
+  const p = page(["CMR10", "abc", 340, 454.936], ["CMR7", "1", 367.328, 458.859, 6.974],
+    ["CMBX7", "b", 360.644, 451.501, 6.974], ["CMR5", "[", 365.653, 450.167, 4.981],
+    ["CMMI5", "j", 367.66, 450.167, 4.981], ["CMMI5", ",", 370.535, 450.167, 4.981, 59],
+    ["CMMI5", "i", 372.823, 450.167, 4.981], ["CMR5", "]", 375.479, 450.167, 4.981],
+    mask(360.644, 457.226, 17.337));
+  const [f] = inlinePdfFormulas(p, 10, MATH_ONLY);
+  assert.equal(f.rules.length, 1);
+  assert.equal(f.loose, true);
+});
+
 test("a line break marks both fragments", () => {
   const runs = formulas(["Times", "def", 35], ["CMMI10", "x", 55], ["CMMI10", "y", 20, 80],
     ["Times", "ghi", 0, 80]);
@@ -158,7 +187,7 @@ test("a zero-size row cannot be restored and does not abort its page", () => {
 
 const { checkedLatex, matches, createFormulaCheck } = require("../src/quick-ask/pdf-math-check");
 const { createTypesetter } = require("../src/quick-ask/pdf-math-boxes");
-const { placeFormulas } = require("../src/quick-ask/pdf-math-items");
+const { formulaItems, placeFormulas } = require("../src/quick-ask/pdf-math-items");
 
 function boxes(...glyphs) {
   return { glyphs, accents: 0, rules: [] };
@@ -326,7 +355,11 @@ test("missing, unsupported or broken MathJax disables the check with one warning
     assert.deepEqual(await check(f), []);
     assert.deepEqual(await check(f), []);
   }
-  assert.equal(warn.mock.callCount(), 3);
+  const reason = Error("MathJax offline");
+  const check = createFormulaCheck(async () => { throw reason; });
+  assert.deepEqual(await check(f), []);
+  assert.equal(warn.mock.callCount(), 4);
+  assert.equal(warn.mock.calls.at(-1).arguments[1], reason);
   assert.ok(warn.mock.calls.every(c => c.arguments[1] instanceof Error));
 });
 
@@ -338,7 +371,7 @@ test("placement proves the whole item, preserves punctuation and collapses only 
     return { str, fontName: fontId, transform: [size, 0, 0, size, x, y], hasEOL };
   };
   const items = [item("abc  ", 0), item("x", 3, true), item(" ", 3), item("1", 4), item(", end", 0, true)];
-  const put = (items, glyphs = p.glyphs) => placeFormulas(items, glyphs, [f], s => s);
+  const put = (items, glyphs = p.glyphs) => placeFormulas(items, glyphs, [f]);
   const text = a => a.map(i => i.str + (i.hasEOL ? "\n" : "")).join("");
   assert.equal(text(put(items)), "abc  $x_{1}$, end\n");
   assert.equal(text(items), "abc  x\n 1, end\n");
@@ -351,13 +384,38 @@ test("placement proves the whole item, preserves punctuation and collapses only 
   assert.equal(put(extra), extra);
 });
 
+test("heat excludes checked formulas only when placed or already identical to the extracted text", async () => {
+  async function read(prefix, font, char, code, extracted = char) {
+    const math = page(body, [font, char, 20, 100, 10, code]);
+    const items = [prefix, extracted].map((str, fontName) => ({
+      str, fontName, transform: [10, 0, 0, 10, fontName * 20, 100],
+    }));
+    const source = { items, fontNames: async () => [[0, "Times"], [1, font]], glyphsAndRules: async () => math };
+    return formulaItems(source, new Map(), formulas => {
+      assert.equal(formulas.length, 1);
+      return formulas;
+    });
+  }
+  const skipped = await read("abc", "CMMI10", "α", 11);
+  assert.equal(skipped.display[1].str, "α");
+  assert.deepEqual(skipped.checkedBoxes, []);
+  const placed = await read("abc ", "CMMI10", "α", 11);
+  assert.equal(placed.display[1].str, "$\\alpha$");
+  assert.equal(placed.checkedBoxes.length, 1);
+  const digit = await read("abc ", "CMR10", "2", 50);
+  assert.equal(digit.display[1].str, "2");
+  assert.equal(digit.checkedBoxes.length, 1);
+  const mismatch = await read("abc ", "CMR10", "2", 50, "?");
+  assert.deepEqual(mismatch.checkedBoxes, []);
+});
+
 test("a partial item can be replaced without splitting a neighbouring word or decimal", () => {
   const { glyphs } = page(["CMR10", "2.5,5,", 0]);
   const item = { str: "2.5,5,", fontName: 0, transform: [10, 0, 0, 10, 0, 100] };
   const runs = [2, 4].map(index => ({ glyphs: [{ index, char: "5" }, { index: index + 1, char: "," }], latex: "\\mathrm{5}," }));
-  assert.equal(placeFormulas([item], glyphs, runs, s => s)[0].str, "2.5,$\\mathrm{5}$,");
+  assert.equal(placeFormulas([item], glyphs, runs)[0].str, "2.5,$\\mathrm{5}$,");
   // Digits and brackets alone stay as they are.
-  assert.equal(placeFormulas([item], glyphs, [{ ...runs[1], latex: "5," }], s => s)[0].str, "2.5,5,");
+  assert.equal(placeFormulas([item], glyphs, [{ ...runs[1], latex: "5," }])[0].str, "2.5,5,");
 });
 
 test("order includes decimal points and scripts before the next base", () => {
@@ -433,7 +491,7 @@ test("leading decimal punctuation stays inside the checked span", () => {
     const { glyphs } = page(["CMR10", mark + "5x", 0]);
     const item = { str: mark + "5x", fontName: 0, transform: [10, 0, 0, 10, 0, 100] };
     const f = { glyphs, latex: mark + "5 x" };
-    assert.equal(placeFormulas([item], glyphs, [f], s => s)[0].str, "$" + mark + "5 x$");
+    assert.equal(placeFormulas([item], glyphs, [f])[0].str, "$" + mark + "5 x$");
   }
 });
 
@@ -464,4 +522,105 @@ test("the gap between two script letters survives an intervening superscript", (
   const glyphs = [box("x", 0), box("i", 5, -2, 7), box("T", 6, 4, 7), box("k", 18.5, -2, 7)];
   const rendered = boxes(...glyphs.with(3, box("k", 8.5, -2, 7)));
   assert.ok(!matches({ glyphs, rules: [] }, rendered));
+});
+
+function inlineSource(...rows) {
+  const math = page(...rows);
+  const items = rows.map(([name, str, x, y = 100, size = 10], fontName) =>
+    ({ str, fontName, transform: [size, 0, 0, size, x, y] }));
+  return { items, glyphsAndRules: async () => math, fontNames: async () => rows.map(([name], id) => [id, name]) };
+}
+
+async function texRuns(...rows) {
+  const source = inlineSource(["CMR10", "where ", 0], ...rows, ["CMR10", " ends", 95]);
+  const runs = [];
+  const result = await formulaItems(source, new Map(), candidates => {
+    for (const f of candidates) runs.push(f.glyphs.map(g => g.char).join(""));
+    return [];
+  });
+  assert.equal(result.display, source.items);
+  return runs;
+}
+
+test("unfinished TeX runs take normally spaced Roman operands and matched brackets", async () => {
+  const pair = [["CMR10", "(", 32], ["CMMI10", "a", 37], ["CMMI10", ",", 42, 100, 10, 59],
+    ["CMMI10", "b", 49], ["CMMI10", ",", 54, 100, 10, 59]];
+  assert.deepEqual(await texRuns(...pair, ["CMR10", "1)", 60.7]), ["(a,b,1)"]);
+  assert.deepEqual(await texRuns(["CMR10", "[", 32], ["CMMI10", "x", 37], ["CMMI10", ",", 42, 100, 10, 59],
+    ["CMR10", "1]", 48.7], ["CMR7", "2", 58.7, 103.6, 7]), ["[x,1]2"]);
+  assert.deepEqual(await texRuns(["CMMI10", "P", 32], ["CMSY10", "−", 40, 100, 10, 0],
+    ["CMR10", "12)", 47.6]), ["P−12"]);
+  assert.deepEqual(await texRuns(["CMMI10", "N", 32], ["CMMI10", ">", 40],
+    ["CMR10", "1", 47.8]), ["N>1"]);
+  assert.deepEqual(await texRuns(["CMR10", "(", 32], ["CMMI10", "x", 37], ["CMR10", "+", 44.5],
+    ["CMMI10", "y", 52], ["CMR10", ")", 57]), ["(x+y)"]);
+});
+
+test("a script on a closing bracket joins the continued TeX run once", async () => {
+  const base = [["CMR10", "(", 32], ["CMMI10", "x", 37], ["CMR10", "+", 44.5], ["CMR10", "1)", 52]];
+  assert.deepEqual(await texRuns(...base, ["CMR7", "2", 62, 103.6, 7], ["CMSY7", "−", 65.5, 103.6, 7, 0],
+    ["CMMI7", "n", 69, 103.6, 7]), ["(x+1)2−n"]);
+  assert.deepEqual(await texRuns(...base, ["CMMI7", "n", 62, 103.6, 7]), ["(x+1)n"]);
+  assert.deepEqual(await texRuns(...base, ["CMMI10", ".", 62, 100, 10, 58]), ["(x+1)"]);
+});
+
+test("TeX continuation stops before words, citations, sentence boundaries and other baselines", async () => {
+  const start = [["CMMI10", "x", 32], ["CMSY10", "−", 40, 100, 10, 0]];
+  for (const row of [["CMR10", "word", 47], ["CMR10", "[12]", 47], ["CMR10", ")", 47],
+    ["CMR10", ".1", 47], ["CMR10", "1", 51], ["CMR10", "1", 47, 98], ["Times", "1", 47]]) {
+    assert.deepEqual(await texRuns(...start, row), ["x−"]);
+  }
+  assert.deepEqual(await texRuns(["CMMI10", "x", 32], ["CMR10", "1", 39]), ["x"]);
+  assert.deepEqual(await texRuns(["CMMI10", "x", 32], ["CMMI10", ".", 37, 100, 10, 58],
+    ["CMR10", "1", 44]), ["x."]);
+  assert.deepEqual(await texRuns(["CMR10", "(", 32], ["CMMI10", "x", 37], ["CMR10", "+", 44.5],
+    ["CMMI10", "y", 52], ["CMR10", "))", 57]), ["(x", "y))"]);
+});
+
+test("TeX body pages seed from math fonts only, keeping tight Roman digits, brackets and operators", async () => {
+  for (const [roman, italic] of [["CMR10", "CMMI10"], ["LMRoman10-Regular", "LMMathItalic10-Regular"]]) {
+    const source = inlineSource([roman, "where ", 0], [roman, "(2", 32], [italic, "x", 42],
+      [roman, "+", 47], [italic, "y", 52], [roman, ")", 57], [roman, " ends", 65]);
+    const result = await formulaItems(source, new Map(), candidates => {
+      assert.deepEqual(candidates.map(f => f.glyphs.map(g => g.char).join("")), ["(2x+y)"]);
+      return candidates;
+    });
+    assert.equal(result.display[1].formulaEnd, 5);
+    assert.equal(result.checkedBoxes.length, 1);
+    assert.equal((await formulaItems(source, new Map(), () => [])).display, source.items);
+  }
+});
+
+test("the TeX page filter leaves prose and isolated marks alone, even on a page with variables", async () => {
+  for (const other of [
+    ["CMTI10", "i"], ["CMSL10", "f"], ["CMBX10", "N"], ["CMR10", "123"], ["CMMI10", "word"],
+    ["CMSY10", "•", 15], ["CMSY10", "−", 0], ["CMMI10", "’"], ["CMSY7", "†", 121, 7],
+    ["CMR7", "1", 49, 7], ["PazoMath", "z"], ["FdSymbol", "v"],
+  ]) {
+    const [font, text, code, size = 10] = other;
+    const source = inlineSource(["CMR10", "first ", 0], [font, text, 32, size === 7 ? 103 : 100, size, code],
+      ["CMR10", " then ", 58], ["CMMI10", "x", 90], ["CMR10", " ends", 100]);
+    const result = await formulaItems(source, new Map(), candidates => {
+      assert.deepEqual(candidates.map(f => f.latex), ["x"], font + " " + text);
+      return candidates.filter(f => checkedLatex(f, () => boxes(box("𝑥", 0))));
+    });
+    assert.equal(result.display.map(item => item.str).join(""), "first " + text + " then $x$ ends");
+  }
+});
+
+test("brackets in the body font do not turn an italic word into a formula", async () => {
+  const source = inlineSource(["CMR10", "see ", 0], ["CMR10", "(", 32], ["CMMI10", "word", 37], ["CMR10", ")", 57],
+    ["CMR10", " then ", 62], ["CMMI10", "x", 92], ["CMR10", " ends", 102]);
+  const seen = [];
+  await formulaItems(source, new Map(), candidates => { seen.push(...candidates.map(f => f.latex)); return []; });
+  assert.deepEqual(seen, ["x"]);
+});
+
+test("overlapping checks keep the math font choice local to the page", async () => {
+  const source = bodyFont => inlineSource([bodyFont, "sample ", 0], ["CMR10", "x", 40], [bodyFont, " here ", 50],
+    ["CMMI10", "y", 81], [bodyFont, " end", 87]);
+  const read = async bodyFont => (await formulaItems(source(bodyFont), new Map(), async f => f)).display.map(i => i.str).join("");
+  assert.deepEqual(await Promise.all(["Times", "CMR10", "Times"].map(read)), [
+    "sample $\\mathrm{x}$ here $y$ end", "sample x here $y$ end", "sample $\\mathrm{x}$ here $y$ end",
+  ]);
 });

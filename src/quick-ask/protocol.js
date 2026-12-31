@@ -8,7 +8,7 @@ const messages = require("./anthropic-messages");
 // items, and the supported-capability flags. Adding a protocol means adding a
 // descriptor here, not editing the transport or the conversation.
 
-// A PDF label is its own text part immediately before the corresponding image.
+// A label is its own text part immediately before the corresponding image.
 function imageParts(images, text, picture) {
   return images.flatMap(image => image.placeholder ? [text(image.placeholder)]
     : [...(image.label ? [text(image.label)] : []), picture(image)]);

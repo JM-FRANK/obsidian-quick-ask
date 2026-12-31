@@ -51,7 +51,7 @@ function explorationIntro(turns, sidebar = false) {
     : "This is one branch of that tree, from the first question to the point where the user moved it here.";
   const origin = sidebar ? "a sidebar conversation" : "a note";
   const end = sidebar ? "The conversation's full text is not included."
-    : "The note's full text is not included. The user has authorized its path for get-full-file if you need it.";
+    : "The note's full text is not included. The user has authorized its path for read-text-file if you need it.";
   return `Selection Exploration is a popup beside ${origin} where the user selects a passage and asks about it. Each follow-up, whether on a highlighted part of an answer or typed freely, opens a branch, so the exploration grows into a tree of questions. ${scope} ${end}`;
 }
 

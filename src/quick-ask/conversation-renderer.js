@@ -15,6 +15,7 @@ const { STUDY_PROFILE_ID } = require("./profiles");
 const { PROTOCOL_NAMES } = require("./provider-profiles");
 const { renderPdfNotes, renderRemovedPages } = require("./pdf-sources");
 const { selectionPages } = require("./pdf-pages");
+const { selectionNote } = require("./history-selections");
 
 let messageLabelId = 0;
 
@@ -238,7 +239,7 @@ function createConversationRenderer({
       ui.createEl(row, "span", { cls: "scholar-quick-ask-history-selection-preview", text: selection.text.replace(/\s+/g, " ").trim() });
       ui.selectionPreview(row, selection, area, pages);
       if (!pages) continue;
-      ui.createEl(row, "span", { cls: "scholar-quick-ask-selection-pages", text: pages });
+      ui.createEl(row, "span", { cls: "scholar-quick-ask-selection-pages", text: selectionNote(selection, translate) });
       group.classList.add("has-pages");
       row.classList.add("is-link");
       row.setAttribute("role", "button");
@@ -302,6 +303,12 @@ function createConversationRenderer({
     ui.createEl(live, "div", { cls: "scholar-quick-ask-compaction-running", text: translate("compaction.running") });
   }
 
+  function pdfFailure(error) {
+    const reason = error.selection ? selectionNote(error.selection, translate)
+      : error.invalid ? translate("pdf.invalidPages") : translate("pdf.error." + error.error, error);
+    return error.path + " · " + reason;
+  }
+
   function renderLive(live, { stream, compacting, showReasoning, hasRetry }) {
     if (compacting) {
       renderCompacting(live);
@@ -343,7 +350,7 @@ function createConversationRenderer({
     parts.error.hidden = !["failed", "interrupted"].includes(stream.status);
     if (!parts.error.hidden) {
       const message = stream.error?.code === "PDF_CAPACITY" ? translate("pdf.capacity")
-        : stream.error?.code === "PDF_BLOCKED" ? translate("pdf.blocked")
+        : stream.error?.code === "PDF_BLOCKED" ? pdfFailure(stream.error)
         : stream.error?.code === "CAPACITY" ? translate("composer.capacityFailed")
         : stream.error?.code === "COMPACTION" ? translate("compaction.failed")
           : stream.error?.message ?? translate("composer.failed");

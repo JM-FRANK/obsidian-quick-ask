@@ -4,7 +4,7 @@ const { imagePaths: normalizeImagePaths } = require("./images");
 const { normalizeReasoningEffort } = require("./reasoning");
 const { protocolFor, messageText, isToolOutput, isUserMessage, callsFromItem, toolOutputId } = require("./protocol");
 const { pdfDetails, renamePdfSelections } = require('./pdf-input');
-const { renamePdfDraft } = require('./pdf-attachments');
+const { renamePdfDraft } = require('./pdf-draft');
 const { createImageHistory } = require("./image-tool-results");
 const { occupancyAnchor } = require("./occupancy");
 const { toolHistory, UNKNOWN_OUTCOME } = require("./tool-history");
@@ -155,7 +155,7 @@ function applyRecord(state, record) {
       for (const [position, item] of items.entries()) {
         if (record.kind === 'item/output' && payload.tool === true && isToolOutput(item)) {
           if (payload.pdfs) {
-            state.contextProjection.bindPdfResult(item, payload.pdfs[0], payload.unreadTo);
+            state.contextProjection.bindPdfResult(item, payload);
             state.imageHistory.bindPages(item, payload.pdfs, state.turn.turnId);
           }
           state.imageHistory.remember(item, payload.imagePaths ?? payload.images, payload.turnId ?? state.turn?.turnId, payload.retainedImages);
@@ -247,7 +247,7 @@ function applyRecord(state, record) {
 // `records` are the effective records after edits; `rawRecords` is the full
 // log, which session usage, the restored draft and the editable turn read.
 // Unsent search and reasoning choices survive the replay.
-function replayHistory(state, { header, records = [], rawRecords = [], quickAskSettings } = {}) {
+function replayHistory(state, { header, records = [], rawRecords = [], quickAskSettings, imageCacheDirectory } = {}) {
   state.config = { ...header?.config, protocol: header?.config?.protocol ?? "responses" };
   protocolFor(state.config);
   const draftSearch = state.searchDirty ? state.searchEnabled : undefined;
@@ -261,7 +261,7 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.mixedProtocols = false;
   state.portablePrefixLength = 0;
   state.authorizedImagePaths = new Set();
-  state.imageHistory = createImageHistory();
+  state.imageHistory = createImageHistory(imageCacheDirectory);
   state.contextProjection = createContextProjection();
   state.compactedSurface = null;
   state.compactedConnection = null;

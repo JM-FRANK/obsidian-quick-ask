@@ -244,7 +244,7 @@ for (const protocol of ["responses", "chat-completions"]) {
     assert.match(ANSWER_INSTRUCTIONS, /your answer immediately before that question/);
     assert.match(ANSWER_INSTRUCTIONS, /<quick_ask_context>.*"N \| ".*start_line.*start_unit.*line_origin/);
     assert.match(ANSWER_INSTRUCTIONS, /Unless explicitly requested by the user, you must not include any line-number-related information in your responses\./);
-    assert.doesNotMatch(ANSWER_INSTRUCTIONS, /get-full-file|\bdiffs?\b/i);
+    assert.doesNotMatch(ANSWER_INSTRUCTIONS, /get-full-file|read-text-file|\bdiffs?\b/i);
     // Explorations carry the sidebar's format and read-only sentences word for word.
     const sidebar = buildInstructions({ rendererVersion: RENDERER_VERSION });
     const shared = [

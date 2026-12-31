@@ -1,11 +1,11 @@
-const { MATH } = require("./pdf-math-page");
-const { pdfMathPage, pdfMathBodySize, inlinePdfFormulas } = require("./pdf-math");
+const { MATH, MATH_ONLY } = require("./pdf-math-fonts");
+const { pdfMathBodySize, inlinePdfFormulas } = require("./pdf-math");
 
 const TEX_BODY = /^(CM(R|BX|TI|SL|SS|TT|B|CSC|U)|LM(Roman|Sans|Mono)|SF(RM|BX|TI))/i;
 
 // Anchor each item at a unique painted glyph. Match the entire item in
 // paint order, including any text preceding or following the formula.
-function locations(items, glyphs, normalizeUnicode) {
+function locations(items, glyphs) {
   const starts = new Map();
   const key = (font, x, y) => font + ":" + Math.round(x * 1000) + ":" + Math.round(y * 1000);
   for (const g of glyphs) {
@@ -25,7 +25,7 @@ function locations(items, glyphs, normalizeUnicode) {
         continue;
       }
       const g = glyphs[index++];
-      const char = g?.char && normalizeUnicode(g.char);
+      const char = g?.text;
       if (!char || g.fontId !== item.fontName || !item.str.startsWith(char, offset)) {
         found.length = 0;
         break;
@@ -63,8 +63,7 @@ function span(formula, positions, items) {
     latex = latex.slice(0, -1).trimEnd();
     glyphs = glyphs.slice(0, -1);
   }
-  // Bare digits, brackets and signs read the same without LaTeX.
-  if (!/[\p{L}^_\\]/u.test(latex)) return null;
+  if (!glyphs.length) return null;
   let first, last;
   for (const g of glyphs) {
     const pos = positions.get(g.index);
@@ -81,53 +80,69 @@ function span(formula, positions, items) {
   return { first, last, latex };
 }
 
-function placeFormulas(items, glyphs, formulas, normalizeUnicode) {
+function placeFormulas(items, glyphs, formulas, checkedBoxes) {
   if (!formulas.length) return items;
-  const positions = locations(items, glyphs, normalizeUnicode);
+  const positions = locations(items, glyphs);
   let output = items;
   // Work backwards so offsets in the original items remain valid.
   for (const formula of formulas.toReversed()) {
     const match = span(formula, positions, items);
-    if (!match || splitsWord(items, match.first, match.last)) continue;
-    if (output === items) output = items.slice();
+    if (!match) continue;
     const { first, last, latex } = match;
+    // Checking the typeset formula doesn't prove the PDF text shows it.
+    // When we leave it alone, only discount an exact match (e.g. digits).
+    if (!/[\p{L}^_\\]/u.test(latex) || splitsWord(items, first, last)) {
+      let text = "";
+      for (let i = first.i; i <= last.i; i++) {
+        text += items[i].str.slice(i === first.i ? first.start : 0, i === last.i ? last.end : undefined);
+        if (i < last.i && items[i].hasEOL) text += "\n";
+      }
+      if (text === latex) checkedBoxes?.push(formulaBox(formula));
+      continue;
+    }
+    if (output === items) output = items.slice();
     for (let i = first.i; i <= last.i; i++) {
       const item = output[i];
       const prefix = i === first.i ? item.str.slice(0, first.start) + "$" + latex + "$" : "";
       const suffix = i === last.i ? item.str.slice(last.end) : "";
       output[i] = { ...item, str: prefix + suffix, hasEOL: i === last.i && item.hasEOL };
     }
+    if (last.i > first.i) output[first.i].formulaEnd = last.i;
+    checkedBoxes?.push(formulaBox(formula));
   }
   return output;
 }
 
-// The operator list can arrive before the browser has loaded its fonts.
-// pdf.js waits for them in the same way before it draws a page.
-function loadedFonts({ commonObjs }, { fnArray, argsArray }, { setFont }) {
-  const ids = new Set(argsArray.filter((_, i) => fnArray[i] === setFont).map(([id]) => id));
-  return Promise.all(Array.from(ids, id => new Promise(resolve => { commonObjs.get(id, resolve); })));
+// A checked formula may have no distinct text item (e.g. bare digits).
+// Use the same comparison glyphs and 0.7 em height as the density trial.
+function formulaBox({ glyphs }) {
+  return [Math.min(...glyphs.map(g => g.x)), Math.min(...glyphs.map(g => g.y)),
+    Math.max(...glyphs.map(g => g.x + g.width)), Math.max(...glyphs.map(g => g.y + 0.7 * g.size))];
 }
 
-async function formulaItems(page, items, fonts, getOperators, pdfjs, check) {
+async function formulaItems(page, fonts, check) {
+  const { items } = page;
   const ids = new Set(items.filter(item => item.str.trim()).map(item => item.fontName));
-  if (![...ids].some(id => id && (!fonts.has(id) || MATH.test(fonts.get(id))))) return items;
-  const operators = await getOperators();
-  await loadedFonts(page, operators, pdfjs.OPS);
-  const getFont = id => page.commonObjs.has(id) ? page.commonObjs.get(id) : null;
-  for (const id of ids) {
-    const name = getFont(id)?.name;
-    if (name) fonts.set(id, name.replace(/^[A-Z]{6}\+/, ""));
-  }
-  if (![...ids].some(id => MATH.test(fonts.get(id)))) return items;
-  const math = pdfMathPage(operators, getFont, pdfjs.OPS);
+  if (![...ids].some(id => id && (!fonts.has(id) || MATH.test(fonts.get(id))))) return { display: items };
+  for (const [id, name] of await page.fontNames(ids)) fonts.set(id, name);
+  if (![...ids].some(id => MATH.test(fonts.get(id)))) return { display: items };
+  const math = await page.glyphsAndRules();
   const counts = new Map();
   for (const g of math.glyphs) {
     if (/\p{L}/u.test(g.char)) counts.set(g.font, (counts.get(g.font) ?? 0) + 1);
   }
   const body = [...counts].sort((a, b) => b[1] - a[1])[0]?.[0];
-  if (!body || TEX_BODY.test(body)) return items;
-  const formulas = inlinePdfFormulas(math, pdfMathBodySize([math]));
-  return placeFormulas(items, math.glyphs, await check(formulas), pdfjs.normalizeUnicode);
+  if (!body) return { display: items };
+  // The broad preflight above runs before the page's body font is known.
+  // Only candidate detection changes. Verification still uses the full set
+  // of TeX fonts, including Roman digits in exponents.
+  const mathFont = TEX_BODY.test(body) ? MATH_ONLY : MATH;
+  if (mathFont === MATH_ONLY && !math.glyphs.some(g => mathFont.test(g.font))) return { display: items };
+  const formulas = inlinePdfFormulas(math, pdfMathBodySize([math], mathFont), mathFont);
+  const checked = await check(formulas);
+  const checkedBoxes = [];
+  const display = placeFormulas(items, math.glyphs, checked, checkedBoxes);
+  return { display, checkedBoxes };
 }
 
 module.exports = { formulaItems, placeFormulas };

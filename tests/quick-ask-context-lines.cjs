@@ -24,7 +24,7 @@ test('numbered full-file tool output leaves its synchronization baseline raw', a
     tracker: { applyFullFileResult: (path, text) => seen.push({ path, text }) },
   });
   const question = loop.beginQuestion({ allowlist: ['a.md'] });
-  const result = await loop.runBatch([{ name: 'get-full-file', callId: 'call1', arguments: { path: 'a.md' } }], question);
+  const result = await loop.runBatch([{ name: 'read-text-file', callId: 'call1', arguments: { path: 'a.md' } }], question);
   assert.equal(result.items[0].content, '1 | a\n2 | b');
   assert.deepEqual(seen, [{ path: 'a.md', text: 'a\nb' }]);
 });

@@ -150,6 +150,9 @@ function createConversationTurn({
       pdfPageKeys: () => state.imageHistory.pageKeys(currentSurface(state)),
     }));
     question.state.imageTurn = state.imageTurn;
+    question.state.pdfRegion = tracker.pdfRegion;
+    question.state.pdfPageRegions = tracker.pdfPageRegions;
+    question.state.pdfAvailable = tracker.pdfAvailable;
     // The transport reports completed calls on the attempt result; each one
     // carries its raw argument JSON so the canonical item stays byte-faithful.
     const protocol = protocolFor(state.config);
@@ -361,7 +364,8 @@ function createConversationTurn({
       const images = image && [image.path];
       const refs = image && [imageRef(image)];
       const payload = { ...(items.length === 1 ? { item: items[0] } : { items }),
-        ...(pdfs && { pdfs, ...(result.unreadTo && { unreadTo: result.unreadTo }) }),
+        ...(pdfs && { pdfs, ...(result.unreadTo && { unreadTo: result.unreadTo }),
+          ...(result.unreadReason && { unreadReason: result.unreadReason }) }),
         ...(intermediate && { tool: true }), ...(image && { imagePaths: images, retainedImages: refs }) };
       const saved = await sessionStore.append(state.sessionId, "item/output", payload,
         { expectedConfig: config, project: true, upgradeGuard: state.upgradeGuard });
@@ -373,7 +377,8 @@ function createConversationTurn({
           rememberImages(state, images);
         }
         if (pdfs) {
-          state.contextProjection.bindPdfResult(item, pdfs[0], result.unreadTo);
+          trackerFor(state.sessionId).acceptPdfResult?.(pdfs[0]);
+          state.contextProjection.bindPdfResult(item, payload);
           state.imageHistory.bindPages(item, pdfs, turn.turnId);
         }
         appendCanonicalItem(state, item, false, config);

@@ -11,7 +11,7 @@ function barrier() {
   const promise = new Promise(resolve => { release = resolve; });
   return { promise, release };
 }
-const call = (id, name = 'get-full-file', args = { path: `${id}.md` }) => ({ callId: id, name, arguments: args });
+const call = (id, name = 'read-text-file', args = { path: `${id}.md` }) => ({ callId: id, name, arguments: args });
 
 test('two session loops share one cap for file, image and search and retain result order', async () => {
   let active = 0, peak = 0;
@@ -95,7 +95,7 @@ test('concurrent duplicates share one pending file read and keep every tool resu
   let reads = 0; const gate = barrier();
   const executor = createToolExecutor({ vault: { readText: async () => { reads++; await gate.promise; return 'exact contents'; } } });
   const loop = createToolLoop({ executor });
-  const task = loop.runBatch([call('1', 'get-full-file', { path: 'a.md' }), call('2', 'get-full-file', { path: 'a.md' })], loop.beginQuestion({ allowlist: ['a.md'] }));
+  const task = loop.runBatch([call('1', 'read-text-file', { path: 'a.md' }), call('2', 'read-text-file', { path: 'a.md' })], loop.beginQuestion({ allowlist: ['a.md'] }));
   await tick(); assert.equal(reads, 1); gate.release();
   const result = await task; assert.equal(result.results.length, 2); assert.ok(result.results.every(value => value.output === 'exact contents'));
 });
