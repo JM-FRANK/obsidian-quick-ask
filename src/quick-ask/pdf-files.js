@@ -1,6 +1,7 @@
 const { prepareSelectionImages, selectionPlan } = require('./pdf-selection-images');
 const { numberPage, pageNumbers } = require('./pdf-region-index');
 const { openPdf, nextPdfPage, readPdfContent, readPdfOutline } = require('./pdf-reader');
+const { resolveTableLabels } = require('./pdf-regions');
 const { omitPdfReferences } = require('./pdf-text');
 const { layoutPage, textPage } = require('./pdf-page');
 const { createFormulaCheck } = require('./pdf-math-check');
@@ -152,6 +153,7 @@ function createPdfFiles({ readBinary, loadPdfJs, loadMathJax, createCanvas, stor
           full[i] = await analyze(page);
         }
         signal?.throwIfAborted();
+        resolveTableLabels(full);
         if (reason && !recognized) return { error: 'recognition', reason };
       }
       const visible = full && includeImages ? omitPdfReferences(full) : null;
@@ -168,7 +170,7 @@ function createPdfFiles({ readBinary, loadPdfJs, loadMathJax, createCanvas, stor
           // A selection can still reference a box omitted from the text.
           const shown = new Set(text.regions?.map(r => r.id));
           const omitted = page.regions?.filter(r => !shown.has(r.id)) ?? [];
-          const prepared = known ? numberPage(text, pageNumbers(omitted, known), path) : text;
+          const prepared = known ? numberPage(text, pageNumbers(omitted, known), path, full ? undefined : known) : text;
           const regions = prepared.regions?.filter(r => r.treatment === 'image').slice(0, remaining) ?? [];
           try {
             const images = await regionImages(pdf, path, number, regions, signal);

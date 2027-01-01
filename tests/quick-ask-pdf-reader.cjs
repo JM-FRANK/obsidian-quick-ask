@@ -42,20 +42,22 @@ test('openPdf keeps the caller buffer intact and releases every loading task', a
   assert.equal(released.length, 5);
 });
 
-test('only 100 through 299 tokens need glyph visibility, with graphics state restored', async () => {
-  const checked = [];
+test('every page loads operators once but only 100 through 299 tokens need glyph visibility', async () => {
+  const loaded = [], checked = [];
   const counts = [99, 100, 299, 300, 100];
   const pdf = await openPdf(new Uint8Array(), fakeLoader({
     numPages: counts.length,
     async getPage(number) {
       return {
+        view: [0, 0, 600, 800],
         getTextContent: async () => ({ items: [{ ...item('a '.repeat(counts[number - 1]), 700), hasEOL: false }] }),
         async getOperatorList({ annotationMode }) {
           assert.equal(annotationMode, 0);
-          checked.push(number);
+          loaded.push(number);
+          const hidden = { get 0() { checked.push(number); return [{}, 20, {}]; } };
           return {
             fnArray: [OPS.save, OPS.setTextRenderingMode, OPS.showText, OPS.restore, OPS.showText],
-            argsArray: [null, [3], [[{}, 20, {}]], null, [number === 3 ? [{}] : [{}, {}]]],
+            argsArray: [null, [3], hidden, null, [number === 3 ? [{}] : [{}, {}]]],
           };
         },
         cleanup() {},
@@ -65,6 +67,7 @@ test('only 100 through 299 tokens need glyph visibility, with graphics state res
   const { pages, tokens } = await readPdfContent(pdf);
   assert.deepEqual(pages.map(p => p.tokens), counts);
   assert.deepEqual(pages.map(p => p.kind), ['image', 'text', 'image', 'text', 'text']);
+  assert.deepEqual(loaded, [1, 2, 3, 4, 5]);
   assert.deepEqual(checked, [2, 3, 5]);
   assert.equal(tokens, 5500);
   await pdf.release();
@@ -78,6 +81,69 @@ function lines(...items) {
   items.at(-1).hasEOL = false;
   return pdfItemLines(items);
 }
+
+test('clip only complete, uniquely matched items and keep the original text layer indices', async () => {
+  const ops = { ...OPS, clip: 5, constructPath: 6, setFont: 7, setTextMatrix: 8,
+    paintFormXObjectBegin: 9, paintFormXObjectEnd: 10, beginGroup: 11, endGroup: 12 };
+  const items = [item('body '.repeat(320), 700)];
+  const fnArray = [], argsArray = [];
+  function op(code, ...args) {
+    fnArray.push(code);
+    argsArray.push(args);
+  }
+  function text(str, x, y, painted = str) {
+    items.push({ ...item(str, y, x, str.length * 5), fontName: 'f' });
+    op(ops.setTextMatrix, [1, 0, 0, 1, x, y]);
+    op(ops.showText, Array.from(painted, unicode => ({ unicode, width: 500 })));
+  }
+  const bounds = [40, 20, 120, 80];
+  op(ops.setFont, 'f', 10);
+  op(ops.save);
+  op(ops.clip);
+  op(ops.constructPath, 28, [[0, 40, 20, 1, 120, 20, 1, 120, 80, 1, 40, 80, 3]], bounds);
+  text('old', 10, 50);
+  text('shifted', -10, 10, 'xxshifted');
+  items.at(-1).transform[4] = 2;
+  text('width', 170, 30);
+  items.at(-1).width++;
+  text('position', 170, 35);
+  items.at(-1).transform[4]++;
+  text('partial', 20, 60);
+  text('descender', 60, 81);
+  text('mismatch', 170, 40, 'mismatcX');
+  text('twice', 170, 50);
+  op(ops.restore);
+  text('twice', 170, 50);
+  op(ops.paintFormXObjectBegin, [1, 0, 0, 1, 100, 0], bounds);
+  text('form', 60, 50);
+  items.at(-1).transform[4] += 100;
+  text('outside', 180, 60);
+  items.at(-1).transform[4] += 100;
+  op(ops.paintFormXObjectEnd);
+  op(ops.beginGroup, { bbox: bounds });
+  text('group text', 170, 70);
+  op(ops.endGroup);
+  op(ops.clip);
+  op(ops.constructPath, 28, [[0, 40, 20, 1, 120, 20, 1, 40, 80, 3]], bounds);
+  text('uncertain', 170, 90);
+  op(ops.setTextRenderingMode, 7);
+  text('mask', 170, 100);
+  const font = { name: 'Times', fontMatrix: [0.001, 0, 0, 0.001, 0, 0], bbox: [-100, -300, 1000, 900] };
+  const load = fakeLoader({ numPages: 1, getPage: async () => ({
+    view: [0, 0, 600, 800], getTextContent: async () => ({ items }),
+    getOperatorList: async () => ({ fnArray, argsArray }),
+    commonObjs: { has: () => true, get: (_, done) => done ? done(font) : font },
+    cleanup() {},
+  }) }, []);
+  const pdf = await openPdf(new Uint8Array(), async () => ({ ...await load(), OPS: ops, normalizeUnicode: s => s }));
+  const page = await pdf.readPage(1);
+  assert.equal(page.items, items);
+  assert.deepEqual(page.display.slice(1).map(t => t.str),
+    ['', '', 'width', 'position', 'partial', 'descender', 'mismatch', 'twice', 'twice', 'form', '', '', 'uncertain', 'mask']);
+  assert.doesNotMatch(page.text, /old|outside|group/);
+  assert.equal(page.items[1].str, 'old');
+  await pdf.release();
+});
 
 test('page and document use the same display path, count raw text and keep original items', async () => {
   const body = [item('An inter-', 700), item('national team.', 688, 40, 90)];

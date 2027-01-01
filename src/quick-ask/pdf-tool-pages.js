@@ -103,7 +103,10 @@ async function readPages(book, { path, from, to, as = 'text' }, options) {
     let page = as === 'text' ? await book.page(number, signal) : null;
     const scan = page?.kind !== 'text' || (!page.marks?.length && !page.text.trim());
     if (scan) page = { number, kind: 'image', images: [] };
-    else page = numberPage(page, pageNumbers([], options.pageRegions?.(path, number)), path);
+    else {
+      const known = options.pageRegions?.(path, number);
+      page = numberPage(page, pageNumbers([], known), path, known);
+    }
     const label = path + '#page=' + number;
     const { regions, planned } = planRegions(page, label, turn, labels);
     const wholePage = scan && includeImages;

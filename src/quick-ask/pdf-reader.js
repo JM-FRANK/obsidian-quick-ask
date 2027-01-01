@@ -1,5 +1,5 @@
 const { pdfItemLines, joinPdfLines, omitPdfReferences } = require("./pdf-text");
-const { formulaItems } = require("./pdf-math-items");
+const { formulaItems, visibleItems } = require("./pdf-math-items");
 const { estimateText } = require("./tokens");
 const { PDF_IMAGE_TOKENS } = require("./pdf-input");
 
@@ -38,16 +38,16 @@ async function readPage(page, number, fonts, check) {
   const { items } = page;
   const tokens = estimateText(pdfItemText(items));
   const image = tokens < 100 || (tokens < 300 && await page.mostlyInvisible());
-  let display = items, checkedBoxes;
-  if (!image && check) {
-    try {
-      ({ display, checkedBoxes } = await formulaItems(page, fonts, check));
-    } catch (error) {
-      console.warn("Quick Ask: could not read PDF formula positions", error);
-    }
+  let visible = items, display, checkedBoxes;
+  try {
+    visible = visibleItems(items, await page.clippedGlyphs());
+    if (!image && check) ({ display, checkedBoxes } = await formulaItems({ ...page, items: visible }, fonts, check));
+  } catch (error) {
+    console.warn("Quick Ask: could not read PDF glyph positions", error);
   }
-  const lines = pdfItemLines(items, display);
-  return { number, items, display, checkedBoxes, lines, text: joinPdfLines(lines), tokens, kind: image ? "image" : "text" };
+  display ??= visible;
+  const lines = pdfItemLines(visible, display);
+  return { number, items, visible, display, checkedBoxes, lines, text: joinPdfLines(lines), tokens, kind: image ? "image" : "text" };
 }
 
 async function readPdfContent(pdf, signal) {

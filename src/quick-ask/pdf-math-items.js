@@ -3,6 +3,24 @@ const { pdfMathBodySize, inlinePdfFormulas } = require("./pdf-math");
 
 const TEX_BODY = /^(CM(R|BX|TI|SL|SS|TT|B|CSC|U)|LM(Roman|Sans|Mono)|SF(RM|BX|TI))/i;
 
+function matchItem(item, i, glyphs, index, paintedSpaces = false) {
+  const found = [];
+  for (let offset = 0; offset < item.str.length;) {
+    if (/\s/.test(item.str[offset]) && !(paintedSpaces && glyphs[index]?.text === item.str[offset])) {
+      offset++;
+      continue;
+    }
+    const g = glyphs[index++];
+    const char = g?.text;
+    if (!char || g.fontId !== item.fontName || !item.str.startsWith(char, offset)) {
+      return [];
+    }
+    found.push({ index: g.index, i, start: offset, end: offset + char.length });
+    offset += char.length;
+  }
+  return found;
+}
+
 // Anchor each item at a unique painted glyph. Match the entire item in
 // paint order, including any text preceding or following the formula.
 function locations(items, glyphs) {
@@ -16,26 +34,52 @@ function locations(items, glyphs) {
   for (const [i, item] of items.entries()) {
     if (!item.str.trim() || !item.transform) continue;
     const [, , , , x, y] = item.transform;
-    let index = starts.get(key(item.fontName, x, y));
+    const index = starts.get(key(item.fontName, x, y));
     if (index == null) continue;
-    const found = [];
-    for (let offset = 0; offset < item.str.length;) {
-      if (/\s/.test(item.str[offset])) {
-        offset++;
-        continue;
-      }
-      const g = glyphs[index++];
-      const char = g?.text;
-      if (!char || g.fontId !== item.fontName || !item.str.startsWith(char, offset)) {
-        found.length = 0;
-        break;
-      }
-      found.push({ index: g.index, i, start: offset, end: offset + char.length });
-      offset += char.length;
-    }
+    const found = matchItem(item, i, glyphs, index);
     for (const pos of found) positions.set(pos.index, positions.has(pos.index) ? null : pos);
   }
   return positions;
+}
+
+function visibleItems(items, drawing) {
+  if (!drawing?.glyphs.some(g => g.outside)) return items;
+  const { glyphs, left } = drawing;
+  const rows = new Map();
+  const key = (font, y) => font + ":" + Math.round(y * 1000);
+  for (const g of glyphs) {
+    const id = key(g.fontId, g.y);
+    if (!rows.has(id)) rows.set(id, []);
+    rows.get(id).push(g);
+  }
+  let visible = items;
+  for (const [i, item] of items.entries()) {
+    if (!item.str.trim() || !item.transform || !(item.width > 0)) continue;
+    const [a, b, c, size, x, y] = item.transform;
+    if (!(a > 0 && size > 0 && !b && !c)) continue;
+    const row = rows.get(key(item.fontName, y));
+    if (!row?.some(g => g.outside)) continue;
+    // pdf.js drops the off-page prefix of a line. Its origin can shift
+    // within a character, but the full advance must still agree.
+    const shifted = row.some(g => g.x < left) && row.every(g => g.outside);
+    const matches = [];
+    for (const start of row) {
+      const distance = Math.abs(start.x - x);
+      if (distance >= (shifted ? Math.min(size, item.width / 2) : 0.001)) continue;
+      const found = matchItem(item, i, glyphs, start.index, true);
+      if (!found.length) continue;
+      const last = glyphs[found.at(-1).index];
+      // Glyph coordinates and advances have each been rounded to 0.001 pt.
+      if (Math.abs(last.x + last.width - start.x - item.width) < 0.002) matches.push(found);
+    }
+    if (matches.length !== 1 || !matches[0].every(({ index }) => {
+      const g = glyphs[index];
+      return g.outside && g.y === row[0].y && Math.abs(size - g.size) < 0.001;
+    })) continue;
+    if (visible === items) visible = items.slice();
+    visible[i] = { ...item, str: "" };
+  }
+  return visible;
 }
 
 function splitsWord(items, first, last) {
@@ -145,4 +189,4 @@ async function formulaItems(page, fonts, check) {
   return { display, checkedBoxes };
 }
 
-module.exports = { formulaItems, placeFormulas };
+module.exports = { formulaItems, placeFormulas, visibleItems };

@@ -135,3 +135,125 @@ test("the last citation can finish in a new column or on another page without re
     assert.deepEqual(visible.at(-1).slice(1).map(l => l.text), ["Appendix", ""]);
   }
 });
+
+test("small numbered footnotes survive a page break inside the bibliography", () => {
+  const p = page(1, heading, first, ["2Author, A. 2022. Study.", "body", 8],
+    ["2022.10011808.", "body", 8], ["20正文说明", "note", 8, 21, 80], ["21http://example.org", "note", 8, 21, 70], ["1"]);
+  const visible = omitPdfReferences([p, page(2, last)]);
+  assert.deepEqual(visible[0].slice(1), p.lines.slice(4, 6));
+  assert.ok(visible[1].every(l => !l.text));
+});
+
+test("headed references keep footnotes at both a column break and a page break", () => {
+  for (const title of ["References", "R E F E R E N C E S"]) {
+    const rows = [["We excluded the control arm.¹", "body", 10, 62, 265], [title, "head", 11, 62, 238],
+      ["[1] A. Shah, Phys. Rev. A 20, 15 (2024).", "main", 9, 62, 215],
+      ["[2] B. Smith, Science 212, 3 (2020).", "main", 9, 62, 204],
+      ["1Only the high-dose group was included.", "main", 8, 62, 165],
+      ["[3] P. Lee, Science 42, 13 (2019).", "main", 9, 317, 740],
+      ["[4] R. Brown, Nature 42, 15 (2018).", "main", 9, 317, 729]];
+    const p = page(8, ...rows);
+    const [left] = omitPdfReferences([p]);
+    assert.deepEqual(left.map(l => l.text), [p.lines[0].text, "[References, page 8: call read-pdf-pages to read them]",
+      p.lines[4].text, ""]);
+    const q = page(8, ...rows, ["2See the protocol.", "main", 8, 317, 80]);
+    const [both] = omitPdfReferences([q, page(9, ["[5] J. Lee, Science 12 (2023).", "main", 9])]);
+    assert.deepEqual(both.slice(2), [q.lines[4], q.lines[7]]);
+  }
+});
+
+test("a footnote link that differs from an earlier one only in digits is no running footer", () => {
+  const note = n => ["3https://indico.example/event/" + n + "/", "note", 8, 20, 60];
+  const body = Array.from({ length: 5 }, (_, i) => ["Body line " + "abcde"[i] + "."]);
+  const [, visible] = omitPdfReferences([page(1, ...body, note(1586571)),
+    page(2, ...body.map(([t]) => ["More " + t]), heading, first, note(1642882)), page(3, last)]);
+  assert.ok(visible.some(l => l.text.includes("1642882")));
+});
+
+test("a fraction inside a footnote is not a column break", () => {
+  const p = page(1, heading, first, ["1We define odds as", "note", 8, 20, 162], ["p", "note", 6, 145, 166],
+    ["1 - p", "note", 6, 145, 159], ["for treated patients only.", "note", 8, 270, 165]);
+  const [visible] = omitPdfReferences([p, page(2, last)]);
+  assert.match(visible.map(l => l.text).join(" "), /for treated patients only/);
+});
+
+test("the first footnote number protects the entire smaller block, including wrapped lines", () => {
+  const p = page(1, heading, first, ["20The 2019 release is described", "note", 8, 21, 90],
+    ["in the documentation.", "note", 8, 21, 80], ["21Code is available at", "note", 8, 21, 70],
+    ["https://example.org/code", "note", 8, 21, 60]);
+  const [visible] = omitPdfReferences([p, page(2, last)]);
+  assert.deepEqual(visible.slice(1), p.lines.slice(2, 6));
+});
+
+test("spaced and traditional headings and author-year keys stop before the appendix", () => {
+  for (const title of ["参 考 文 献", "參考文獻", "R E F E R E N C E S", "References"]) {
+    const p = page(1, [title, "section", 12], ["[BJ20] H. Blum, A study (2020)."],
+      ["[Che08] I. Chen, A paper (2008)."], ["Appendix"], ["More data."]);
+    assert.deepEqual(omitPdfReferences([p])[0].slice(1), p.lines.slice(3));
+  }
+});
+
+test("a headingless bibliography leaves explanatory notes and the material after it", () => {
+  const entries = Array.from({ length: 12 }, (_, i) => ["[" + (i + 1) + "] A. Author, Journal 12, 1 (2020)."]);
+  entries[5] = ["[6] For example, consider this equation."];
+  const p = page(1, ["See [2] and [3]."], ...entries, ["End Matter"], ["Keep this paragraph."]);
+  const [visible] = omitPdfReferences([p]);
+  assert.deepEqual(visible.map(l => l.text), ["See [2] and [3].", "[References, page 1: call read-pdf-pages to read them]",
+    entries[5][0], "End Matter", "Keep this paragraph.", ""]);
+});
+
+test("consecutive body lists with years and citations do not start a bibliography", () => {
+  for (const text of ["Step", "Question", "Theorem", "Our contribution", "Example prompt", "A. What happened"]) {
+    const p = page(1, ["See [2] and [3]."], ["[1] A. Author, Journal 12, 1 (2020)."], ...Array.from({ length: 19 }, (_, i) =>
+      ["[" + (i + 2) + "] " + text + " in 2020, according to Smith (2021)?"]));
+    assert.equal(omitPdfReferences([p])[0], p.lines);
+  }
+});
+
+test("even a list of bibliography examples needs earlier citations in the paper", () => {
+  const p = page(1, ["See [2]."], ...Array.from({ length: 12 }, (_, i) =>
+    ["[" + (i + 1) + "] A. Author, Journal 12, 1 (2020)."]));
+  assert.equal(omitPdfReferences([p])[0], p.lines);
+});
+
+test("citation-shaped prompts and examples inside prose are retained", () => {
+  const entries = Array.from({ length: 12 }, (_, i) => ["[" + (i + 1) + "] A. Author, Journal 12, 1 (2020)."]);
+  for (const rows of [[["Appendix B. Prompts"], ...entries], [...entries, ["Our evaluation continues."]]]) {
+    const p = page(1, ["Compare [1] and [2]."], ...rows);
+    assert.equal(omitPdfReferences([p])[0], p.lines);
+  }
+});
+
+test("an unpunctuated last reference cannot absorb prose in a new column or page", () => {
+  const rows = [["See [2] and [3]."], ...Array.from({ length: 10 }, (_, i) =>
+    ["[" + (i + 1) + "] A. Author, A study (2020)."])];
+  for (const source of ["(2020)", "arXiv:2101.00001", "https://doi.org/10.1000/182"]) {
+    const last = ["[11] B. Author, A study, " + source];
+    const prose = ["All authors discussed the results.", "body", 10, 260, 740];
+    for (const pages of [
+      [page(1, ...rows, last, prose, ["Appendix A"])],
+      [page(1, ...rows, last), page(2, prose, ["They wrote the paper together."])],
+    ]) {
+      assert.deepEqual(omitPdfReferences(pages), pages.map(p => p.lines));
+    }
+  }
+});
+
+test("a paragraph gap after a DOI keeps the entire headingless list and indented prose", () => {
+  const rows = [["See [2] and [3]."], ...Array.from({ length: 10 }, (_, i) =>
+    ["[" + (i + 1) + "] A. Author, A study (2020).", "body", 9, 317, 243 - i * 12]),
+    ["[11] B. Author, Review B 13 (1976). doi:10.1103/PhysRevB.13.316.", "body", 9, 317, 123]];
+  const list = page(11, ...rows);
+  assert.match(omitPdfReferences([list])[0][1].text, /^\[References,/);
+  const p = page(11, ...rows, ["The data exclude all failed runs.", "body", 9, 327, 95]);
+  assert.equal(omitPdfReferences([p])[0], p.lines);
+});
+
+test("a later number confirms a middle reference continued across a page break", () => {
+  const p = page(1, ["See [2] and [3]."], ["[1] A. Author, A study, arXiv:2101.00001"]);
+  const q = page(2, ["revised edition."], ...Array.from({ length: 10 }, (_, i) =>
+    ["[" + (i + 2) + "] B. Author, Journal (2021)."]));
+  const visible = omitPdfReferences([p, q]);
+  assert.match(visible[0][1].text, /^\[References, pages 1-2:/);
+  assert.ok(visible[1].every(l => !l.text));
+});

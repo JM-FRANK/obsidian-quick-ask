@@ -1,6 +1,6 @@
 const { pageSize } = require("./pdf-input");
 const { viewer } = require("./pdfjs/index");
-const { pdfCaptions, lineGap, project } = require("./pdf-captions");
+const { pdfCaptions, unnumberedTables, lineGap, project } = require("./pdf-captions");
 const { pdfItemLines, joinPdfLines } = require("./pdf-text");
 const { denseParagraphs } = require("./pdf-paragraphs");
 
@@ -116,6 +116,34 @@ function includeFormulaScripts(items, spans, formulas, protectedItems, lines, ru
     span.owner = nearest;
     span.detached = nearest && !sameRow;
   }
+  return words;
+}
+
+// A fraction can reach into a display. Require the whole inline expression
+// to fit between two words on the same line in PDF order.
+function keepInlineScripts(runs, words, spans, formulas, em) {
+  let previous;
+  for (const run of runs) {
+    if (!words[run.index] || spans[run.index].owner) continue;
+    const start = previous;
+    previous = run;
+    if (!Number.isFinite(lineGap(start, run, em)) || run.index === start.index + 1) continue;
+    const middle = runs.slice(start.index + 1, run.index);
+    const [, t, r, b] = start.box;
+    const y = (t + b) / 2;
+    if (!middle.every(({ box: [left, top, right, bottom], angle }) => {
+      const x = (left + right) / 2;
+      return angle === start.angle && x >= r && x <= run.box[0]
+        && top < b && bottom > t && bottom - top <= em;
+    })) continue;
+    for (const { index } of middle) {
+      const span = spans[index];
+      if (span.owner?.type !== "formula" || span.owner.keep || span.standalone) continue;
+      const [, top, , bottom] = project(span.owner.box, start.angle);
+      if (y < top || y > bottom) span.owner = undefined;
+    }
+  }
+  for (const f of formulas) f.spans = f.spans.filter(s => s.owner);
 }
 
 // Direct hits take priority. The crop also contains detached tags and
@@ -129,7 +157,7 @@ function partition(items, groups, protectedItems, lines, runs, em) {
       ?? groups.find(g => g.boxes.some(b => contains(b, x, y)));
     return { index, text, owner };
   });
-  if (formulas.length) includeFormulaScripts(items, spans, formulas, protectedItems, lines, runs, em);
+  const words = formulas.length && includeFormulaScripts(items, spans, formulas, protectedItems, lines, runs, em);
   for (const span of spans) if (span.owner) span.owner.spans.push(span);
   // A boundary must not split a row or a vertically assembled delimiter.
   function keepTogether(a, b) {
@@ -158,6 +186,8 @@ function partition(items, groups, protectedItems, lines, runs, em) {
     f.keep = true;
     for (const other of f.neighbours) kept.add(other);
   }
+  // Releasing an inline item earlier could undo a keepTogether decision.
+  if (formulas.length) keepInlineScripts(runs, words, spans, formulas, em);
   return spans;
 }
 
@@ -250,6 +280,7 @@ function planPdfRegions({ page, items }, { blocks, regions, masks }, em, selecti
     })) : [],
   }));
   const spans = partition(items, groups, protectedItems, lines, runs, em);
+  const tableCaptions = [];
   const entries = groups.map((block, i) => {
     const captions = matches[i];
     const caption = captions.find(c => c.type === "table") ?? captions[0];
@@ -257,7 +288,7 @@ function planPdfRegions({ page, items }, { blocks, regions, masks }, em, selecti
     const covered = block.spans;
     const keep = block.keep || !block.members.some(j => masked.has(j)) || hasSentence(covered, runs, em);
     for (const s of covered) s.remove = !keep;
-    const treatment = defaultTreatment(block, caption, covered.length && !keep, covered.length, page);
+    const treatment = defaultTreatment(block, caption, covered.length && !keep, covered.some(s => s.text.trim()), page);
     const region = { box: block.crop.box.map(x => Math.round(x * 100) / 100), treatment };
     // Keep membership independent of whether the original text survives.
     // Region objects receive their final IDs after line ordering.
@@ -280,12 +311,14 @@ function planPdfRegions({ page, items }, { blocks, regions, masks }, em, selecti
     }
     const marks = type === "formula" ? formulaMarks(block.formulas, spans, items)
       : captionMarks(captions, covered, items, spans, block, keep);
+    const tablePositions = captions.filter(c => c.type === "table").map(c => c.above);
+    if (tablePositions.length) tableCaptions.push({ region, above: tablePositions });
     if (covered.length && !caption) marks.push(anchor(keep ? covered.at(-1) : covered[0], keep, type, []));
     if (!marks.length) marks.push(anchor(above(spans, items, block.box), true, type, []));
     return { region, marks };
   });
   const marks = entries.flatMap(({ region, marks }) => marks.map(mark => ({ ...mark, region })));
-  return { regions: entries.map(e => e.region), marks, spans };
+  return { regions: entries.map(e => e.region), marks, spans, tableCaptions };
 }
 
 // renderPage drops empty runs and invalid geometry. Match by position, never
@@ -305,15 +338,21 @@ function sourceIndices(items, runs) {
 
 function pdfRegionLines(page, input, detection, em, selection) {
   const indices = sourceIndices(page.items, input.items);
+  // Keep the detector and viewer indices, but never label a region from clipped text.
+  if (page.visible && page.visible !== page.items) {
+    input = { ...input, items: input.items.map((run, k) =>
+      page.visible[indices[k]].str ? run : { ...run, text: "" }) };
+  }
   if (selection) {
     const runs = viewer.spanRuns(page.items, indices);
     Object.assign(selection, { input, inline: detection.inline, em, runs, owners: [], formulas: [], indices });
   }
   const plan = detection.blocks.length ? planPdfRegions(input, detection, em, selection) : null;
   const result = plan ? blockLines(page, indices, plan) : { ...page, regions: [] };
+  if (plan?.tableCaptions.length) result.tableCaptions = plan.tableCaptions;
   if (result.regions.length) result.size = pageSize(input.page);
   if (!detection.inline || indices.length < 2) return result;
-  if (!plan) result.lines = pdfItemLines(page.items, page.display, true);
+  if (!plan) result.lines = pdfItemLines(page.visible ?? page.items, page.display, true);
   const paragraphs = denseParagraphs(result, input, detection.inline, indices, plan?.spans ?? []);
   if (paragraphs.size) {
     result.paragraphs = paragraphs;
@@ -323,10 +362,11 @@ function pdfRegionLines(page, input, detection, em, selection) {
 }
 
 function blockLines(page, indices, { regions, spans, marks }) {
-  const display = (page.display ?? page.items).slice();
+  const raw = page.visible ?? page.items;
+  const display = (page.display ?? raw).slice();
   for (const { index, owner, remove } of spans) {
     const i = indices[index];
-    if (owner) display[i] = remove ? { ...page.items[i], str: "" } : page.items[i];
+    if (owner) display[i] = remove ? { ...raw[i], str: "" } : raw[i];
   }
   // Restore a touched span, including other spans sharing an endpoint.
   // Items already removed above must remain empty.
@@ -339,12 +379,12 @@ function blockLines(page, indices, { regions, spans, marks }) {
       end = Math.max(end, page.display[j].formulaEnd ?? j);
     }
     if (touched) for (let j = i; j <= end; j++) {
-      if (display[j] === page.display[j]) display[j] = page.items[j];
+      if (display[j] === page.display[j]) display[j] = raw[j];
     }
     i = end;
   }
-  const originalLines = pdfItemLines(page.items, page.display, true);
-  if (!marks.length) return { ...page, originalLines, regions, lines: pdfItemLines(page.items, display, true) };
+  const originalLines = pdfItemLines(raw, page.display, true);
+  if (!marks.length) return { ...page, originalLines, regions, lines: pdfItemLines(raw, display, true) };
   for (const { edge, after, ...mark } of marks) {
     const i = indices[edge - Number(after)];
     if (i == null) continue;
@@ -352,7 +392,7 @@ function blockLines(page, indices, { regions, spans, marks }) {
     display[i].marks.push({ after, ...mark });
   }
   const lines = [];
-  for (const { marks = [], ...line } of pdfItemLines(page.items, display, true)) {
+  for (const { marks = [], ...line } of pdfItemLines(raw, display, true)) {
     for (const { after, ...mark } of marks) if (!after) lines.push({ text: "", start: line.start, mark });
     if (line.text.trim()) lines.push(line);
     else if (lines.length) lines.at(-1).joinHyphen = false;
@@ -413,4 +453,13 @@ function finishPdfPage(page, lines = page.lines) {
   return { text: parts.join("\n"), regions, marks };
 }
 
-module.exports = { pdfRegionLines, finishPdfPage, defaultTreatment };
+function resolveTableLabels(pages) {
+  const groups = pages.flatMap(page => (page.tableCaptions ?? []).map(group => ({ ...group, lines: page.lines })));
+  for (const { region, lines } of unnumberedTables(groups)) {
+    for (const { mark } of lines) {
+      if (mark?.type === "table" && mark.region === region.id) mark.labels = [];
+    }
+  }
+}
+
+module.exports = { pdfRegionLines, finishPdfPage, defaultTreatment, resolveTableLabels };

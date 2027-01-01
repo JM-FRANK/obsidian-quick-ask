@@ -1,4 +1,4 @@
-const { CAPTION, TITLE, FINISH, omitPdfReferences } = require("./pdf-references");
+const { CAPTION, TITLE, FINISH, startsNextColumn, omitPdfReferences } = require("./pdf-references");
 
 // Keep the PDF's order and explicit line endings. The widest run gives a
 // more representative baseline and size than a leading footnote or subscript.
@@ -81,11 +81,6 @@ function columnAround(lines, index) {
   }
   gaps.sort((a, b) => a - b);
   return { right, spacing: gaps[Math.floor((gaps.length - 1) / 2)] ?? 1.2 * size };
-}
-
-// PDF line coordinates increase upwards.
-function startsNextColumn(a, b) {
-  return b.x >= a.right && b.y > a.y;
 }
 
 function continuesParagraph(lines, index) {

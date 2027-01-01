@@ -156,9 +156,7 @@ function createPdfTools({ files, allowlist, pageKeys = () => new Set(), model, i
           active ??= new Set(pageKeys());
           const labels = new Set([...active].map(key => JSON.parse(key)[0]));
           function pageRegions(path, number) {
-            const known = question.pdfPageRegions?.(path, number);
-            const added = batch.page(path, number);
-            return added ? new Map([...(known ?? []), ...added]) : known;
+            return batch.mergedPage(path, number, question.pdfPageRegions?.(path, number));
           }
           const options = { includeImages, signal, claim, refund, turn, active, labels, pageRegions };
           result = single ? await readRegion(book, call.arguments, region, options)

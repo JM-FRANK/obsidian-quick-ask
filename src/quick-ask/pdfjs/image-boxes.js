@@ -1,15 +1,4 @@
-const { multiply } = require("./glyphs");
-
-// Transform all four corners before intersecting with the visible page.
-function clipped([a, b, c, d, x, y], [left, top, right, bottom], clip) {
-  const xs = [], ys = [];
-  for (const u of [left, right]) for (const v of [top, bottom]) {
-    xs.push(a * u + c * v + x);
-    ys.push(b * u + d * v + y);
-  }
-  return [Math.max(clip[0], Math.min(...xs)), Math.max(clip[1], Math.min(...ys)),
-    Math.min(clip[2], Math.max(...xs)), Math.min(clip[3], Math.max(...ys))];
-}
+const { multiply, clipped } = require("./glyphs");
 
 function imageBoxes({ fnArray, argsArray }, ops, viewport) {
   const boxes = [], stack = [];

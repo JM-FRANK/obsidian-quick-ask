@@ -108,7 +108,7 @@ function loadedFonts({ commonObjs }, { fnArray, argsArray }, { setFont }) {
 // width, height, dir). Share expensive work only within this visit.
 async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, read) {
   const { items } = await page.getTextContent();
-  let operators, fonts;
+  let operators, fonts, drawing;
   const getOperators = () => operators ??= page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
   const getFont = id => page.commonObjs.has(id) ? page.commonObjs.get(id) : null;
   async function loadFonts() {
@@ -116,8 +116,18 @@ async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, rea
     await (fonts ??= loadedFonts(page, list, OPS));
     return list;
   }
+  async function readGlyphs() {
+    return drawing ??= glyphsAndRules(await loadFonts(), getFont, OPS, normalizeUnicode, page.view);
+  }
   return read({
     items,
+    async clippedGlyphs() {
+      if (!page.view) return;
+      const { fnArray } = await getOperators();
+      if (!fnArray.some(op => op === OPS.clip || op === OPS.eoClip
+          || op === OPS.paintFormXObjectBegin || op === OPS.beginGroup)) return;
+      return { glyphs: (await readGlyphs()).glyphs, left: page.view[0] };
+    },
     mostlyInvisible: async () => mostlyInvisible(await getOperators(), OPS),
     async fontNames(ids) {
       await loadFonts();
@@ -128,9 +138,7 @@ async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, rea
       }
       return names;
     },
-    async glyphsAndRules() {
-      return glyphsAndRules(await loadFonts(), getFont, OPS, normalizeUnicode);
-    },
+    glyphsAndRules: readGlyphs,
   });
 }
 

@@ -100,7 +100,7 @@ Details:
 
 Add a PDF from your Vault with `[[` or by dragging it from the file explorer. Quick Ask reads it at once and shows it above the input. It is sent with your next question.
 
-- **Short PDF** (up to about 50,000 tokens of text): the row says **whole** and the page count, and the whole file is sent. Only the reference list of a paper is left out; the model knows its pages and can read them. Appendices, author biographies and figures among the references are still sent.
+- **Short PDF** (up to about 50,000 tokens of text): the row says **whole** and the page count, and the whole file is sent. Only the reference list of a paper is left out; the model knows its pages and can read them. Appendices, author biographies, figures and footnotes among the references are still sent.
 - **Long PDF**: the row shows a page field like the one in Obsidian's PDF toolbar, such as `book.pdf ( __ / 1000 )`. Leave it empty to send only the outline, or enter pages such as `5`, `5-8` or `5, 8-10`. Use the number shown in brackets in the PDF toolbar, not the number printed on the page.
 - A row turns red and says why if the file needs a password, is damaged, is not a PDF or is missing, or if Quick Ask cannot recognize its pages or make one of the images. Remove it before sending. To try again, add it once more, or click **Retry this question** if you had already sent the question. If the picked pages do not fit, pick fewer; nothing is trimmed for you.
 - The row stays after sending. The PDF is not sent again; enter pages in the field to send more of a long one. A line below the answer lists the pages sent with that question and the pages the model read while answering it. Ctrl/Cmd-hover a page number to preview it.
@@ -125,7 +125,7 @@ To ask about one passage, select it in a PDF tab or in a PDF embedded in a note,
 Details:
 
 - Inline formulas are sent as LaTeX when a paper sets its formulas in LaTeX's default fonts, Computer Modern or Latin Modern, as most papers written in LaTeX do. Quick Ask typesets each formula again and compares it with the page; one that does not match is sent as the extracted text, as are inline formulas in other PDFs and in a dragged selection. That text can be garbled.
-- Quick Ask can miss a display formula, cut off one that spans two columns or take one for a figure. The image of a paragraph can show only part of it. Check important formulas against the PDF.
+- Quick Ask can miss a display formula, cut off one that spans two columns or take one for a figure. The image of a figure or a paragraph can show only part of it. Check important formulas and figures against the PDF.
 - Pages with little or no text, such as scans and handwriting, are sent as images. Images of whole pages have a ruler along the top and left edges, so that the model can ask for one part of the page. The model needs **Supports images** turned on. Otherwise it only gets a note that the page image is not included, and the page is not in the line below the answer. Formulas and tables are then sent as extracted text. For a short PDF, hover over its row to see which pages these are. After you switch to a model that supports images, such pages are not sent again by themselves: remove the row and add the PDF again, pick the pages again for a long one, or ask the model to read them.
 - If an image cannot be made while the model reads pages by itself, the model is told which page failed and can continue from the next one.
 - A question is still required: a PDF cannot be sent on its own.

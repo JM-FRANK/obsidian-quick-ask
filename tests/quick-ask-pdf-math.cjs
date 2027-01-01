@@ -197,6 +197,23 @@ function box(char, x, y = 0, size = 10, variant = "italic") {
   return { char, x, y, size, variant, font: "CMMI10", width: size / 2 };
 }
 
+test("a slash over element-of is verified as notin and keeps both source glyphs", () => {
+  const element = ["CMSY10", "∈", 28, 100, 10, 50];
+  const slash = x => ["CMMI10", "/", x, 100, 10, 61];
+  const p = ["CMMI10", "p", 20];
+  for (const pair of [[slash(29), element], [element, slash(29)]]) {
+    const [f] = formulas(p, ...pair);
+    assert.deepEqual(f.glyphs.map(g => g.index), [3, 4, 5]);
+    assert.equal(checkedLatex(f, latex => latex === "p \\notin"
+      && boxes(box("𝑝", 0), box("∉", 7.81))), "p \\notin");
+    assert.equal(checkedLatex(f, () => boxes(box("𝑝", 0), box("∈", 7.81))), null);
+  }
+  for (const x of [33, 37]) {
+    const [f] = formulas(p, element, slash(x));
+    assert.equal(checkedLatex(f, () => boxes(box("𝑝", 0), box("∈", 7.81), box("/", 17.26))), "p \\in /");
+  }
+});
+
 test("recorded MathJax 3 boxes distinguish the order within either script", () => {
   for (const sign of [1, -1]) {
     const [f] = formulas(["CMMI10", "w", 20], ["CMMI7", "ord", 27, 100 + sign * 1.5, 7]);
@@ -541,6 +558,43 @@ async function texRuns(...rows) {
   assert.equal(result.display, source.items);
   return runs;
 }
+
+test("TeX prose keeps a signed power of ten together for verification", async () => {
+  const ten = ["CMR10", "10", 42];
+  const exponent = ["CMR7", "19", 52, 103.6, 7];
+  const sign = ["CMSY10", "∼", 32.2, 100, 10, 24];
+  assert.deepEqual(await texRuns(sign, ten, exponent), ["∼1019"]);
+  assert.deepEqual(await texRuns(["CMSY10", "≈", 34, 100, 10, 25], ten, exponent), ["≈1019"]);
+  assert.deepEqual(await texRuns(["MSAM10", "≳", 34, 100, 10, 38], ten, exponent), ["≳1019"]);
+  assert.deepEqual(await texRuns(["CMMI10", "N", 32], ["CMR10", "=", 39],
+    ["CMR10", "10", 47], ["CMR7", "4", 57, 103.6, 7]), ["N=104"]);
+  assert.deepEqual(await texRuns(["CMR10", "2.7", 32], ["CMSY10", "×", 49, 100, 10, 2],
+    ["CMR10", "10", 57], ["CMR7", "5", 67, 103.6, 7]), ["×105"]);
+  const source = inlineSource(["CMR10", "about ", 0], sign, ten, exponent);
+  const result = await formulaItems(source, new Map(), candidates => {
+    const [f] = candidates;
+    const rendered = boxes(box("∼", 0), box("1", 10), box("0", 15), box("1", 20, 3.6, 7), box("9", 23.5, 3.6, 7));
+    assert.match(checkedLatex(f, () => rendered), /\^/);
+    rendered.glyphs.at(-1).y = 0;
+    assert.equal(checkedLatex(f, () => rendered), null);
+    return [];
+  });
+  assert.equal(result.display, source.items);
+});
+
+test("footnotes, citations, ordinals, units and separated cells do not complete a power of ten", async () => {
+  const times = ["CMSY10", "×", 40, 100, 10, 2];
+  const ten = ["CMR10", "10", 48];
+  const mark = ["CMR7", "1", 58, 103.6, 7];
+  assert.deepEqual(await texRuns(times, ten, mark), ["×10"]);
+  assert.deepEqual(await texRuns(ten, ["CMR7", "12", 58, 103.6, 7]), []);
+  const prefix = [["CMR10", "2", 32], times, ten];
+  for (const tail of [["CMR7", "th"], ["CMR7", "[2]"], ["Times", "1"], ["CMR7", "1", 58.5], ["CMR7", "2", 65]]) {
+    const [font, text, x = 58] = tail;
+    assert.deepEqual(await texRuns(...prefix, [font, text, x, 103.6, 7]), ["×10"]);
+  }
+  assert.deepEqual(await texRuns(...prefix, ["CMR10", "m", 60], ["CMR7", "2", 65, 103.6, 7]), ["×10"]);
+});
 
 test("unfinished TeX runs take normally spaced Roman operands and matched brackets", async () => {
   const pair = [["CMR10", "(", 32], ["CMMI10", "a", 37], ["CMMI10", ",", 42, 100, 10, 59],

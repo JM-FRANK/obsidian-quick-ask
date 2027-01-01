@@ -1,3 +1,4 @@
+const MIN_LOWER_TABLE_CAPTIONS = 5;
 const HEAD = /^\s*(?:(?:supplementary|extended data|appendix)\s+)?(f[il]g(?:ure)?s?\.?|tab(?:le|\.)|图|表)\s*((?:[A-Z]\.?\s*)?\d+(?:[.-]\d+)*|[IVXLCDM]+\b)/i;
 const SENTENCE = /^(?:shows?|presents?|illustrates?|depicts?|gives?|lists?|summari[sz]es|compares?|reports?|and|in|is|are|we|for|with)\b|^(?:所示|显示|展示|给出|中|[,，)）])/i;
 
@@ -77,36 +78,64 @@ function sameKindPair(a, b, [l, t, r, bottom], em) {
     && heads.some(line => line.y > t + margin && line.y < bottom - margin);
 }
 
+// A caption ends at the next table or figure in its column, matched or not.
+// A row can join text of both columns; only rows inside the other column's
+// table or figure are left out then.
+function captionExtent({ parts, angle }, regions) {
+  const head = parts[0];
+  const box = head.box.slice();
+  const indices = [];
+  const below = regions.filter(r => r.type !== "formula").map(r => project(r.box, angle)).filter(b => head.y < b[1]);
+  for (const part of parts) {
+    const reached = below.filter(b => part.y >= b[1] && overlap(b, part.box) > 0);
+    if (reached.some(b => overlap(b, head.box) > 0)) break;
+    if (reached.some(b => part.box[0] >= b[0] && part.box[2] <= b[2])) continue;
+    indices.push(...part.indices);
+    box[0] = Math.min(box[0], part.box[0]);
+    box[2] = Math.max(box[2], part.box[2]);
+    box[3] = part.box[3];
+  }
+  return { box, indices };
+}
+
 function pdfCaptions(items, blocks, regions, em) {
   const runs = baselineRuns(items);
   const lines = rows(runs, em);
-  const ordered = lines.toSorted((a, b) => a.y - b.y);
+  // Formula boundaries still need the original row geometry. A clipped
+  // item must not extend a caption or connect it to a different column.
+  const visible = runs.some(r => r.text === "")
+    ? rows(runs.map(r => r.text === "" ? { ...r, y: undefined } : r), em) : lines;
+  const ordered = visible.toSorted((a, b) => a.y - b.y);
   const captions = [];
-  for (const line of lines) {
+  for (const line of visible) {
     const head = HEAD.exec(line.text);
     if (!head || SENTENCE.test(line.text.slice(head[0].length).trimStart())) continue;
     const type = /^(?:tab|表)/i.test(head[1]) ? "table" : "figure";
     const parts = [line];
     let { box, y } = line;
+    // Small table cells can dominate the page size. Keep the extra allowance below a paragraph gap.
+    const maxGap = Math.max(1.75 * em, 1.5 * (box[3] - box[1]));
     for (const next of ordered) {
       if (next.angle !== line.angle || next.y <= y + 0.5 * em) continue;
-      if (parts.length === 9 || next.y - y > 1.75 * em) break;
+      if (parts.length === 9 || next.y - y > maxGap) break;
       if (overlap(next.box, box) <= 0 || HEAD.test(next.text)) continue;
       parts.push(next);
       box = [Math.min(box[0], next.box[0]), box[1], Math.max(box[2], next.box[2]), next.box[3]];
       y = next.y;
     }
-    captions.push({ type, angle: line.angle, options: 0, label: head[2].replace(/\s/g, ""), box, parts });
+    captions.push({ type, angle: line.angle, options: 0, label: head[2].replace(/\s/g, ""), parts });
   }
 
   const protectedItems = new Set(captions.flatMap(c => c.parts[0].indices));
   const pairs = [];
   const choices = blocks.map(() => 0);
   const matches = blocks.map(() => []);
+  const extents = captions.map(caption => captionExtent(caption, regions));
   for (const [i, block] of blocks.entries()) {
     if (block.type === "formula") continue;
-    for (const caption of captions) {
-      const { box, parts, type, angle } = caption;
+    for (const [k, caption] of captions.entries()) {
+      const { parts, type, angle } = caption;
+      const { box, indices } = extents[k];
       const bounds = project(block.box, angle);
       const [left, top, right, bottom] = bounds;
       const head = parts[0].box;
@@ -119,7 +148,7 @@ function pdfCaptions(items, blocks, regions, em) {
       const score = Math.min(side ? 4 * em : Infinity,
         below + (type === "table" ? 0.4 * em : 0), above + (type === "table" ? 0 : 2 * em));
       if (score > 6 * em) continue;
-      pairs.push({ i, caption, score });
+      pairs.push({ i, caption, box, indices, score, above: above !== Infinity });
       choices[i]++;
       caption.options++;
     }
@@ -129,32 +158,25 @@ function pdfCaptions(items, blocks, regions, em) {
   // breaking ties in favour of a caption with fewer alternative blocks.
   pairs.sort((a, b) => choices[a.i] - choices[b.i] || a.score - b.score || a.caption.options - b.caption.options);
   const used = new Set();
-  for (const extra of [false, true]) for (const { i, caption, score } of pairs) {
+  for (const extra of [false, true]) for (const { i, caption, box, indices, score, above } of pairs) {
     if (used.has(caption)) continue;
     const group = matches[i];
     if (!extra && group.length) continue;
     if (extra && !group.some(c => sameKindPair(c, caption, project(blocks[i].box, caption.angle), em)
         || c.type !== caption.type && score <= 1.5 * em)) continue;
     used.add(caption);
-    group.push(caption);
-  }
-  for (const [i, group] of matches.entries()) for (const caption of group) {
-    const { parts } = caption;
-    caption.indices = [];
-    caption.box = parts[0].box.slice();
-    for (const part of parts) {
-      if (part !== parts[0] && blocks[i].members.some(j => {
-        const box = project(regions[j].box, caption.angle);
-        return parts[0].y < box[1] && part.y >= box[1] && overlap(box, part.box) > 0;
-      })) break;
-      caption.indices.push(...part.indices);
-      for (const index of part.indices) protectedItems.add(index);
-      caption.box[0] = Math.min(caption.box[0], part.box[0]);
-      caption.box[2] = Math.max(caption.box[2], part.box[2]);
-      caption.box[3] = part.box[3];
-    }
+    for (const index of indices) protectedItems.add(index);
+    group.push({ ...caption, above, box, indices });
   }
   return { matches, protectedItems, lines, runs };
 }
 
-module.exports = { pdfCaptions, lineGap, project };
+// A missed table can leave its caption just above the next table.
+function unnumberedTables(groups) {
+  const positions = groups.flatMap(group => group.above);
+  const below = positions.filter(above => !above).length;
+  if (below < MIN_LOWER_TABLE_CAPTIONS || below <= positions.length / 2) return [];
+  return groups.filter(group => group.above.every(Boolean));
+}
+
+module.exports = { unnumberedTables, pdfCaptions, lineGap, project };

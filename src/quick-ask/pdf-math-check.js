@@ -9,7 +9,7 @@ const COMMANDS = new Set([
   ...Object.values(data.encodings).flat().map(entry => entry?.[2]),
   ...Object.values(data.alphabets), ...Object.values(data.accentCommands),
   ...Array.from(OPERATORS, name => "\\" + name),
-  "\\ldots", "\\cdots", "\\left", "\\right", "\\limits", "\\mathit",
+  "\\ldots", "\\cdots", "\\left", "\\right", "\\limits", "\\mathit", "\\notin",
   "\\sqrt", "\\frac", "\\tfrac", "\\atop", "\\overline", "\\underline",
   "\\{", "\\}", "\\#", "\\%", "\\&", "\\_",
 ]);

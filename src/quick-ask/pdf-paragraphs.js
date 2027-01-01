@@ -28,6 +28,7 @@ function remainingHeat(page, input, inline, indices, spans) {
   }
   for (const box of input.checkedBoxes ?? []) clear(box);
   for (const [k, i] of indices.entries()) {
+    if (input.items[k].text === "") continue;
     if (spans[k]?.owner || page.display && page.display[i].str !== page.items[i].str) clear(input.items[k].box);
   }
   return data ? { ...inline, data } : inline;
@@ -45,7 +46,7 @@ function visualRows(lines, items, indices, spans) {
     }
     let box;
     while (k < indices.length && indices[k] < line.end) {
-      if (indices[k] >= line.start && !spans[k]?.owner) box = union(box, items[k].box);
+      if (indices[k] >= line.start && items[k].text !== "" && !spans[k]?.owner) box = union(box, items[k].box);
       k++;
     }
     const prev = rows.at(-1);

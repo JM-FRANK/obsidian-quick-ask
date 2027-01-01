@@ -33,6 +33,29 @@ function near(a, b, limit) {
   return Math.abs(a.y - b.y) < 9 && space > -3 && space < limit;
 }
 
+function includePowersOfTen(glyphs, mask) {
+  const roman = /^(CMR\d|LMRoman)/i;
+  for (let i = 1; i + 2 < glyphs.length; i++) {
+    const one = glyphs[i], zero = glyphs[i + 1], sup = glyphs[i + 2];
+    if (one.char !== "1" || zero.char !== "0" || !roman.test(one.font) || zero.font !== one.font
+        || one.size !== zero.size || one.y !== zero.y || Math.abs(gap(one, zero)) > 0.1) continue;
+    const sign = glyphs[i - 1], left = glyphs[i - 2];
+    // Justification stretches operator spacing, but not the digits of a power.
+    const beside = (a, b) => a && Math.abs(a.y - b.y) < 0.5 && near(a, b, 0.5 * one.size);
+    if (!beside(sign, one) || !/^[×∼≈≳=]$/.test(sign.char)) continue;
+    // TeX sets '=' in Roman, so require a math operand on its left.
+    if (sign.char === "=" ? !mask[i - 2] || !beside(left, sign) : !MATH_ONLY.test(sign.font)) continue;
+    // A bare multiplication sign and 10 can precede a footnote mark.
+    if (sign.char === "×" && !(beside(left, sign) && /^[\d)\]]$/.test(left.char))) continue;
+    if (!roman.test(sup.font) || sup.size >= 0.85 * one.size || sup.y <= one.y + 0.8
+        || sup.y >= one.y + 0.75 * one.size) continue;
+    let end = i + 2;
+    while (end < glyphs.length && glyphs[end].font === sup.font && glyphs[end].y === sup.y
+        && /^\d$/.test(glyphs[end].char) && Math.abs(gap(glyphs[end - 1], glyphs[end])) <= 0.1) end++;
+    if (end > i + 2) mask.fill(true, i - 1, end);
+  }
+}
+
 function mathMask(glyphs, body, mathFont) {
   const mask = glyphs.map(g => mathFont.test(g.font));
   const small = g => g.size < 0.85 * body;
@@ -74,6 +97,7 @@ function mathMask(glyphs, body, mathFont) {
           && (k === i || near(glyphs[k], glyphs[k + 1], 0.8)); k--) mask[k] = true;
     }
   }
+  if (mathFont === MATH_ONLY) includePowersOfTen(glyphs, mask);
   return mask;
 }
 
@@ -259,6 +283,24 @@ function markLoose(runs, glyphs, body, rules, used) {
   }
 }
 
+function combineNotIn(glyphs, comparison) {
+  if (!glyphs.some(g => g.command === "\\in")) return glyphs;
+  const result = [];
+  for (let i = 0; i < glyphs.length; i++) {
+    const a = glyphs[i], b = glyphs[i + 1];
+    const slash = a.symbol === "slash" ? i : i + 1;
+    const element = slash === i ? b : a;
+    if (element?.command === "\\in" && glyphs[slash]?.symbol === "slash" && Math.abs(a.y - b.y) < 0.5
+        && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.x1 - a.x0, b.x1 - b.x0) / 2) {
+      // MathJax's ∉ decomposes to ∈ and a combining stroke. Keep both PDF indices.
+      comparison[slash].char = "\u0338";
+      result.push({ ...element, command: "\\notin" });
+      i++;
+    } else result.push(a);
+  }
+  return result;
+}
+
 function inlinePdfFormulas(page, body, mathFont = MATH) {
   if (!body || !page.glyphs.some(g => mathFont.test(g.font) && !g.rotated)) return [];
   const glyphs = page.glyphs.filter(g => !g.rotated);
@@ -268,11 +310,12 @@ function inlinePdfFormulas(page, body, mathFont = MATH) {
   for (const item of runs) {
     const resolved = item.run.map(resolveGlyph);
     const rules = formulaRules(resolved, horizontal, used);
-    const latex = restoreFormula(resolved, rules);
+    const comparison = resolved.map(comparisonGlyph);
+    const latex = restoreFormula(combineNotIn(resolved, comparison), rules);
     if (mathFont === MATH_ONLY && /\\(?:over|under)line/.test(latex)
         && splitFraction(item.run, rules, glyphs, body)) item.loose = true;
     item.formula = {
-      latex, glyphs: resolved.map(comparisonGlyph),
+      latex, glyphs: comparison,
       rules: rules.map(r => ({ x0: rounded(r.x0, 2), x1: rounded(r.x1, 2), y: rounded((r.y0 + r.y1) / 2, 2) })),
       broken: item.broken, rows: latex.includes("\\begin{matrix}"), loose: item.loose, odd: oddCharacters(resolved),
     };

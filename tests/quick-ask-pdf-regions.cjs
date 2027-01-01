@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { pdfItemLines, joinPdfLines, omitPdfReferences } = require("../src/quick-ask/pdf-text");
 const { pdfRegionLines, finishPdfPage, defaultTreatment } = require("../src/quick-ask/pdf-regions");
+const { pdfCaptions } = require("../src/quick-ask/pdf-captions");
 
 function prepare(rows, regions, groups = regions.map((_, i) => [i]), masks = [], angle = 0) {
   const items = rows.map(([str, x, y, width = str.length * 5, , hasEOL = true]) =>
@@ -76,6 +77,83 @@ test("adjacent formulas share a mark until intervening body text, even in revers
     { at: 6, region: "r1", type: "formula", labels: ["3"] },
     { at: 7, region: "r2", type: "formula", labels: [] },
   ]);
+});
+
+test("larger caption lines reach the right table but stop before a paragraph break", () => {
+  const line = (text, y, height = 10) => ({ text, baseline: [72, y], box: [72, y - height + 2, 540, y + 2] });
+  const items = [line("Table 12: Random split", 467), line("test data", 480.5),
+    line("and study data", 494), line("in this experiment.", 507.5),
+    line("Table 13: Cancer-blind", 608), line("test data", 621.5),
+    line("and study data", 635), line("in this experiment.", 648.5)];
+  const blocks = [517, 658].map(top => ({ type: "table", members: [], box: [67, top, 545, top + 56] }));
+  const { matches } = pdfCaptions(items, blocks, [], 7);
+  assert.deepEqual(matches.map(group => group.map(c => c.label)), [["12"], ["13"]]);
+  const below = [line("Table 5: Statistics", 710, 12), line("for each dataset.", 722, 12),
+    line("The statistics are presented below.", 741, 13)];
+  assert.deepEqual(pdfCaptions(below, [blocks[1]], [], 10).matches[0][0].indices, [0, 1]);
+});
+
+test("a table header cannot bring the preceding caption closer during matching", () => {
+  const line = (text, y, height = 10) => ({ text, baseline: [72, y], box: [72, y - height + 2, 350, y + 2] });
+  const items = [line("Table 1: Measured errors for both models", 113),
+    line("Method    A    B    C    D    E    F    G", 128, 7),
+    ...Array.from({ length: 6 }, (_, i) => line("Baseline    0.02    0.15    0.12", 136 + 8 * i, 7)),
+    line("Table 2: Test errors.", 195)];
+  const table = { type: "table", members: [0], box: [70, 122, 360, 184] };
+  const { matches } = pdfCaptions(items, [table], [table], 7);
+  assert.deepEqual(matches[0].map(c => c.label), ["2"]);
+});
+
+test("a caption above its table cannot reach through it to the table below", () => {
+  const line = (text, y, height = 10) => ({ text, baseline: [72, y], box: [72, y - height + 2, 350, y + 2] });
+  const rows = y => Array.from({ length: 7 }, (_, i) => line("Baseline    0.02    0.15    0.12", y + 14 + 8 * i, 7));
+  const items = [line("Table 1: Training errors", 110), ...rows(110), line("Table 2: Test errors", 193), ...rows(193)];
+  const tables = [110, 193].map((y, i) => ({ type: "table", members: [i], box: [70, y + 10, 360, y + 72] }));
+  const { matches } = pdfCaptions(items, tables, tables, 7);
+  assert.deepEqual(matches.map(group => group.map(c => c.label)), [["1"], ["2"]]);
+});
+
+test("a row shared with a table in the next column does not end a caption", () => {
+  const line = (text, x, y, right) => ({ text, baseline: [x, y], box: [x, y - 8, right, y + 2] });
+  const items = [line("Figure 1: Errors by dose.", 50, 100, 290), line("Lower is better.", 50, 112, 290),
+    line("Error bars denote", 50, 124, 290), line("Method", 302, 124, 400), line("Ours", 302, 136, 400), line("95% intervals.", 50, 136, 200)];
+  const regions = [{ type: "figure", box: [50, 20, 290, 85] }, { type: "table", box: [298, 114, 540, 200] }];
+  const blocks = regions.map((r, i) => ({ ...r, members: [i] }));
+  const { matches } = pdfCaptions(items, blocks, regions, 10);
+  assert.deepEqual(matches[0][0].indices.map(i => items[i].text).filter(t => t !== "Method"),
+    ["Figure 1: Errors by dose.", "Lower is better.", "Error bars denote", "95% intervals."]);
+});
+
+test("kept region text cannot restore clipped items or claim their caption", () => {
+  const items = ["Table 4: Old", "clipped", "visible"].map((str, i) =>
+    ({ str, width: 85, height: 10, transform: [10, 0, 0, 10, 20, 780 - i * 20], hasEOL: true }));
+  const visible = items.map((t, i) => i === 2 ? t : { ...t, str: "" });
+  const input = { page: { width: 600, height: 800 }, items: items.map(({ str }, i) =>
+    ({ text: str, box: [20, 12 + i * 20, 105, 22 + i * 20], baseline: [20, 20 + i * 20] })) };
+  const box = [10, 30, 120, 80];
+  const block = { box, type: "table", members: [0], crop: { box } };
+  const selection = {};
+  const result = pdfRegionLines({ items, visible, display: visible }, input,
+    { blocks: [block], regions: [block], masks: [] }, 10, selection);
+  assert.deepEqual(selection.indices, [0, 1, 2]);
+  assert.deepEqual(selection.input.items.map(t => t.text), ["", "", "visible"]);
+  assert.deepEqual(result.lines.map(l => l.text).filter(Boolean), ["visible"]);
+  assert.equal(result.lines.some(l => l.mark), false);
+});
+
+test("a raster table with only clipped text still gets an image and a mark", () => {
+  const items = ["Old data", "Visible explanation."].map((str, i) =>
+    ({ str, width: 85, height: 10, transform: [10, 0, 0, 10, 20, 760 - i * 80], hasEOL: true }));
+  const visible = [{ ...items[0], str: "" }, items[1]];
+  const input = { page: { width: 600, height: 800 }, items: items.map(({ str }, i) =>
+    ({ text: str, box: [20, 32 + i * 80, 105, 42 + i * 80], baseline: [20, 40 + i * 80] })) };
+  const box = [10, 30, 120, 80];
+  const block = { box, type: "table", members: [0], crop: { box } };
+  const result = finishPdfPage(pdfRegionLines({ items, visible, display: visible }, input,
+    { blocks: [block], regions: [block], masks: [] }, 10));
+  assert.equal(result.text.trim(), "Visible explanation.");
+  assert.deepEqual(result.regions, [{ box, id: "r1", treatment: "image" }]);
+  assert.deepEqual(result.marks, [{ at: 0, region: "r1", type: "table", labels: [] }]);
 });
 
 test("captions override the detector and survive overlapping masks, including split labels", () => {
@@ -244,6 +322,27 @@ test("exponents inside the crop follow their formula but nearby prose does not",
   const result = finishPdfPage(page);
   assert.equal(result.text, "we derive\n\n(3)");
   assert.deepEqual(result.marks[0].labels, []);
+});
+
+test("inline fractions above and below a display keep both halves even across the box edge", () => {
+  const rows = [
+    ["we have", 10, 20, 30], ["1", 50, 16], ["21", 48, 24], ["as required", 68, 20],
+    ["n", 54, 28], ["∑", 54, 38], ["(3)", 140, 38],
+    ["Thus", 10, 50], [">", 34, 50], ["7", 50, 46], ["5m", 48, 54], ["so", 68, 50],
+  ];
+  for (const angle of [0, Math.PI / 2]) {
+    const result = finishPdfPage(prepare(rows, [{ type: "formula", box: [42, 26, 160, 44] }], [[0]], [], angle));
+    assert.deepEqual(result.text.split(/\s+/), ["we", "have", "1", "21", "as", "required", "Thus", ">", "7", "5m", "so"]);
+    assert.deepEqual(result.marks.map(m => m.labels), [["3"]]);
+  }
+});
+
+test("an inline limit across the crop edge cannot undo a decision to keep the display", () => {
+  const result = finishPdfPage(prepare([
+    ["x+y", 80, 30], ["(3)", 145, 30],
+    ["We use", 10, 50], ["∫", 45, 47], ["∞", 50, 47], ["for this", 65, 50],
+  ], [{ type: "formula", box: [58, 20, 160, 40] }]));
+  assert.deepEqual(result.text.trim().split(/\s+/), ["x+y", "(3)", "We", "use", "∫", "∞", "for", "this"]);
 });
 
 test("whole tables keep five words in one cell or a maskless text layer", () => {
@@ -516,4 +615,33 @@ test("two restored expressions sharing an item must also restore the far endpoin
     regions: [region], blocks: [{ ...region, members: [0], crop: { box } }], masks: [],
   }, 10);
   assert.equal(finishPdfPage(page).text, "x2 y3\n");
+});
+
+test("suppress uncertain table numbers only with a majority of at least five lower captions", () => {
+  const { resolveTableLabels } = require("../src/quick-ask/pdf-regions");
+  const table = (n, y) => prepare([["Table " + n + ": Data", 20, y], ["A B", 20, 70]],
+    [{ type: "table", box: [15, 50, 150, 95] }]);
+  const upper = table(1, 40);
+  const original = finishPdfPage(upper);
+  const lower = Array.from({ length: 5 }, (_, i) => table(i + 2, 110));
+  resolveTableLabels([upper, ...lower.slice(0, 4)]);
+  assert.deepEqual(finishPdfPage(upper).marks[0].labels, ["1"]);
+  resolveTableLabels([upper, ...lower, ...Array.from({ length: 4 }, (_, i) => table(i + 7, 40))]);
+  assert.deepEqual(finishPdfPage(upper).marks[0].labels, ["1"]);
+  resolveTableLabels([upper, ...lower]);
+  assert.deepEqual(original.marks[0].labels, ["1"]);
+  const result = finishPdfPage(upper);
+  assert.deepEqual(result.marks[0].labels, []);
+  assert.match(result.text, /Table 1: Data/);
+  assert.equal(result.regions[0].treatment, "image");
+  assert.deepEqual(finishPdfPage(lower[0]).marks[0].labels, ["2"]);
+});
+
+test("single-page reads respect an unnumbered table at the same stored box", () => {
+  const { numberPage, pageNumbers } = require("../src/quick-ask/pdf-region-index");
+  const page = finishPdfPage(prepare([["Table 1: Example", 20, 40]], [{ type: "table", box: [15, 50, 150, 95] }]));
+  const known = new Map([["r1", { type: "table", labels: [], box: page.regions[0].box }]]);
+  const reread = numberPage(page, pageNumbers([], known), "a.pdf", known);
+  assert.deepEqual(reread.marks[0].labels, []);
+  assert.deepEqual(page.marks[0].labels, ["1"]);
 });

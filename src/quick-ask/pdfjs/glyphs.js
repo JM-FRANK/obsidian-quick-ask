@@ -7,6 +7,17 @@ function multiply([a, b, c, d, x, y], [e, f, g, h, u, v]) {
     a * u + c * v + x, b * u + d * v + y];
 }
 
+// Transform all four corners before intersecting with the visible page.
+function clipped([a, b, c, d, x, y], [left, top, right, bottom], clip) {
+  const xs = [], ys = [];
+  for (const u of [left, right]) for (const v of [top, bottom]) {
+    xs.push(a * u + c * v + x);
+    ys.push(b * u + d * v + y);
+  }
+  return [Math.max(clip[0], Math.min(...xs)), Math.max(clip[1], Math.min(...ys)),
+    Math.min(clip[2], Math.max(...xs)), Math.min(clip[3], Math.max(...ys))];
+}
+
 function round(value) {
   return Math.round(value * 1000) / 1000;
 }
@@ -70,6 +81,27 @@ function pathRules(rules, state, path, stroke) {
   finish();
 }
 
+// Accept only one closed, axis-aligned rectangle in pdf.js's packed path.
+function rectangle([, paths]) {
+  const p = paths?.[0];
+  return paths?.length === 1 && p?.length === 13 && p[0] === 0 && p[3] === 1
+    && p[6] === 1 && p[9] === 1 && p[12] === 3 && p[1] === p[10] && p[4] === p[7]
+    && p[2] === p[5] && p[8] === p[11] && [p[1], p[2], p[7], p[8]];
+}
+
+// The font's full ink bounds cover overhangs and descenders that an
+// advance width and a baseline miss. Leave unsupported transforms alone.
+function outsideClip(state, a, b, c, d, x, y) {
+  const { clip, mode, font, size, scale } = state;
+  if (!clip || mode || b || c || !(a > 0 && d > 0 && scale > 0 && size > 0)
+      || !font?.bbox || font.vertical || font.missingFile || font.isType3Font || font.type === "Type3") return false;
+  const [sx, u, v, sy, dx, dy] = font.fontMatrix ?? [];
+  const [l, bottom, r, top] = font.bbox;
+  if (!(sx > 0 && sy > 0 && !u && !v && !dx && !dy && l < r && bottom < top)) return false;
+  const w = a * scale * size * sx, h = d * size * sy;
+  return x + r * w < clip[0] || x + l * w > clip[2] || y + top * h < clip[1] || y + bottom * h > clip[3];
+}
+
 function showText(glyphs, state, items, normalizeUnicode) {
   const [a, b, c, d, x, y] = multiply(state.matrix, state.text);
   const { font, name, size, scale } = state;
@@ -90,22 +122,25 @@ function showText(glyphs, state, items, normalizeUnicode) {
     const char = item.unicode ?? "";
     // CMSY slot 32 can have isSpace set even when its Unicode is an arrow.
     if (!item.isSpace || !/^\s*$/.test(char)) {
-      glyphs.push({
+      const px = a * tx + c * ty + x, py = b * tx + d * ty + y;
+      const glyph = {
         index: glyphs.length, code: item.originalCharCode ?? -1, char, font: name, fontId: state.fontId,
         // Match the text layer by its normalized spelling, decode the original character.
         text: char && normalizeUnicode(char),
-        size: height, x: round(a * tx + c * ty + x), y: round(b * tx + d * ty + y),
+        size: height, x: round(px), y: round(py),
         width: round(width * scale * horizontal), rotated,
         type3: font?.isType3Font || font?.type === "Type3",
         difference: font?.differences?.[item.originalCharCode] ?? "",
-      });
+      };
+      if (outsideClip(state, a, b, c, d, px, py)) glyph.outside = true;
+      glyphs.push(glyph);
     }
     advance += width + state.charSpacing + (item.isSpace ? state.wordSpacing : 0);
   }
   state.x += advance * scale;
 }
 
-function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) {
+function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode, view) {
   const glyphs = [];
   const rules = [];
   const stack = [];
@@ -116,6 +151,9 @@ function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) 
     name: "", font: null, size: 0, charSpacing: 0, wordSpacing: 0,
     scale: 1, leading: 0, rise: 0, lineWidth: 1,
   };
+  function intersect(bounds, matrix = state.matrix) {
+    if (view && bounds) state.clip = clipped(matrix, bounds, state.clip ?? view);
+  }
   function move(x, y) {
     state.x = state.lineX += x;
     state.y = state.lineY += y;
@@ -132,8 +170,18 @@ function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) 
       case ops.save:
       case ops.paintFormXObjectBegin:
         stack.push({ ...state });
-        if (fnArray[i] === ops.paintFormXObjectBegin && args[0]) state.matrix = multiply(state.matrix, args[0]);
+        if (fnArray[i] === ops.paintFormXObjectBegin) {
+          if (args[0]) state.matrix = multiply(state.matrix, args[0]);
+          intersect(args[1]);
+        }
         break;
+      case ops.beginGroup: {
+        stack.push({ ...state });
+        const { matrix, bbox } = args[0];
+        intersect(bbox, matrix ? multiply(state.matrix, matrix) : state.matrix);
+        break;
+      }
+      case ops.endGroup:
       case ops.restore:
       case ops.paintFormXObjectEnd:
         state = stack.pop() ?? state;
@@ -145,6 +193,7 @@ function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) 
         state.x = state.y = state.lineX = state.lineY = 0;
         break;
       case ops.setFont: setFont(args); break;
+      case ops.setTextRenderingMode: state.mode = args[0] ?? args; break;
       case ops.setGState:
         for (const [key, value] of args[0] ?? []) {
           if (key === "LW") state.lineWidth = value;
@@ -170,6 +219,7 @@ function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) 
         break;
       }
       case ops.constructPath:
+        if (i && (fnArray[i - 1] === ops.clip || fnArray[i - 1] === ops.eoClip)) intersect(rectangle(args));
         if (paint.has(args[0]) && args[1]?.[0]) {
           pathRules(rules, state, args[1][0], args[0] === ops.stroke || args[0] === ops.closeStroke);
         }
@@ -179,4 +229,4 @@ function glyphsAndRules({ fnArray, argsArray }, getFont, ops, normalizeUnicode) 
   return { glyphs, rules };
 }
 
-module.exports = { glyphsAndRules, multiply };
+module.exports = { glyphsAndRules, multiply, clipped };

@@ -1,13 +1,18 @@
 const CAPTION = /^(?:(?:fig(?:ure)?\.?|table)\s*\d+[:. ]|[图表]\s*\d+)/i;
 const TITLE = /^\p{Lu}[\p{L}-]*(?: (?:\p{Lu}[\p{L}-]*|of|and|the|for|in)){0,6}[∗†*]?$/u;
 const FINISH = /[.!?。！？:：]["'”’）)]*$/;
-const REFERENCE_HEADING = /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.、:]?\s*)?(?:R\s*eferences|Bibliography|Works Cited|参考文献|参考资料|引用文献)[:：]?$/i;
+const REFERENCE_HEADING = /^(?:(?:\d+(?:\.\d+)*|[IVXLCDM]+)[.、:]?)?(?:References|Bibliography|WorksCited|[参參]考(?:文[献獻]|[资資]料)|引用文[献獻])[:：]?$/i;
 const CITATION = /\b(?:1\d|20)\d\d[a-z]?\b|arXiv|Proceedings|\bIn Proc|\bpp\.|\bTrans\.|doi\b|https?:\/\/|www\./i;
 const NUMBER = /^(?:\[(\d+)\]|(\d{1,3})(?:\.\s+|、))/;
 const SECTION = /^(?:appendix\b|appendices\b|supplement(?:ary)?\b|authors? (?:bio|profile)|biograph|acknowledg|附录|补充材料|作者简介|致谢|第[一二三四五六七八九十\d]+[章节])/i;
 const SECTION_NUMBER = /^(?:[A-Z]$|(?:[IVXLCDM]+|[A-Z]|\d{1,3}(?:\.\d+)*)\.?\s+[\p{Lu}\p{Script=Han}][^,]*$)/u;
-const AUTHOR = /^(?:\p{Lu}[\p{L}’'-]*(?:[,.]| (?:\p{Lu}|\p{Ll}+ \p{Lu}|et al\.|\(?\d{4}))|\p{Script=Han})/u;
+const AUTHOR = /^(?:\p{Lu}[\p{L}’'-]*(?:[,.]| (?:\p{Lu}|\p{Ll}+ \p{Lu}|et al\.|\(?\d{4}))|\p{Script=Han}|\[\p{L}[\p{L}+]*\d{2,4}[a-z]?\])/u;
 const LINK = /https?:|www\./i;
+const FOOTNOTE = /^\d{1,3}\p{L}/u;
+
+function referenceHeading(text) {
+  return REFERENCE_HEADING.test(text.replace(/\s/g, ""));
+}
 
 function entryNumber(line) {
   const match = NUMBER.exec(line);
@@ -37,7 +42,7 @@ function referencesEnd(lines, start) {
       const url = LINK.test(text) || /https?:\S*$/i.test(previous.text);
       if (!url && (line.size > size * 1.05 || line.size < size * 0.8)) break;
       if ((i === end || reset) && TITLE.test(text)) break;
-      if (SECTION.test(text) || CAPTION.test(text) || REFERENCE_HEADING.test(text)) break;
+      if (SECTION.test(text) || CAPTION.test(text) || referenceHeading(text)) break;
       const label = entryNumber(text);
       if (i > end && number && label && text.startsWith("[") === first.text.startsWith("[")) break;
       if (!label && SECTION_NUMBER.test(text) && !CITATION.test(text)
@@ -130,7 +135,7 @@ function trimTail(lines, start, end) {
 function sectionBoundary(title, first, line, previous) {
   const { text } = line;
   if (sameStyle(title, line) && /\p{L}/u.test(text) && !text.startsWith("[") && !CAPTION.test(text)) return true;
-  if (SECTION.test(text) || REFERENCE_HEADING.test(text) || /^(?:Table of )?Contents$/i.test(text)) return true;
+  if (SECTION.test(text) || referenceHeading(text) || /^(?:Table of )?Contents$/i.test(text)) return true;
   if (/^[^,]{1,60}\b(?:received (?:his|her|the)|was born|is currently|Ph\.?D\.? student)\b/i.test(text)) return true;
   // Initials and "A Study of ..." are common within a hanging entry.
   if (!SECTION_NUMBER.test(text) || citation(text) || label(text) || !FINISH.test(previous.text)) return false;
@@ -181,6 +186,83 @@ function referenceRanges(lines, heading) {
   return ranges;
 }
 
+// Without a heading require both in-text citations and a sustained run
+// of journal-style entries. Numbered explanatory notes stay in the text.
+function unheadedRanges(lines, start) {
+  const ranges = [];
+  const { size } = lines[start];
+  const before = lines[start - 1]?.text;
+  if (!size || SECTION.test(before) || /\b(?:examples|prompts|questions)\s*:?$/i.test(before)) return [];
+  let count = 0, cited = 0;
+  let i = start;
+  while (i < lines.length) {
+    const entry = lines[i];
+    if (entry.size !== size || !entry.text.startsWith("[" + (count + 1) + "] ")) break;
+    count++;
+    let end = i + 1;
+    let text = entry.text;
+    let continued = false;
+    while (end < lines.length && end - i < 14) {
+      const line = lines[end], previous = lines[end - 1];
+      if (line.size !== size || label(line.text) || SECTION.test(line.text) || CAPTION.test(line.text)) break;
+      const reset = line.index !== previous.index || line.y > previous.y;
+      if ((reset || previous.y - line.y > 1.6 * size) && citation(text)) {
+        if (FINISH.test(previous.text)) break;
+        if (reset) continued = true;
+      }
+      if (!reset && previous.y - line.y > 4 * size) break;
+      if (line.index === entry.index && line.y < entry.y && line.x < entry.x + 0.5 * size) break;
+      if (/\)\.$/.test(previous.text) && citation(text)) break;
+      text += " " + line.text;
+      end++;
+    }
+    // Only a following entry can confirm a continuation after the citation.
+    if (continued && !lines[end]?.text.startsWith("[" + (count + 1) + "] ")) return [];
+    if (/^\[\d+\] ´?\p{Lu}\.(?:-\p{Lu}\.)? (?:\p{Ll}+ )?´?\p{Lu}/u.test(text) && text.includes(",")
+        && /\b(?:19|20)\d\d\)|arXiv|doi\b/i.test(text) && !text.endsWith("?")) {
+      cited++;
+      if (ranges.at(-1)?.[1] === i) ranges.at(-1)[1] = end;
+      else ranges.push([i, end]);
+    }
+    i = end;
+  }
+  if (count < 10 || cited < 0.7 * count) return [];
+  // Leave a list embedded in ongoing prose alone.
+  const next = lines[i]?.text;
+  if (next && !SECTION.test(next) && !/^End Matter$/i.test(next)
+      && !(/^S\d+$/.test(next) && SECTION.test(lines[i + 1]?.text))) return [];
+  const mentions = new Set();
+  for (let i = 0; i < start; i++) {
+    for (const match of lines[i].text.matchAll(/\[(\d+)\]/g)) {
+      if (match.index > 0 && Number(match[1]) <= count) mentions.add(match[1]);
+    }
+    if (mentions.size >= 2) return ranges;
+  }
+  return [];
+}
+
+// PDF line coordinates increase upwards.
+function startsNextColumn(a, b) {
+  return b.x >= a.right && b.y > a.y;
+}
+
+// Text after a denominator also moves right and up, but only within its line.
+function columnBreak(a, b, size) {
+  return startsNextColumn(a, b) && b.y - a.y > 1.5 * size;
+}
+
+// A footnote block can interrupt a bibliography at the bottom of a column.
+function footnotes(lines, start, end, size) {
+  for (let i = end - 1; i > start; i--) {
+    const line = lines[i], previous = lines[i - 1];
+    if (!(line.size < size) || previous.index !== line.index || columnBreak(previous, line, size)) break;
+    if (previous.y - line.y >= 1.5 * size) {
+      return FOOTNOTE.test(line.text) ? lines.slice(i, end) : [];
+    }
+  }
+  return [];
+}
+
 // Replace only the affected text pages. Page requests retain the original entries.
 function omitPdfReferences(pages) {
   const visible = pages.map(page => page.lines);
@@ -194,24 +276,33 @@ function omitPdfReferences(pages) {
       const text = line.text.trim();
       if (!text || /^\d+$/.test(text)) continue;
       // Ignore recurring running heads and footers with changing page numbers.
+      // Two footnotes can differ only in their digits, e.g. in a link.
       if (original.length > 5 && (offset < 2 || offset >= original.length - 3)) {
         const key = Math.round(line.y) + " " + text.replace(/\d+/g, "");
-        if (margins.has(key) && !REFERENCE_HEADING.test(text) && !entryNumber(text)) continue;
+        if (margins.has(key) && !referenceHeading(text) && !entryNumber(text) && !FOOTNOTE.test(text)) continue;
         margins.add(key);
       }
       lines.push({ ...line, text, index, offset });
     }
   }
+  const headed = lines.some(line => referenceHeading(line.text));
   for (const [heading, line] of lines.entries()) {
-    if (!REFERENCE_HEADING.test(line.text)) continue;
+    if (headed ? !referenceHeading(line.text) : !line.text.startsWith("[1] ")) continue;
+    const sections = headed ? referenceRanges(lines, heading) : unheadedRanges(lines, heading);
     const ranges = [];
     const indices = new Set();
-    for (const [start, end] of referenceRanges(lines, heading)) {
+    const notes = new Map();
+    for (const [start, end] of sections) {
       let last;
       for (let i = start; i < end; i++) {
         if (pages[lines[i].index].kind === "image") continue;
         indices.add(lines[i].index);
         last = lines[i];
+        const next = lines[i + 1], { size } = lines[heading + 1];
+        if (headed && (next?.index !== last.index || columnBreak(last, next, size))) {
+          const block = footnotes(lines, start, i + 1, size);
+          if (block.length) notes.set(last.index, (notes.get(last.index) ?? []).concat(block));
+        }
       }
       if (last) ranges.push({ first: lines[start], last });
     }
@@ -239,6 +330,9 @@ function omitPdfReferences(pages) {
         cursor = index === last.index ? cut(last.offset + 1) : visible[index].length;
         if (index === affected[0] && i === 0) kept.push({ text: marker });
       }
+      for (const note of notes.get(index) ?? []) {
+        kept.push(...visible[index].slice(cut(note.offset), cut(note.offset + 1)));
+      }
       if (!kept.length && cursor < visible[index].length) kept.push({ text: "" });
       visible[index] = kept.concat(visible[index].slice(cursor));
     }
@@ -247,4 +341,4 @@ function omitPdfReferences(pages) {
   return visible;
 }
 
-module.exports = { CAPTION, TITLE, FINISH, omitPdfReferences };
+module.exports = { CAPTION, TITLE, FINISH, startsNextColumn, omitPdfReferences };

@@ -1,5 +1,12 @@
 const { pageReference } = require('./pdf-input');
 
+// A screenshot has no marks. Keep the caption only for the same crop.
+function setRegion(entries, id, region) {
+  const prior = entries.get(id);
+  if (!region.type && prior?.type && prior.box.join() === region.box.join()) return;
+  entries.set(id, region);
+}
+
 // Owned by the PDF tracker. Compaction changes the request surface, not
 // the accepted inputs and results from which IDs can still be quoted.
 function createPdfRegionIndex() {
@@ -17,10 +24,8 @@ function createPdfRegionIndex() {
         for (const { id, box } of regions) {
           const matches = marks?.filter(mark => mark.region === id);
           const type = matches?.[0]?.type;
-          // A screenshot result has no marks. Keep the caption that led to it.
-          const caption = type ? { type, labels: matches.flatMap(mark => mark.type === type ? mark.labels : []) }
-            : entries.get(id);
-          entries.set(id, { ...caption, box });
+          setRegion(entries, id, type ? { box, type, labels: matches.flatMap(mark => mark.type === type ? mark.labels : []) }
+            : { box });
         }
       }
     },
@@ -31,6 +36,13 @@ function createPdfRegionIndex() {
       files.delete(from);
     },
     page,
+    mergedPage(path, number, known) {
+      const added = page(path, number);
+      if (!added) return known;
+      const merged = new Map(known);
+      for (const [id, region] of added) setRegion(merged, id, region);
+      return merged;
+    },
     get(path, number, id) { return page(path, number)?.get(id); },
   };
 }
@@ -56,12 +68,17 @@ function pageNumbers(regions, known = new Map()) {
 
 // A cached layout may predate a tool call. Relabel its marks and stored
 // image references together without mutating the original reading.
-function numberPage(page, assign, path) {
+function numberPage(page, assign, path, known) {
   if (!page.regions?.length) return page;
   const ids = new Map(page.regions.map(({ id, box }) => [id, assign(box, id)]));
-  if (page.regions.every(r => ids.get(r.id) === r.id)) return page;
+  // A single-page read cannot infer the document's caption direction.
+  const suppressed = mark => {
+    const prior = known?.get(ids.get(mark.region));
+    return mark.type === 'table' && mark.labels.length && prior?.type === 'table' && prior.labels?.length === 0;
+  };
+  if (page.regions.every(r => ids.get(r.id) === r.id) && !page.marks?.some(suppressed)) return page;
   const result = { ...page, regions: page.regions.map(r => ({ ...r, id: ids.get(r.id) })) };
-  if (page.marks) result.marks = page.marks.map(m => ({ ...m, region: ids.get(m.region) }));
+  if (page.marks) result.marks = page.marks.map(m => ({ ...m, region: ids.get(m.region), labels: suppressed(m) ? [] : m.labels }));
   if (page.images) result.images = page.images.map(({ part, image }) => {
     const id = ids.get(part);
     return { part: id, image: { ...image, path: path + '#page=' + page.number + '-' + id } };

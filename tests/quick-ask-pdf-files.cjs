@@ -880,6 +880,34 @@ test('a failed selection on the same PDF never causes the successful one to be r
   jobs.clear();
 });
 
+test('reading a region and its page in one batch keeps a suppressed table label', async t => {
+  const { createPdfRegionIndex } = require('../src/quick-ask/pdf-region-index');
+  const index = createPdfRegionIndex();
+  const regions = [{ id: 'r1', box: crop }];
+  index.add({ path, pages: [{ number: 1, regions, marks: [{ region: 'r1', type: 'table', labels: [] }] }] });
+  t.mock.method(layout, 'recognizePdfPage', async (_, page) => {
+    const result = recognized(page);
+    result.lines[0].mark = { type: 'table', region: 'r1', labels: ['11'] };
+    return result;
+  });
+  const files = fixture({ lines: { 1: [body] } });
+  const tools = createPdfTools({ files, allowlist: [path], includeImages: true });
+  t.after(() => tools.release());
+  const question = { pdfPageRegions: index.page, pdfRegion: index.get };
+  tools.beginBatch();
+  const [image, read] = await Promise.all([
+    tools.execute({ name: 'read-pdf-region', arguments: { path, region: 'p1-r1' } }, question, () => true),
+    tools.execute({ name: 'read-pdf-pages', arguments: { path, from: 1, to: 1 } }, question, () => true),
+  ]);
+  assert.deepEqual(read.pdf.pages[0].marks[0].labels, []);
+  index.add(image.pdf);
+  index.add(read.pdf);
+  assert.deepEqual(index.get(path, 1, 'r1'), { type: 'table', labels: [], box: crop });
+  const box = [1, 2, 3, 4];
+  index.add({ path, pages: [{ number: 1, regions: [{ id: 'r1', box }] }] });
+  assert.deepEqual(index.get(path, 1, 'r1'), { box });
+});
+
 test('a prepared layout and a tool read agree even before the new boxes enter history', async t => {
   const boxes = [crop, [12, 100, 48, 120]];
   t.mock.method(layout, 'recognizePdfPage', async (_, page) => recognized(page, boxes));
