@@ -701,11 +701,13 @@ function createConversation(options) {
       signal: state.activeController?.signal ?? state.turn?.controller?.signal,
       policy,
       nonStreaming: state.nonStreaming,
-      onEvent: () => {},
     });
+    const usage = result.usage ?? null;
+    if (result.ok && (result.functionCalls.length || result.output?.some(item => callsFromItem(item).length))) {
+      return { ok: false, usage, error: { code: "PROTOCOL", message: "the summarizer requested a tool" } };
+    }
     if (result.status !== "completed") return { ok: false, error: result.error };
     const text = (result.text ?? "").trim();
-    const usage = result.usage ?? null;
     if (text.length === 0) return { ok: false, usage, error: { code: "EMPTY_RESPONSE", message: "the summarizer returned no text" } };
     // The summary output cap is fixed and never exposed as a setting.
     const framed = frameSummary(text, { allowlist });

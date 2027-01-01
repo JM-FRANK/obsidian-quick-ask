@@ -52,6 +52,12 @@ function attachUsage(assistant, records, config) {
   if (config?.model && !assistant.model) assistant.model = config.model;
 }
 
+// Shown below an answer that stopped before it was finished, unless the turn
+// has a process heading, which already names that state.
+function incompleteNotice() {
+  return { kind: "interrupted", label: "process.incomplete" };
+}
+
 function legacyConversationFromRecords(records, switches = null) {
   const messages = [];
   let turnStart = 0;
@@ -123,6 +129,7 @@ function legacyConversationFromRecords(records, switches = null) {
         attachTimes(assistant, records[turnStart].kind === "turn/started" ? records[turnStart].at : null, record);
       }
       if (payload.state === "interrupted") messages.push({ kind: "interrupted", text: payload.error?.message ?? "" });
+      if (payload.state === "incomplete") messages.push(incompleteNotice());
     }
     if (record.kind === "compaction/checkpoint") messages.push({
       kind: "compaction", ...(payload.trigger === "manual" ? { manual: true } : {}), items: (payload.range?.to ?? 0) - (payload.range?.from ?? 0) + 1,
@@ -202,8 +209,8 @@ function processConversation(records) {
       records.findLast(record => record.kind === 'turn/finished'));
     result.push(assistant);
   }
-  result.push(...base.filter(entry => entry.kind === 'interrupted'));
+  if (!steps.length || finished?.state !== 'incomplete') result.push(...base.filter(entry => entry.kind === 'interrupted'));
   return result;
 }
 
-module.exports = { conversationFromRecords, questionFromInput, messageKey };
+module.exports = { conversationFromRecords, incompleteNotice, questionFromInput, messageKey };

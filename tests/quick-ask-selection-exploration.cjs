@@ -530,6 +530,19 @@ function completed(protocol, text) {
   return { choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }] };
 }
 
+test("Responses exploration shows terminal text once and leaves streamed text alone", async () => {
+  for (const delta of ["", "Partial"]) {
+    const body = delta ? [sse({ type: "response.output_text.delta", delta })] : [];
+    body.push(sse({ type: "response.completed", response: completed("responses", "Full answer") }));
+    const exploration = setup("responses", async () => ({ status: 200, body }), () => NOTE);
+    const seen = [];
+    const result = await exploration.answer(ROOT, [], text => seen.push(text));
+    assert.deepEqual(seen, [delta || "Full answer"]);
+    assert.equal(result.text, delta || "Full answer");
+    exploration.close();
+  }
+});
+
 const failedFetch = counter => () => {
   counter.streams += 1;
   throw new TypeError("Failed to fetch");

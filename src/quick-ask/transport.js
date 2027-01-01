@@ -4,8 +4,8 @@
 // The module is pure Node-compatible CommonJS. It never requires `obsidian`,
 // never reads the global `fetch`, and never touches `document` or `window`: the
 // caller injects the `network` and `scheduler` capability slices built by
-// src/quick-ask/environment.js. The API key is resolved by the caller and used
-// only to build a request header; it is never stored here.
+// src/quick-ask/environment.js. The caller resolves the API key for request
+// headers and error redaction. It is never stored here.
 //
 // Vocabulary: one "attempt" is one request/stream
 // cycle; the retry budget is shared across both native fetch and the
@@ -323,6 +323,19 @@ function errorMessage(error, fallback) {
   return fallback;
 }
 
+function redactApiKey(text, apiKey) {
+  const key = apiKey?.trim();
+  if (!key || typeof text !== "string") return text;
+  // HTTP errors without a message or code can fall back to the raw JSON body.
+  const escaped = JSON.stringify(key).slice(1, -1);
+  if (escaped.includes("/")) {
+    // JSON can escape each slash independently. Match everything else literally.
+    const literal = escaped.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(literal.replaceAll("/", "\\\\?/"), "g"), "[API key]");
+  } else if (escaped !== key) text = text.replaceAll(escaped, "[API key]");
+  return text.replaceAll(key, "[API key]");
+}
+
 function statusOrNull(value) {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
@@ -405,7 +418,7 @@ function parseProviderError(bodyText) {
     ? source.code
     : (typeof source.type === "string" && source.type.length > 0 ? source.type : null);
   if (message === null && code === null) return null;
-  return { message, code };
+  return { message, code, type: source.type };
 }
 
 function providerErrorDetail(error) {
@@ -445,10 +458,18 @@ function providerFailureCode(error, status) {
 // Provider overflow wording is the one failure Quick Ask can act on by
 // compacting; every other class stays an ordinary error.
 const OVERFLOW_PATTERN = /context[_ ]length|context window|maximum context|too many tokens|too long/i;
+const TOKEN_RATE_PATTERN = /\btpm\b|\bper\s*(?:1\s*)?min(?:ute)?\b|\bin the last minute\b|tokens?\s*\/\s*min|\brate\s*limit|too\s*many\s*requests/i;
 
-function isContextOverflow({ code, status, message, bodyText } = {}) {
+function isContextOverflow(error = {}, provider = parseProviderError(error.bodyText) ?? error) {
+  const { code, status, message, bodyText } = error;
   if (code === "CONTEXT_OVERFLOW") return true;
   if (status !== 400 && status !== 413 && status !== 422) return false;
+  // The raw body can include unrelated rate-limit headers.
+  const fields = [provider?.code, provider?.type, provider?.message];
+  if (fields.some(value => typeof value === "string" && TOKEN_RATE_PATTERN.test(value.replace(/[_-]/g, " ")))) {
+    return [provider.code, provider.type].some(value =>
+      typeof value === "string" && /^(?:context_overflow|(?:max_)?context_length_exceeded)$/i.test(value));
+  }
   return OVERFLOW_PATTERN.test(String(message ?? "")) || OVERFLOW_PATTERN.test(String(bodyText ?? ""));
 }
 
@@ -479,7 +500,7 @@ function normalizeError(error, { now = () => Date.now() } = {}) {
     const rawText = typeof error.bodyText === "string" ? error.bodyText.trim() : "";
     // A provider context-window overflow is the one 4xx Quick Ask can recover
     // from by compacting, so it is labelled instead of being a generic 4xx.
-    if (isContextOverflow({ status: error.status, message: providerMessage, bodyText: error.bodyText })) {
+    if (isContextOverflow({ status: error.status, message: providerMessage, bodyText: error.bodyText }, providerError)) {
       return createFailure("CONTEXT_OVERFLOW", {
         status: error.status,
         message: providerMessage ?? rawText.slice(0, 500) ?? FALLBACK_MESSAGES.PROTOCOL,
@@ -496,7 +517,7 @@ function normalizeError(error, { now = () => Date.now() } = {}) {
   if (kind === "provider") {
     const detail = providerErrorDetail(error.error);
     const message = detail.message ?? detail.code ?? null;
-    if (isContextOverflow({ status: error.status, message, bodyText: error.bodyText })) {
+    if (isContextOverflow({ status: error.status, message, bodyText: error.bodyText }, error.error)) {
       return createFailure("CONTEXT_OVERFLOW", { status: error.status, message: message ?? FALLBACK_MESSAGES.PROTOCOL });
     }
     const code = providerFailureCode(error.error, error.status);
@@ -747,6 +768,13 @@ function emitUsage(state, payload, source, emit) {
   emit({ type: "usage", source, usage });
 }
 
+function announceCreated(state, emit, id) {
+  const responseId = typeof id === "string" && id.length > 0 ? id : null;
+  if (responseId) state.responseId = responseId;
+  state.created = true;
+  emit({ type: "created", responseId });
+}
+
 // Normalize one framed Responses event into the transport's event vocabulary.
 // Unknown events still count as the acceptance checkpoint; they simply emit
 // nothing.
@@ -764,6 +792,11 @@ function handleFrame(frame, state, emit) {
   if (type === null) return;
 
   if (TERMINAL_EVENT_TYPES.has(type)) {
+    // Some relays omit response.created. Any frame stops retries, but only a
+    // successful or incomplete ending can stand in for the missing event.
+    if (!state.created && (type === "response.completed" || type === "response.incomplete")) {
+      announceCreated(state, emit, payload?.response?.id);
+    }
     for (const record of state.callOrder) finalizeCall(record, emit);
     emitUsage(state, payload, "terminal", emit);
     const response = payload !== null && typeof payload.response === "object" ? payload.response : null;
@@ -771,6 +804,14 @@ function handleFrame(frame, state, emit) {
       state.responseId = response.id;
     }
     const output = response !== null && Array.isArray(response.output) ? response.output : [];
+    // Some relays send all answer text in the terminal output. A single
+    // delta also reaches selection exploration without replaying streamed text.
+    if (!state.text) {
+      state.text = output.filter(isResponsesMessage).flatMap(responsesMessageBlocks)
+        .filter(part => part.type === "output_text" || part.type === "text")
+        .map(part => typeof part.text === "string" ? part.text : "").join("");
+      if (state.text) emit({ type: "text-delta", delta: state.text });
+    }
     output.forEach((item, index) => {
       if (item?.type !== "function_call") return;
       const record = callRecordFor(state, item.id ?? null, index);
@@ -825,16 +866,9 @@ function handleFrame(frame, state, emit) {
   emitUsage(state, payload, "stream", emit);
 
   switch (type) {
-    case "response.created": {
-      const responseId = payload?.response?.id;
-      if (typeof responseId === "string" && responseId.length > 0) {
-        state.responseId = responseId;
-        emit({ type: "created", responseId });
-      } else {
-        emit({ type: "created", responseId: null });
-      }
+    case "response.created":
+      announceCreated(state, emit, payload?.response?.id);
       break;
-    }
     case "response.output_text.delta": {
       const delta = payload?.delta;
       if (typeof delta === "string" && delta.length > 0) {
@@ -1365,9 +1399,13 @@ async function streamAttempt(options = {}) {
         attempts: attempt,
         protocol,
       });
-    if (result.ok || result.status === "aborted" || attempt >= MAX_ATTEMPTS) return result;
-    const decision = policy.decide({ error: result.error, attempt, accepted: result.accepted });
-    if (!decision.retry) return result;
+    if (result.ok || result.status === "aborted") return result;
+    const decision = attempt >= MAX_ATTEMPTS ? { retry: false }
+      : policy.decide({ error: result.error, attempt, accepted: result.accepted });
+    if (!decision.retry) {
+      result.error.message = redactApiKey(result.error.message, apiKey);
+      return result;
+    }
     if (decision.delayMs > 0) {
       const waited = await waitForDelay(scheduler, signal, decision.delayMs);
       if (!waited) return abortedAttempt(attempt, useRequestTransport);
@@ -1380,6 +1418,7 @@ async function streamAttempt(options = {}) {
 
 module.exports = {
   normalizeError,
+  redactApiKey,
   isContextOverflow,
   buildRequestBody,
   parseSseEvents,

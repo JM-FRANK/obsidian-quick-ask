@@ -162,6 +162,8 @@ button.scholar-quick-ask-effort-trigger {
 .scholar-quick-ask-release-notes .markdown-rendered { overflow-wrap: anywhere; }
 .scholar-quick-ask-message-assistant { white-space: normal; }
 .scholar-quick-ask-message-assistant.is-streaming { white-space: pre-wrap; }
+/* A remark about the answer above, lined up with its text. */
+.scholar-quick-ask-message-notice { padding-block: 0; color: var(--text-muted); font-size: var(--font-ui-smaller); }
 :is(.scholar-quick-ask-message-assistant, .scholar-quick-ask-transfer-answer, .scholar-quick-ask-exploration-answer) .scholar-quick-ask-message-body img { cursor: zoom-in; }
 .scholar-quick-ask-stream-text { white-space: pre-wrap; }
 .scholar-quick-ask-message-body :is(p, ul, ol, blockquote) {
@@ -1526,7 +1528,9 @@ button.scholar-quick-ask-effort-trigger {
   .scholar-quick-ask-process > summary { transition: none; }
   .scholar-quick-ask-process[data-state="running"] > summary .scholar-quick-ask-process-status::before { animation: none; }
 }
-.scholar-quick-ask-view.hide-reasoning .scholar-quick-ask-process[data-reasoning-only="true"] { display: none; }
+.scholar-quick-ask-view.hide-reasoning .scholar-quick-ask-process[data-reasoning-only="true"]:not([data-state="incomplete"]) { display: none; }
+/* That heading only carries the state: its thoughts stay hidden. */
+.scholar-quick-ask-view.hide-reasoning .scholar-quick-ask-process[data-reasoning-only="true"] :is(.scholar-quick-ask-process-body, .scholar-quick-ask-process-chevron) { display: none; }
 .scholar-quick-ask-process-row > summary::after {
   content: ''; flex: 0 0 5px; width: 5px; height: 5px; margin-left: auto;
   border: solid var(--text-faint); border-width: 0 1px 1px 0;
@@ -2232,7 +2236,8 @@ button.scholar-quick-ask-effort-trigger {
   background-color: color-mix(in srgb, var(--interactive-accent) 12%, transparent);
   text-decoration: underline dotted var(--interactive-accent);
 }
-::highlight(scholar-quick-ask-explore-focus) { background-color: var(--text-highlight-bg); }
+/* Obsidian 1.16 replaced --text-highlight-bg with --highlight-background. */
+::highlight(scholar-quick-ask-explore-focus) { background-color: var(--highlight-background, var(--text-highlight-bg)); }
 .scholar-quick-ask-exploration-actions {
   display: flex;
   align-items: center;

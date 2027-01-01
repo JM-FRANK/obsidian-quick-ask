@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.1.4 — Provider error and compaction fixes
+
+### Fixed
+
+- If a provider or relay repeats your full API key in an error message, Quick Ask now saves `[API key]` instead. Previously the key was written to the conversation file and included in exports. Conversations saved earlier are not changed: if you saw your key in an error, replace that key with your provider.
+- Compaction no longer takes a remark such as "Let me read the note first" for a summary when the model asks for a tool instead of summarizing. Previously the model lost sight of the compacted part of the conversation. Such a compaction now fails and leaves the conversation as it was.
+- An answer that stops before it is finished, for example at the output limit, now says **Answer incomplete**. Previously an answer without thinking or tool steps looked finished.
+- Answers from relays that send the text only in the last event of a Responses stream now appear right away. Previously the answer stayed blank until you reopened the conversation.
+- With relays that leave out the `response.created` event, your question is now kept in the conversation history. Previously the model did not see it in later questions, and after you reopened the conversation only the answer was left.
+- A provider error about a per-minute token limit is no longer mistaken for a conversation that is too long, which could compact it and send the question again for nothing.
+- In Obsidian 1.16, jumping from an exploration to its original passage highlights the passage again.
+
 ## 1.1.3 — Conversation appearance, context windows and session fixes
 
 ### Added

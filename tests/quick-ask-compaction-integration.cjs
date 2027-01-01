@@ -311,6 +311,17 @@ test('a committed compaction reports the divider facts and keeps the tracked fil
   projections.push(result);
 });
 
+test('official compaction redacts the request key before recording the error', async () => {
+  const fixture = makeFixture();
+  const id = await start(fixture);
+  await fixture.conversation.send(id, 'First question');
+  await fixture.conversation.send(id, 'Second question');
+  fixture.network.request = async () => ({ status: 401, text: JSON.stringify({ code: 'auth', message: 'Rejected sk-test' }) });
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'failed');
+  const end = fixture.sessionStore.records.get(id).findLast(record => record.kind === 'compaction/end');
+  assert.deepEqual(end.payload.error, { code: 'auth', message: 'Rejected [API key]' });
+});
+
 test('a server failure during compaction is not treated as an unsupported capability', async () => {
   const fixture = makeFixture({ official: 'server-error' });
   const id = await start(fixture);
@@ -1056,6 +1067,39 @@ for (const [label, summaryText, code] of [['rejected by the shrink gate', `## Go
     assert.ok(usage > before);
     fixture.conversation.forget(id); await fixture.conversation.load(id);
     assert.equal(fixture.conversation.snapshot(id).sessionUsage, usage);
+  });
+}
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(`${protocol}: a summary with a tool call is billed but cannot replace history`, async () => {
+    const fixture = makeFixture({ settings: { protocol, baseUrl: 'https://api.openai.com/v1' } });
+    const { conversation, sessionStore } = fixture;
+    const id = await start(fixture);
+    await conversation.send(id, 'History '.repeat(500));
+    await conversation.send(id, 'Recent question');
+    const before = conversation.snapshot(id);
+    const text = 'Let me read the note first.';
+    const tool = { name: 'get-full-file', arguments: '{"path":"a.md"}' };
+    const reply = jsonTurn({ text });
+    reply.output[0].phase = 'final_answer';
+    reply.output.push({ type: 'function_call', id: 'fc', call_id: 'call', ...tool });
+    conversation.stateFor(id).nonStreaming = true;
+    fixture.network.request = async () => ({ status: 200, json: protocol === 'responses' ? reply : {
+      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: text,
+        tool_calls: [{ id: 'call', type: 'function', function: tool }] } }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+    } });
+    assert.deepEqual(await conversation.compactNow(id), { status: 'failed', reason: 'summary' });
+    const records = sessionStore.records.get(id);
+    assert.equal(records.some(record => record.kind === 'compaction/checkpoint'), false);
+    assert.equal(records.findLast(record => record.kind === 'compaction/end').payload.usage.total_tokens, 12);
+    assert.deepEqual(conversation.snapshot(id).items, before.items);
+    assert.equal(conversation.snapshot(id).sessionUsage, before.sessionUsage + 12);
+    if (protocol === 'responses') {
+      reply.status = 'incomplete';
+      assert.deepEqual(await conversation.compactNow(id), { status: 'failed', reason: 'summary' });
+      assert.equal(conversation.snapshot(id).sessionUsage, before.sessionUsage + 24);
+    }
   });
 }
 

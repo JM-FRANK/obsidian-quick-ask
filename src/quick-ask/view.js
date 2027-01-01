@@ -13,7 +13,7 @@ const { processParts } = require("./turn-process");
 const { normalizeDisplaySettings, conversationStyles, sessionContextWindow } = require("./settings");
 const { resolveLanguage } = require("./i18n");
 const { createConversationRenderer } = require("./conversation-renderer");
-const { conversationFromRecords, questionFromInput, messageKey } = require("./conversation-messages");
+const { conversationFromRecords, incompleteNotice, questionFromInput, messageKey } = require("./conversation-messages");
 const { switchEntries } = require("./session-switch");
 const { historyPageStart } = require("./history-window");
 const { selectionSnapshots } = require("./history-selections");
@@ -558,9 +558,10 @@ class QuickAskView {
   // is not rewritten per token.
   applyProjection(projection) {
     if (!projection) return;
+    let process = null;
     if (projection.processVersion === 1) {
       if (projection.group) this.updateProcessTools(projection.group);
-      this.updateProcess(projection.turnId, projection.process, projection.kind === 'turn' ? projection.status : 'running', projection.answerText);
+      process = this.updateProcess(projection.turnId, projection.process, projection.kind === 'turn' ? projection.status : 'running', projection.answerText);
       this.streaming = { ...(this.streaming ?? { status: 'running', text: '', reasoning: '', error: null }),
         processVersion: 1, process: projection.process, text: processParts(projection.process).answer };
     }
@@ -631,6 +632,7 @@ class QuickAskView {
       this.streaming = {
         ...(this.streaming ?? { reasoning: "", text: "" }),
         status: projection.status,
+        incompleteNotice: projection.status === "incomplete" && !process?.steps.length,
         error: Object.hasOwn(projection, 'error') ? projection.error : this.streaming?.error ?? null,
       };
       this.renderSendButton();
@@ -662,6 +664,7 @@ class QuickAskView {
     Object.assign(entry, { steps: displaySteps, status,
       activeStepId: status === 'running' && steps.at(-1)?.kind === 'reasoning' ? steps.at(-1).id : null });
     this.conversationRenderer.updateProcess(entry);
+    return entry;
   }
 
   updateToolHistory(group) {
@@ -1277,7 +1280,7 @@ class QuickAskView {
       if (!result.turnId) this.messages = this.messages.filter(item => item !== entry && !switches.includes(item));
     } else if (result?.status === "complete" || result?.status === "incomplete" || (result?.status === "stopped" && accepted)) {
       this.conversationRenderer.settleReasoning(result.processVersion !== 1);
-      if (result.processVersion === 1) this.updateProcess(result.turnId, result.process, result.status, result.text);
+      const process = result.processVersion === 1 ? this.updateProcess(result.turnId, result.process, result.status, result.text) : null;
       if (result.text || (result.processVersion !== 1 && result.reasoning)) this.messages.push({
         role: "assistant", text: result.text ?? "", reasoning: result.processVersion === 1 ? "" : result.reasoning ?? "", settled: true, turnId: result.turnId,
         ...(result.turnId ? { messageKey: messageKey(result.turnId, "assistant") } : {}),
@@ -1285,6 +1288,7 @@ class QuickAskView {
         usage: this.usage ?? null, model: (this.getConfig?.(sessionId) ?? {}).model ?? null,
         startedAt: result.startedAt, finishedAt: result.finishedAt,
       });
+      if (result.status === "incomplete" && !process?.steps.length) this.messages.push(incompleteNotice());
       this.streaming = null;
       this.stagedReferences = new Set(); this.stagedSelections = new Set();
     } else if (result?.status === "invalid" || result?.status === "busy") {
