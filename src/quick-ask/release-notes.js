@@ -7,6 +7,7 @@ const CHANGELOG = '';
 // Append new minor notices in release order. Published entries stay unchanged.
 const UPDATE_NOTICES = [
   { minor: '1.1', key: 'updates.notice.1.1' },
+  { minor: '1.2', key: 'updates.notice.1.2' },
 ];
 
 function versionParts(version) {

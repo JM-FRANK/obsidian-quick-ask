@@ -3,7 +3,7 @@ const { numberPage, pageNumbers } = require('./pdf-region-index');
 const { openPdf, nextPdfPage, readPdfContent, readPdfOutline } = require('./pdf-reader');
 const { resolveTableLabels } = require('./pdf-regions');
 const { omitPdfReferences } = require('./pdf-text');
-const { layoutPage, textPage } = require('./pdf-page');
+const { layoutPage, textPage, pageKind } = require('./pdf-page');
 const { createFormulaCheck } = require('./pdf-math-check');
 const { supportsImages } = require('./provider-compat');
 const { DEFAULT_REGIONS } = require('./pdf-input');
@@ -123,7 +123,8 @@ function createPdfFiles({ readBinary, loadPdfJs, loadMathJax, createCanvas, stor
       for (const page of picked) {
         if (!Number.isSafeInteger(page) || page < 1 || page > pdf.totalPages) return { error: 'range', page };
       }
-      const full = firstAttachment ? (await readPdfContent(pdf, signal)).pages : null;
+      const forLayout = page => includeImages && pageKind(page, includeImages) === 'text';
+      const full = firstAttachment ? (await readPdfContent(pdf, signal, forLayout)).pages : null;
       signal?.throwIfAborted();
       const content = full ? 'full' : firstAttachment && !picked.length ? 'outline' : 'pages';
       const result = { path, totalPages: pdf.totalPages, content, pages: [] };
@@ -162,7 +163,7 @@ function createPdfFiles({ readBinary, loadPdfJs, loadMathJax, createCanvas, stor
       for (const [i, entry] of entries.entries()) {
         signal?.throwIfAborted();
         if (i && (!full || (includeImages && (entry.kind === 'image' || entry.regions?.length)))) await nextPdfPage(signal);
-        const page = full ? entry : await analyze(await pdf.readPage(entry));
+        const page = full ? entry : await analyze(await pdf.readPage(entry, forLayout));
         const { number, kind } = page;
         if (kind === 'text') {
           const text = textPage(page, visible?.[i]);

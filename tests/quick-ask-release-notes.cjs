@@ -61,6 +61,15 @@ test('crossed minor notices exclude the starting minor and include the destinati
   assert.match(t('zh-CN', notices[0].key), /1\.0\.x 无法打开已升级的会话.*备份/);
 });
 
+test('upgrading to 1.2 shows its notice, after the 1.1 notice when that minor was skipped', () => {
+  const keys = (from, to) => noticesBetween(from, to).map(notice => notice.key);
+  assert.deepEqual(keys('1.1.4', '1.2.0'), ['updates.notice.1.2']);
+  assert.deepEqual(keys('1.0.8', '1.2.0'), ['updates.notice.1.1', 'updates.notice.1.2']);
+  assert.deepEqual(keys('1.2.0', '1.2.1'), []);
+  assert.match(t('en', 'updates.notice.1.2'), /“Supports images”[^]*read-only[^]*New in 1\.2/);
+  assert.match(t('zh-CN', 'updates.notice.1.2'), /“支持图片”[^]*只能查看[^]*1\.2 新功能/);
+});
+
 test('preview tags retain numeric candidate and stage ordering, with popups only across minors', () => {
   assert.equal(releaseTagFor('1.1.0'), '1.1.0');
   assert.equal(releaseTagFor('1.1.0', '1.1.0-beta.2'), '1.1.0-beta.2');

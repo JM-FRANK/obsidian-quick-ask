@@ -29,6 +29,14 @@ test('resolve actual files before classification, with stable root context and n
   }
 });
 
+test('typed aliases and subpaths keep their meaning even with a matching PDF filename', () => {
+  const files = new Set(['a.pdf', 'a.pdf#2.pdf']);
+  const resolve = createReferenceResolver({ exactPath: path => files.has(path) ? path : null, linkPath: () => null,
+    resolveRole: () => 'pdf', isExcluded: () => false });
+  assert.equal(resolve('a.pdf#2.pdf').path, 'a.pdf');
+  assert.equal(resolve('a.pdf#page=2').path, 'a.pdf');
+});
+
 test('omitted extension reaches the request as one real file, while literal and invalid text survive', async () => {
   const { EditorState } = require('@codemirror/state');
   const { fileReferenceField, questionText, referencedPaths, removeReferences } = require('../src/quick-ask/composer-state');

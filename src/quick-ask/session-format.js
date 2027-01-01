@@ -693,10 +693,11 @@ function sameBoundary(actual, expected) {
 }
 
 // Tool ids belong to a turn. A later checkpoint can cover several turns
-// whose providers independently chose the same id.
+// whose providers independently chose the same id. A cut may not part a call
+// from its result, but may cover a call that never got one.
 function balancedThrough(items, starts, end) {
   return starts.every((start, i) => start >= end ||
-    isStructurallyBalanced(items.slice(start, Math.min(starts[i + 1] ?? end, end))));
+    isStructurallyBalanced(items.slice(start, Math.min(starts[i + 1] ?? end, end)), items.slice(end, starts[i + 1])));
 }
 
 // One walk per parsed snapshot. Validation consumes the same expansion as

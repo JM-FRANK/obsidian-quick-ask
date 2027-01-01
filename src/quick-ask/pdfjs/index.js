@@ -17,6 +17,10 @@ async function openDocument(bytes, loadPdfJs) {
   });
   try {
     const document = await task.promise;
+    // Reference omission can copy a page, but preserves its original items.
+    const layoutInputs = new WeakMap();
+    let layers;
+    const canPrint = () => layers ??= sameLayers(document);
     async function withPage(number, visit) {
       const page = await document.getPage(number);
       try {
@@ -28,7 +32,8 @@ async function openDocument(bytes, loadPdfJs) {
     return {
       totalPages: document.numPages,
       outline: onBrokenDestination => outline(document, onBrokenDestination),
-      withTextPage: (number, read) => withPage(number, page => withTextPage(page, pdfjs, read)),
+      withTextPage: (number, read, forLayout) =>
+        withPage(number, page => withTextPage(page, pdfjs, read, forLayout, layoutInputs)),
       pageSize: number => withPage(number, page => {
         const { width, height } = page.getViewport({ scale: 1 });
         return { width, height };
@@ -36,11 +41,14 @@ async function openDocument(bytes, loadPdfJs) {
       drawBox: (number, canvas, [left, top], scale, signal) => withPage(number, page => render(page, {
         canvasContext: canvas.getContext("2d"), viewport: page.getViewport({ scale }),
         transform: [1, 0, 0, 1, -left * scale, -top * scale], annotationMode: pdfjs.AnnotationMode.DISABLE,
-      }, signal)),
+      }, signal, canPrint)),
       drawPage: (number, canvas, scale, maxSide, signal) =>
-        withPage(number, page => drawPage(page, pdfjs, canvas, scale, maxSide, signal)),
-      renderLayout: (number, layout, createCanvas, signal, checkedBoxes) =>
-        withPage(number, page => renderLayout(page, pdfjs, layout, createCanvas, signal, checkedBoxes)),
+        withPage(number, page => drawPage(page, pdfjs, canvas, scale, maxSide, signal, canPrint)),
+      renderLayout(number, layout, createCanvas, signal, checkedBoxes, items) {
+        const input = layoutInputs.get(items);
+        layoutInputs.delete(items);
+        return withPage(number, page => renderLayout(page, pdfjs, layout, createCanvas, signal, checkedBoxes, canPrint, input));
+      },
       release: () => task.destroy(),
     };
   } catch (error) {
@@ -105,9 +113,10 @@ function loadedFonts({ commonObjs }, { fnArray, argsArray }, { setFont }) {
 }
 
 // Text items are already plain records (str, hasEOL, fontName, transform,
-// width, height, dir). Share expensive work only within this visit.
-async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, read) {
-  const { items } = await page.getTextContent();
+// width, height, dir). Operators and font objects stay inside this visit.
+async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, read, forLayout, layoutInputs) {
+  const content = await page.getTextContent();
+  const { items } = content;
   let operators, fonts, drawing;
   const getOperators = () => operators ??= page.getOperatorList({ annotationMode: AnnotationMode.DISABLE });
   const getFont = id => page.commonObjs.has(id) ? page.commonObjs.get(id) : null;
@@ -119,7 +128,7 @@ async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, rea
   async function readGlyphs() {
     return drawing ??= glyphsAndRules(await loadFonts(), getFont, OPS, normalizeUnicode, page.view);
   }
-  return read({
+  const result = await read({
     items,
     async clippedGlyphs() {
       if (!page.view) return;
@@ -140,12 +149,39 @@ async function withTextPage(page, { OPS, AnnotationMode, normalizeUnicode }, rea
     },
     glyphsAndRules: readGlyphs,
   });
+  if (forLayout?.(result)) {
+    try {
+      const images = operators && imageBoxes(await operators, OPS, page.getViewport({ scale: 1 }));
+      layoutInputs.set(items, { content, images });
+    } catch {
+      // Retry in the layout visit so failures still use its error handling.
+    }
+  }
+  return result;
 }
 
-async function render(page, options, signal) {
+async function sameLayers(document) {
+  try {
+    const [display, print] = await Promise.all(["display", "print"].map(async intent =>
+      (await document.getOptionalContentConfig({ intent })).getHash()));
+    return typeof display === "string" && display === print;
+  } catch {
+    return false;
+  }
+}
+
+async function render(page, options, signal, canPrint) {
   signal?.throwIfAborted();
-  const task = page.render(options);
-  const cancel = () => task.cancel();
+  const print = await canPrint();
+  signal?.throwIfAborted();
+  const task = page.render(print ? { ...options, intent: "print" } : options);
+  // Print skips animation frames. Give input a turn between drawing chunks.
+  let timer;
+  if (print) task.onContinue = go => { timer = setTimeout(go, 0); };
+  const cancel = () => {
+    clearTimeout(timer);
+    task.cancel();
+  };
   try {
     if (signal?.aborted) cancel();
     else signal?.addEventListener("abort", cancel, { once: true });
@@ -159,7 +195,7 @@ async function render(page, options, signal) {
   signal?.throwIfAborted();
 }
 
-async function drawPage(page, pdfjs, canvas, scale, maxSide, signal) {
+async function drawPage(page, pdfjs, canvas, scale, maxSide, signal, canPrint) {
   signal?.throwIfAborted();
   // The default viewport includes the crop box, user unit and page rotation.
   const { width, height } = page.getViewport({ scale: 1 });
@@ -168,25 +204,25 @@ async function drawPage(page, pdfjs, canvas, scale, maxSide, signal) {
   canvas.width = Math.min(maxSide, Math.ceil(viewport.width));
   canvas.height = Math.min(maxSide, Math.ceil(viewport.height));
   const canvasContext = canvas.getContext("2d");
-  await render(page, { canvasContext, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE }, signal);
+  await render(page, { canvasContext, viewport, annotationMode: pdfjs.AnnotationMode.DISABLE }, signal, canPrint);
   return scale;
 }
 
 // Keep the real page as the receiver. Only 008 sees this drawing interface.
-async function renderLayout(page, pdfjs, layout, createCanvas, signal, checkedBoxes) {
+async function renderLayout(page, pdfjs, layout, createCanvas, signal, checkedBoxes, canPrint, saved) {
   signal?.throwIfAborted();
   const drawing = {
     getViewport: options => page.getViewport(options),
-    getTextContent: () => page.getTextContent(),
+    getTextContent: async () => saved?.content ?? page.getTextContent(),
     get commonObjs() { return page.commonObjs; },
-    render: options => ({ promise: render(page, options, signal) }),
+    render: options => ({ promise: render(page, options, signal, canPrint) }),
   };
   const input = await layout.renderPage(drawing, { createCanvas });
   signal?.throwIfAborted();
-  const operators = await page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE });
+  const operators = saved?.images ? null : await page.getOperatorList({ annotationMode: pdfjs.AnnotationMode.DISABLE });
   signal?.throwIfAborted();
   const viewport = page.getViewport({ scale: 1 });
-  input.images = imageBoxes(operators, pdfjs.OPS, viewport);
+  input.images = saved?.images ?? imageBoxes(operators, pdfjs.OPS, viewport);
   input.checkedBoxes = checkedBoxes?.map(box => clipped(viewport.transform, box, [0, 0, viewport.width, viewport.height]));
   return input;
 }

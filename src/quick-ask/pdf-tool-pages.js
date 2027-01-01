@@ -184,16 +184,18 @@ async function readPages(book, { path, from, to, as = 'text' }, options) {
 const invalidBox = 'Give a nonempty box within 0 to 100, ordered left, top, right, bottom.';
 
 function lookupRegion({ path, region, page, box }, question) {
-  if (region == null || page != null || box != null) {
+  const match = typeof region === 'string' && /^p([1-9]\d*)-(r[1-9]\d*)$/.exec(region);
+  const number = match ? Number(match[1]) : undefined;
+  // Models often repeat the page of a region ID.
+  if (region == null || box != null || (page != null && page !== number)) {
     if (region != null || page == null || box == null)
       return { error: 'Give either a region ID, or a page and a box.' };
     if (!Array.isArray(box) || box.length !== 4 || !box.every(n => Number.isFinite(n) && n >= 0 && n <= 100)
         || !(box[0] < box[2] && box[1] < box[3])) return { error: invalidBox };
     return { number: page, percent: box };
   }
-  const match = typeof region === 'string' && /^p([1-9]\d*)-(r[1-9]\d*)$/.exec(region);
-  if (!match || !Number.isSafeInteger(Number(match[1]))) return;
-  const number = Number(match[1]), id = match[2];
+  if (!match || !Number.isSafeInteger(number)) return;
+  const id = match[2];
   const found = question.pdfRegion?.(path, number, id);
   if (found) return { number, id, ...found };
 }

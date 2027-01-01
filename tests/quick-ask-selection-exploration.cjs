@@ -520,6 +520,28 @@ function retryTimers() {
   } };
 }
 
+// A complete non-streaming payload for one answer with its suggestions.
+function completed(protocol, text) {
+  if (protocol === "responses") {
+    return { id: "plain", status: "completed",
+      output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] };
+  }
+  return { choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }] };
+}
+
+test("Responses exploration shows terminal text once and leaves streamed text alone", async () => {
+  for (const delta of ["", "Partial"]) {
+    const body = delta ? [sse({ type: "response.output_text.delta", delta })] : [];
+    body.push(sse({ type: "response.completed", response: completed("responses", "Full answer") }));
+    const exploration = setup("responses", async () => ({ status: 200, body }), () => NOTE);
+    const seen = [];
+    const result = await exploration.answer(ROOT, [], text => seen.push(text));
+    assert.deepEqual(seen, [delta || "Full answer"]);
+    assert.equal(result.text, delta || "Full answer");
+    exploration.close();
+  }
+});
+
 const failedFetch = counter => () => {
   counter.streams += 1;
   throw new TypeError("Failed to fetch");
@@ -798,6 +820,23 @@ test("stopping an answer keeps reported usage and a retry adds only its final sa
   assert.equal(answer.status, "completed");
   assert.equal(usageTotals([...stopped.usage.samples, ...answer.usage.samples]).total, 1300);
   runtime.close();
+});
+
+test("Responses explorations without response.created show streamed or terminal text once", async () => {
+  for (const type of ["response.completed", "response.incomplete"]) {
+    for (const streamed of [false, true]) {
+      const body = streamed ? [sse({ type: "response.output_text.delta", delta: "Answer" })] : [];
+      body.push(sse({ type, response: { output: [
+        { type: "message", role: "assistant", content: [{ type: "output_text", text: "Answer" }] },
+      ] } }));
+      const exploration = setup("responses", () => ({ status: 200, body }), () => NOTE);
+      const seen = [];
+      const result = await exploration.answer(ROOT, [], text => seen.push(text));
+      assert.deepEqual(seen, ["Answer"]);
+      assert.equal(result.text, "Answer");
+      exploration.close();
+    }
+  }
 });
 
 test("restored explorations count retries and suggestions separately from retained requests", async () => {

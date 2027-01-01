@@ -98,3 +98,80 @@ test("one visit shares operators across visibility, fonts and glyphs and release
   await assert.rejects(pdf.withTextPage(1, data => data.glyphsAndRules()), /bad operators/);
   assert.equal(cleanup.mock.callCount(), 3);
 });
+
+async function drawingPdf(t, getOptionalContentConfig, render) {
+  const page = {
+    render, cleanup() {}, getViewport: () => ({ width: 10, height: 10 }),
+    getOperatorList: async () => ({ fnArray: [], argsArray: [] }),
+  };
+  const document = { getOptionalContentConfig, getPage: async () => page };
+  const pdf = await openDocument(new Uint8Array(), async () => ({
+    AnnotationMode: { DISABLE: 0 },
+    getDocument: () => ({ promise: Promise.resolve(document), destroy() {} }),
+  }));
+  t.after(() => pdf.release());
+  return pdf;
+}
+
+const canvas = { getContext: () => ({}) };
+for (const layers of ["equal", "different", "failed"]) {
+  test("layout, page and box drawing check layers once per document: " + layers, async t => {
+    const checks = [], draws = [];
+    const pdf = await drawingPdf(t, async ({ intent }) => {
+      checks.push(intent);
+      if (layers === "failed" && intent === "print") throw Error("no config");
+      return { getHash: () => layers === "different" ? intent : "same" };
+    }, options => {
+      const task = { promise: Promise.resolve() };
+      draws.push({ options, task });
+      return task;
+    });
+    const layout = { async renderPage(page) {
+      await page.render({ annotationMode: 0 }).promise;
+      return {};
+    } };
+    await pdf.renderLayout(1, layout);
+    await pdf.drawPage(2, canvas, 1, 10);
+    await pdf.drawBox(2, canvas, [0, 0], 1);
+    assert.equal(draws.length, 3);
+    for (const { options, task } of draws) {
+      assert.equal(options.annotationMode, 0);
+      assert.equal(options.intent, layers === "equal" ? "print" : undefined);
+      assert.equal(options.optionalContentConfigPromise, undefined);
+      assert.equal(typeof task.onContinue, layers === "equal" ? "function" : "undefined");
+    }
+    assert.deepEqual(checks.sort(), ["display", "print"]);
+  });
+}
+
+for (const abort of [false, true]) {
+  test(abort ? "abort rejects and stops a waiting continuation" : "each print continuation runs in a new task", async t => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers(), drawing = Promise.withResolvers();
+    const task = { promise: drawing.promise, cancel: () => drawing.reject(Error("cancelled")) };
+    const pdf = await drawingPdf(t, async () => ({ getHash: () => "same" }), () => {
+      started.resolve();
+      return task;
+    });
+    const result = pdf.drawPage(1, canvas, 1, 10, controller.signal);
+    await started.promise;
+    assert.equal(typeof task.onContinue, "function");
+    const steps = [];
+    task.onContinue(() => {
+      steps.push(1);
+      task.onContinue(() => { steps.push(2); drawing.resolve(); });
+      queueMicrotask(() => steps.push("between"));
+    });
+    if (abort) {
+      controller.abort();
+      await assert.rejects(result, error => error === controller.signal.reason);
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.deepEqual(steps, []);
+    } else {
+      await Promise.resolve();
+      assert.deepEqual(steps, []);
+      await result;
+      assert.deepEqual(steps, [1, "between", 2]);
+    }
+  });
+}

@@ -22,8 +22,12 @@ function canReferencePath(path) {
   return typeof path === 'string' && path.length > 0 && !/[\[\]\r\n]/u.test(path);
 }
 
+function wikilinkCannotNamePdf(path) {
+  return /[\[\]#]/.test(path) && /\.pdf$/i.test(path);
+}
+
 function supportedReferences(paths, isSupported) {
   return [...new Set(paths ?? [])].filter(path => canReferencePath(path) && isSupported(path));
 }
 
-module.exports = { droppedFilePaths, canReferencePath, supportedReferences };
+module.exports = { droppedFilePaths, canReferencePath, wikilinkCannotNamePdf, supportedReferences };

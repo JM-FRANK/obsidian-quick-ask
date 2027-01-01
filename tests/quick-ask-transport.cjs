@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 // document, or window.
 const {
   normalizeError,
+  redactApiKey,
   buildRequestBody,
   parseSseEvents,
   streamAttempt,
@@ -792,6 +793,33 @@ test('no retry happens after response.created, and partial output is preserved a
   assert.deepEqual(withoutTextScheduler.fired, []);
 });
 
+test('only the final error redacts the full request key, including its JSON spelling', async () => {
+  const apiKey = 'sk-"test\\value+$';
+  const message = 'Rejected ' + apiKey + ' again ' + apiKey + ' (sk-...+$)';
+  const masked = 'Rejected [API key] again [API key] (sk-...+$)';
+  const { network } = makeNetwork({
+    fetchSteps: [makeResponse({ chunks: [sseFrame('response.failed', { response: { error: { message } } })] })],
+    requestSteps: [{ status: 401, text: JSON.stringify({ error: message }) }],
+  });
+  const policy = { decide({ error }) {
+    assert.equal(error.message, message);
+    return { retry: false };
+  } };
+  const streamed = await streamAttempt(baseAttemptOptions({ network, apiKey, policy }));
+  assert.equal(streamed.error.message, masked);
+  const buffered = await streamAttempt(baseAttemptOptions({ network, apiKey, nonStreaming: true }));
+  assert.equal(buffered.error.code, 'AUTH');
+  assert.equal(buffered.error.message, JSON.stringify({ error: masked }));
+});
+
+test('redaction matches the trimmed key and JSON-escaped slashes, ignoring blank keys', () => {
+  const key = 'sk-"/test\\value';
+  const escaped = JSON.stringify(key).slice(1, -1).replaceAll('/', '\\/');
+  assert.equal(redactApiKey(' ' + key + ' or ' + escaped, ' \t' + key + ' '), ' [API key] or [API key]');
+  assert.equal(redactApiKey('sk-+/a\\/b', 'sk-+/a/b'), '[API key]');
+  assert.equal(redactApiKey('a b', ' '), 'a b');
+});
+
 test('an authentication failure is never retried and keeps the provider text', async () => {
   const { network, fetchCalls } = makeNetwork({
     fetchSteps: [
@@ -1447,6 +1475,22 @@ for (const [provider, overflow, quota] of [
   }
 });
 
+test('only provider rate limits suppress ambiguous 4xx overflow wording', () => {
+  const classify = (status, error) => normalizeError({ kind: 'http', status,
+    bodyText: JSON.stringify({ error, headers: { 'x-ratelimit-remaining': 0 } }) });
+  for (const [status, error] of [
+    [400, { message: 'Request too large: too many tokens per minute (TPM): Limit 30000' }],
+    [413, { message: 'Too many tokens', code: 'rate_limit_exceeded' }],
+    [422, { message: 'Too long', code: 'tokens', type: 'tokens_per_minute' }],
+  ]) {
+    const failure = classify(status, error);
+    assert.equal(failure.code, 'PROTOCOL');
+    assert.equal(failure.retryable, false);
+  }
+  assert.equal(classify(400, { message: 'Too many tokens' }).code, 'CONTEXT_OVERFLOW');
+  assert.equal(classify(400, { code: 'context_length_exceeded', message: 'TPM limit' }).code, 'CONTEXT_OVERFLOW');
+});
+
 test('a completed attempt returns its canonical output items verbatim', async () => {
   const output = [
     { type: 'reasoning', id: 'rs_1', encrypted_content: 'opaque' },
@@ -1604,6 +1648,22 @@ test('a relay omitting part indices completes the remaining suffix within one it
   ] });
   assert.equal(result.reasoning, 'ABC');
   assert.deepEqual(events.filter(e => e.delta).map(e => e.delta), ['A', 'B', 'C']);
+});
+
+test('unlocated reasoning permits one plain delta for the last message only when no answer streamed', async () => {
+  const output = [
+    { type: 'reasoning', summary: [{ text: 'Thinking' }] },
+    { type: 'message', phase: 'commentary', content: [{ type: 'output_text', text: 'Looking' }] },
+    { type: 'message', content: [{ type: 'output_text', text: 'Ans' }, { type: 'output_text', text: 'wer' }] },
+  ];
+  for (const streamed of [true, false]) {
+    const frames = [sseFrame('response.reasoning_summary_text.delta', { delta: 'Think' })];
+    if (streamed) frames.push(sseFrame('response.output_text.delta', { output_index: 2, content_index: 0, delta: 'An' }));
+    const { result, events } = await terminalAttempt(output, { frames });
+    assert.equal(result.reasoning, 'Think');
+    assert.equal(result.text, streamed ? 'An' : 'Answer');
+    assert.deepEqual(events.filter(e => e.type === 'text-delta'), [{ type: 'text-delta', delta: result.text }]);
+  }
 });
 
 test('without item coordinates, even a matching prefix leaves streamed text untouched', async () => {

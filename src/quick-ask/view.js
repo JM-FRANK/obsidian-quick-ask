@@ -25,7 +25,7 @@ const {
   createPendingContext, addFile, addSelection, removeFile, removeSelection, removeExplorations,
   derivePendingView,
 } = require("./pending-context");
-const { supportedReferences, canReferencePath } = require("./file-input");
+const { supportedReferences, canReferencePath, wikilinkCannotNamePdf } = require("./file-input");
 const { validateDrop, isAcceptedDropTarget } = require("./drag-source");
 const { createPdfSubmission, followPdfRename, retryPdfs, withSelectionImages } = require("./pdf-submission");
 const { restorePdfDraft, settlePdfDraft, setPdfPages, removePdfDraft } = require("./pdf-draft");
@@ -841,6 +841,12 @@ class QuickAskView {
     return rows;
   }
 
+  stagePdfRow(path) {
+    if (!this.pendingPdfRows().some(row => row.path === path)) {
+      this.pending = setPdfPages(this.pending, path, "");
+    }
+  }
+
   pdfOptions(sessionId = this.activeSessionId) {
     const reservation = this.sendReservations.get(sessionId);
     return { model: this.getConfig(sessionId)?.model ?? this.getSettings()?.quickAsk?.model,
@@ -1026,11 +1032,15 @@ class QuickAskView {
     this.composer = this.createComposer({
       parent: this.roots.input,
       sidebar: this.roots.container,
-      paths: () => this.environment.vault.listFiles().map(file => file.path).filter(canReferencePath),
+      paths: () => this.environment.vault.listFiles().map(file => file.path).filter(path => canReferencePath(path) || wikilinkCannotNamePdf(path)),
       isSupported: path => this.chipStatus(path) === "supported",
       resolvePath: path => this.environment.vault.resolveReference(path).path,
       unsupportedLabel: path => this.t(settings, { missing: "composer.missingFile", image: "composer.unsupportedImage" }[this.chipStatus(path)] ?? "composer.unsupportedFile"),
-      allowReference: path => !imageMime(path) || this.checkImageSupport(),
+      allowReference: path => {
+        if (this.composerLocked) return false;
+        if (wikilinkCannotNamePdf(path)) this.stagePdfRow(path);
+        return !imageMime(path) || this.checkImageSupport();
+      },
       createFileSuggester: this.environment.ui.createFileSuggester,
       onSubmit: () => { void this.send(); },
       commandAvailable: command => {
@@ -1691,8 +1701,15 @@ class QuickAskView {
       event.preventDefault(); event.stopPropagation();
       const coordinates = this.roots.input.contains(event.target) ? { x: event.clientX, y: event.clientY } : null;
       if (paths.some(imageMime) && !this.checkImageSupport()) paths = paths.filter(path => !imageMime(path));
-      this.composer.insertFiles(paths, coordinates);
-      if (paths.some(path => !canReferencePath(path))) this.ui.notice(this.t(this.getSettings(), "composer.unrepresentablePath"));
+      const before = this.pending;
+      for (const path of paths) if (wikilinkCannotNamePdf(path)) this.stagePdfRow(path);
+      if (!this.composer.insertFiles(paths, coordinates) && this.pending !== before) {
+        this.saveDraft();
+        this.renderPending();
+      }
+      if (paths.some(path => !canReferencePath(path) && !wikilinkCannotNamePdf(path))) {
+        this.ui.notice(this.t(this.getSettings(), "composer.unrepresentablePath"));
+      }
       return;
     }
     if (!isAcceptedDropTarget(region, { pendingArea: this.roots.pending, composerArea: this.roots.composer })) return;
@@ -1719,9 +1736,7 @@ class QuickAskView {
     }
     const { selection } = result;
     if (selection.page == null) this.pending = addFile(this.pending, selection.path);
-    else if (!this.pendingPdfRows().some(row => row.path === selection.path)) {
-      this.pending = setPdfPages(this.pending, selection.path, "");
-    }
+    else this.stagePdfRow(selection.path);
     this.pending = addSelection(this.pending, selection);
     this.saveDraft();
     this.renderPending();

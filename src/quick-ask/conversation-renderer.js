@@ -96,7 +96,7 @@ function createConversationRenderer({
       // A settled message names its turn so a selection in its body can be
       // explored against the session log.
       const explorable = entry.messageKey && entry.settled !== false;
-      const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.role}`,
+      const bubble = ui.createEl(parent, "div", { cls: `scholar-quick-ask-message scholar-quick-ask-message-${entry.label ? "notice" : entry.role}`,
         ...(explorable ? { attributes: { "data-quick-ask-message-key": entry.messageKey } } : {}) });
       bubbles.set(entry, bubble);
       labelMessageRole(bubble, entry.role);
@@ -131,7 +131,7 @@ function createConversationRenderer({
         if (text) renderCopyButton(actions, text);
         if (entry.usage?.total) renderUsagePill(bubble, actions, entry);
         if (actions && entry.finishedAt) answerTimes.render(actions, entry);
-      } else ui.setText(body, entry.kind === "interrupted" && entry.label ? translate(entry.label) : entry.text);
+      } else ui.setText(body, entry.label ? translate(entry.label) : entry.text);
       if (entry.images?.length) for (const card of renderImages({ parent: body, paths: entry.images, environment, translate,
         slotAt: index => entry.imageSlots?.[index] })) imageCards.add(card);
       if (entry.retry) {
@@ -324,7 +324,7 @@ function createConversationRenderer({
       const textNode = answer.ownerDocument.createTextNode("");
       answer.appendChild(textNode);
       const thinking = ui.createEl(bubble, "div", { text: translate("composer.thinking") });
-      const notice = ui.createEl(live, "div", { cls: "scholar-quick-ask-message" });
+      const notice = ui.createEl(live, "div", { cls: "scholar-quick-ask-message scholar-quick-ask-message-notice" });
       ui.createEl(notice, "div", { cls: "scholar-quick-ask-message-body" });
       const error = ui.createEl(live, "div", { cls: "scholar-quick-ask-error" });
       const errorText = ui.createEl(error, "span");

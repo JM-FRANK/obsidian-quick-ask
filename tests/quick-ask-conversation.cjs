@@ -532,6 +532,66 @@ test('response.created is the checkpoint that accepts staged Context and starts 
   assert.ok(created >= 0 && accepted > created, 'acceptance is durable and ordered after response.created');
 });
 
+test('Responses without response.created keep the question and context only on completion or incomplete', async () => {
+  for (const type of ['response.completed', 'response.incomplete', 'response.failed']) {
+    for (const streamed of [false, true]) {
+      const events = streamed ? [{ type: 'response.output_text.delta', data: { delta: 'Answer' } }] : [];
+      events.push({ type, data: { response: { id: 'relay', output: [
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer' }] },
+      ] } } });
+      const { conversation, sessionStore, network, tracker, settings } = makeConversation({
+        settings: { protocol: 'responses', baseUrl: 'https://relay.example/v1' },
+        script: [() => sseResponse(events), () => sseResponse(streamedTurn())],
+      });
+      const id = await newSession(sessionStore, conversation, settings);
+      const result = await conversation.send(id, 'First question', { additions: [{ kind: 'file', path: 'a.md', text: 'Note body' }] });
+      const accepted = type !== 'response.failed';
+      assert.equal(result.accepted, accepted, type);
+      assert.equal(tracker.calls.accept, Number(accepted));
+      const items = sessionStore.records.get(id).map(record => record.kind).filter(kind => kind.startsWith('item/'));
+      if (!accepted) {
+        assert.ok(!items.includes('item/input'));
+        continue;
+      }
+      assert.equal(result.responseId, 'relay');
+      assert.deepEqual(items, ['item/input', 'item/output']);
+      conversation.forget(id);
+      await conversation.load(id);
+      await conversation.send(id, 'Follow up', { additions: [] });
+      const input = JSON.parse(network.requests[1].options.body).input.map(messageText).join('\n');
+      assert.match(input, /Note body.*First question.*Answer/s);
+    }
+  }
+});
+
+test('completed and incomplete Responses without response.created accept the question and file before output', async () => {
+  const settings = { protocol: 'responses', baseUrl: 'https://relay.example/v1', model: 'm', secretId: 'key' };
+  for (const type of ['response.completed', 'response.incomplete']) {
+    const sessionStore = makeStore();
+    const tracker = require('../src/quick-ask/tracking').createContextTracker({ vault: { resolveRole: () => 'markdown' } });
+    const events = type === 'response.completed' ? [] : [{ type: 'response.output_text.delta', data: { delta: 'Answer' } }];
+    events.push({ type, data: { response: { id: 'r1', output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Answer' }] },
+    ] } } });
+    const environment = conversationEnvironment([() => sseResponse(events), () => sseResponse(streamedTurn())]);
+    const conversation = createConversation({ sessionStore, tracker, environment, getSettings: () => ({ quickAsk: settings }) });
+    const id = await newSession(sessionStore, conversation, settings);
+    const result = await conversation.send(id, 'First question', { additions: [{ kind: 'file', path: 'a.md', text: 'Note body' }] });
+    assert.equal(result.accepted, true);
+    assert.equal(result.responseId, 'r1');
+    assert.equal(tracker.trackedFiles()[0].status, 'tracked');
+    const records = sessionStore.records.get(id);
+    assert.deepEqual(records.map(record => record.kind).filter(kind => kind.startsWith('item/')), ['item/input', 'item/output']);
+    conversation.forget(id);
+    const { parsed } = await conversation.load(id);
+    const messages = require('../src/quick-ask/conversation-messages').conversationFromRecords(parsed.records);
+    assert.deepEqual(messages.filter(entry => entry.role).map(entry => entry.text), ['First question', 'Answer']);
+    await conversation.send(id, 'Follow up', { additions: [] });
+    const input = JSON.parse(environment.network.requests[1].options.body).input.map(messageText).join('\n');
+    assert.match(input, /Note body.*First question.*Answer/s);
+  }
+});
+
 test('a failure before response.created keeps the staged Context retryable and untracked', async () => {
   const { conversation, sessionStore, tracker, settings } = makeConversation({
     script: [() => { throw new Error('connect ECONNREFUSED'); }],
@@ -613,6 +673,31 @@ test('a committed local checkpoint retains its summary and all later turns acros
   check();
   conversation.forget(id); await conversation.load(id);
   await conversation.send(id, 'Restarted'); check();
+});
+
+test('Responses text delivered only at completion appears once before and after a tool call and on replay', async () => {
+  const call = { type: 'function_call', id: 'fc', call_id: 'c', name: 'read-text-file', arguments: '{"path":"missing.md"}' };
+  const terminal = (id, text, ...items) => () => sseResponse([
+    { type: 'response.completed', data: { response: { id, output: [
+      { type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }, ...items,
+    ] } } },
+  ]);
+  const { conversation, sessionStore, settings, network } = makeConversation({
+    script: [terminal('first', 'Checking', call), terminal('second', 'Answer')],
+  });
+  const id = await newSession(sessionStore, conversation, settings);
+  const result = await conversation.send(id, 'Read it');
+  assert.equal(result.text, 'Answer');
+  assert.deepEqual(result.process.map(step => step.text ?? step.kind), ['Checking', 'tool', 'Answer']);
+  const records = sessionStore.records.get(id);
+  assert.equal(records.filter(record => record.kind === 'item/input').length, 1);
+  assert.equal(JSON.parse(network.requests[1].options.body).input.filter(item => messageText(item) === 'Read it').length, 1);
+  conversation.forget(id);
+  const { state, parsed } = await conversation.load(id);
+  assert.deepEqual(state.items.slice(-4).map(item => messageText(item) || item.type), ['Checking', 'function_call', 'function_call_output', 'Answer']);
+  const visible = require('../src/quick-ask/conversation-messages').conversationFromRecords(parsed.records);
+  assert.deepEqual(visible.filter(entry => entry.role === 'assistant').map(entry => entry.text), ['Answer']);
+  assert.deepEqual(visible.find(entry => entry.kind === 'process').steps.map(step => step.text ?? step.kind), ['Checking', 'tool']);
 });
 
 test('local tool continuation includes provider reasoning and each tool item exactly once', async () => {

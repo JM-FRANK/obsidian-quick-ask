@@ -155,7 +155,7 @@ function newestTurnStart(items) {
 
 // Older checkpoints can include interleaved calls, commentary and repeated
 // results. Only unanswered calls prevent a cut.
-function balancedPrefix(items, limit) {
+function balancedPrefix(items, limit, retained) {
   const seen = new Set(), pending = new Set();
   let end = 0;
   for (let i = 0; i < limit; i++) {
@@ -172,11 +172,15 @@ function balancedPrefix(items, limit) {
     }
     if (!pending.size) end = i + 1;
   }
+  // A 1.1.x checkpoint could summarize calls with no result anywhere
+  // in the turn. A result in the retained suffix still forbids the cut.
+  if (retained && pending.size && [...pending].every(Boolean) &&
+      !retained.some(item => isToolOutput(item) && pending.has(toolOutputId(item)))) return limit;
   return end;
 }
 
-function isStructurallyBalanced(items) {
-  return balancedPrefix(items, items.length) === items.length;
+function isStructurallyBalanced(items, retained) {
+  return balancedPrefix(items, items.length, retained) === items.length;
 }
 
 // The shrink gate: a replacement is rejected when it would not actually be

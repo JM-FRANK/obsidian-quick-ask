@@ -23,7 +23,7 @@ Send every effort change as an update in 1.2, with no setting. An update
 is only written when a question is sent, and sending a question already
 upgrades the session to the 1.2 format
 ([ADR 0026](0026-store-sessions-as-a-neutral-event-log.md)). 1.1.1 to
-1.1.3 open such a session read-only, and 1.1.0 should not be used with
+1.1.4 open such a session read-only, and 1.1.0 should not be used with
 one anyway. A setting would protect nothing more.
 
 In 1.1.x, change the effort on the request itself by default. Because

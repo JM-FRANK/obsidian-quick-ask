@@ -2,7 +2,7 @@
 
 ## 1.2.0 — Anthropic Messages, protocol switching and a new conversation format
 
-**Includes everything in 1.1.3**, such as conversation appearance settings that also apply to explorations, answer finish times, a button back to the latest message, context windows that follow the model, and fixes for conversations that would not open after a model switch.
+**Includes everything in 1.1.4**, such as conversation appearance settings that also apply to explorations, answer finish times, a button back to the latest message, context windows that follow the model, and fixes for conversations that would not open after a model switch.
 
 ### Added
 
@@ -30,7 +30,7 @@
 - Selection explorations no longer have a size limit. The 8 MiB and 32 MiB limits on asking are gone.
 - **Clear all Quick Ask data** also deletes saved explorations.
 - Removed **Keep cached images**. If you had it off, restarting Obsidian now keeps your images. Deleting or clearing conversations removes unused cached images and preserves draft images.
-- Conversations are saved in a new format that does not depend on the provider or request protocol. New conversations use it from the start. Older conversations are not rewritten when you open them, though Quick Ask may append recovery records after an interruption. A conversation upgrades when you send its first new question in 1.2, once the question passes the initial checks and is recorded, even if the provider then rejects it. Renaming, switching the role or a model of the same protocol, withdrawing a question and manual compaction alone do not upgrade it. Switching to another protocol does.
+- Conversations are saved in a new format that does not depend on the provider or request protocol. New conversations use it from the start. Older conversations are not rewritten when you open them, though Quick Ask may append recovery records after an interruption. A conversation upgrades when you send its first new question in 1.2, once the question passes the initial checks and is recorded, even if the provider then rejects it. Switching to another protocol also upgrades it.
 - Exporting Quick Ask data normally writes conversations in the new format without changing your local conversations. Logs with unknown features and mixed logs with a 1.1.0 compaction that cannot be mapped safely keep their original layout. Import accepts the old format, the new format and conversations that mix both.
 - Conversation requests always use streaming (SSE). When Quick Ask falls back to Obsidian's network service, it now asks for a streamed answer there too and shows the answer once the whole stream has arrived. Stop ends the wait, but the service may still finish the request. Native Gemini search still runs without streaming.
 - When the provider rejects a question because the context is too long, Quick Ask shows the provider’s message and keeps your question and Context for manual retry. Leaving the context window blank disables automatic compaction. Compact the context manually before retrying.
@@ -41,12 +41,7 @@
 ### Fixed
 
 - On Responses connections, a tool call that the model finished but that never ran, for example because you stopped the answer, the request failed or was cut off, or the model asked for a tool Quick Ask does not offer, is now kept with its outcome marked as unknown, so the model can call it again. If the tool has a step in the conversation, it shows as interrupted. Previously Responses could drop these calls or leave them without a matching result. Chat Completions already kept them.
-- An answer the model did not finish, for example because it reached the output limit, now says so below the text or in its process status.
-- Compaction no longer accepts a summary from a reply that asks to use a tool. It reports a failure and leaves the history as it was.
-- Quick Ask recognizes common token rate limit wording such as “TPM”, “per minute” and “in the last minute” to avoid unnecessary compaction. An explicit context overflow code takes priority over this wording.
-- On Responses connections, reasoning, answers and refusals that a provider sends only in the final stream event are now kept, as long as the stream identifies the output they belong to.
-- When a provider's error message repeats your API key, Quick Ask replaces the key before showing or saving the message.
-- Jumping from an exploration's answer back to the passage it quotes highlights that passage again in Obsidian 1.16.
+- On Responses connections, reasoning and refusals that a provider sends only in the final stream event are now kept, as long as the stream identifies the output they belong to.
 - **Clear all Quick Ask data** now updates an open sidebar and the conversation count in settings right away, and stops answers that are still running.
 
 ### Compatibility
@@ -56,13 +51,25 @@
 - 1.2.0-beta.1 and 1.2.0-beta.2 open conversations with a PDF read-only.
 - 1.2.0-beta.2 shows a card from a sidebar exploration as an ordinary message, and withdrawing its question there loses the card. Do not go back to it with such a conversation.
 - Quick Ask 1.1.x and 1.2.0-beta.1 cannot open or continue conversations that started on Anthropic Messages.
-- Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open a conversation that has switched protocols read-only. Do not use 1.1.0 with one.
+- Quick Ask 1.1.1 to 1.1.4 and 1.2.0-beta.1 open a conversation that has switched protocols read-only. Do not use 1.1.0 with one.
 - Quick Ask 1.1.x does not show explorations saved by 1.2 and leaves their files alone. They are back when you return to 1.2.
 - Requires desktop Obsidian 1.13.7 or later.
-- Once you continue a conversation in 1.2, Quick Ask 1.1.1 to 1.1.3 open it read-only. They may show only part of the conversation. Deleting and exporting still work. Conversations you have neither continued nor switched to another protocol in 1.2 keep working normally in 1.1.x.
-- Quick Ask 1.1.1 to 1.1.3 open conversations exported in the new format read-only.
+- Once you continue a conversation in 1.2, Quick Ask 1.1.1 to 1.1.4 open it read-only. They may show only part of the conversation. Deleting and exporting still work. Conversations you have not changed in 1.2 keep working normally in 1.1.x.
+- Quick Ask 1.1.1 to 1.1.4 open conversations exported in the new format read-only.
 - Quick Ask 1.1.0 cannot protect upgraded conversations and can still add to them. 1.2 reads what 1.1.0 adds without damage, but may ignore a compaction that 1.1.0 made there and use the full history instead. Avoid using 1.1.0 with upgraded conversations.
 - The first request after a conversation upgrades may not reuse the provider's prompt cache.
+
+## 1.1.4 — Provider error and compaction fixes
+
+### Fixed
+
+- If a provider or relay repeats your full API key in an error message, Quick Ask now saves `[API key]` instead. Previously the key was written to the conversation file and included in exports. Conversations saved earlier are not changed: if you saw your key in an error, replace that key with your provider.
+- Compaction no longer takes a remark such as "Let me read the note first" for a summary when the model asks for a tool instead of summarizing. Previously the model lost sight of the compacted part of the conversation. Such a compaction now fails and leaves the conversation as it was.
+- An answer that stops before it is finished, for example at the output limit, now says **Answer incomplete**. Previously an answer without thinking or tool steps looked finished.
+- Answers from relays that send the text only in the last event of a Responses stream now appear right away. Previously the answer stayed blank until you reopened the conversation.
+- With relays that leave out the `response.created` event, your question is now kept in the conversation history. Previously the model did not see it in later questions, and after you reopened the conversation only the answer was left.
+- A provider error about a per-minute token limit is no longer mistaken for a conversation that is too long, which could compact it and send the question again for nothing.
+- In Obsidian 1.16, jumping from an exploration to its original passage highlights the passage again.
 
 ## 1.1.3 — Conversation appearance, context windows and session fixes
 

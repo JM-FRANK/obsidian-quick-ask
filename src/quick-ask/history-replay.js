@@ -20,7 +20,7 @@ const { declaresMixed } = require("./session-format");
 
 // Only model history can establish a missing result. Display activities and
 // hosted searches never enter this map. Providers may reuse ids across turns.
-function missingToolResults(records, config) {
+function missingToolResults(records, config, included = () => true) {
   const pending = new Map();
   let owner;
   for (const { kind, payload = {}, source } of records) {
@@ -29,7 +29,7 @@ function missingToolResults(records, config) {
     const turnId = payload.turnId ?? owner;
     const key = id => JSON.stringify([turnId, id]);
     for (const call of callsFromItem(payload.item)) {
-      if (call.callId) pending.set(key(call.callId), { turnId, call, source });
+      if (call.callId && included(payload.item)) pending.set(key(call.callId), { turnId, call, source });
     }
     if (isToolOutput(payload.item)) pending.delete(key(toolOutputId(payload.item)));
   }
@@ -290,7 +290,8 @@ function replayHistory(state, { header, records = [], rawRecords = [], quickAskS
   state.editableTurn = latestTurn(rawRecords);
   // Only the editable copies follow renames. The bound request envelopes
   // above keep the original selection paths, even for an in-flight rename.
-  if (state.turn?.additions.some(item => item.page != null) || state.restoredDraft?.pending.selections.some(item => item.page != null)) {
+  if (state.turn?.additions.some(item => item.page != null) || state.restoredDraft?.pending.selections.some(item => item.page != null)
+    || state.restoredDraft?.pending.pdfs?.length) {
     const withdrawal = rawRecords.findLast(record => record.kind === 'session/withdrawn');
     for (const { kind, payload, seq } of records) {
       if (kind !== 'context/file-renamed') continue;

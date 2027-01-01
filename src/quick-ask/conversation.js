@@ -192,7 +192,9 @@ function createConversation(options) {
     // restored active generation after the tracked files have been restored.
     // A cross-connection price needs a balanced portable history. Recovery
     // must be able to open the log before those missing results exist.
-    state.toolRepair = missingToolResults(history, state.config)[0];
+    // A call that was compacted away is never sent again and needs none.
+    const sent = new Set(state.compactedSurface ? state.compactedItems : state.items);
+    state.toolRepair = missingToolResults(history, state.config, item => sent.has(item))[0];
     if (!state.toolRepair) committedPrice(state);
     state.upgradeGuard = await sessionStore.guardUpgrade?.(sessionId, raw);
     state.reloadRequired = false;
@@ -428,13 +430,13 @@ function createConversation(options) {
 
   // Restart recovery. A pending turn with a recoverable stored Response is
   // retrieved; everything else becomes interrupted and requires explicit retry.
-  async function recover(sessionId, { retrieve = null } = {}) {
+  async function recover(sessionId, { retrieve = null, editing = false } = {}) {
     let state, parsed;
     // Recheck ownership and pairing after every repair, including after a
     // partial recovery. Compare the exact physical snapshot at the barrier.
     let previousRepair;
     for (;;) {
-      ({ state, parsed } = await load(sessionId));
+      ({ state, parsed } = await load(sessionId, { editing }));
       if (state.readOnly) return { status: "read-only" };
       if (state.activeController || state.turn?.controller || state.staging) return { status: "running" };
       const repair = state.toolRepair;
@@ -444,6 +446,8 @@ function createConversation(options) {
       previousRepair = key;
       await sessionStore.append(sessionId, "item/output", repair, { expectedText: parsed.validText });
     }
+    // An edit can expose compacted calls. Leave turn and compaction recovery to restart.
+    if (editing) return { status: "clean" };
     // A compaction bracket that never closed means the transaction died. Its
     // replacement body is discarded, the bracket is closed with an interrupted
     // marker, and the interrupted compaction is never re-run automatically.
@@ -574,7 +578,7 @@ function createConversation(options) {
       const action = operation(parsed, state, raw);
       await sessionStore.commitEdit(sessionId, action.kind, action.payload, { nextSeq: parsed.nextSeq, expectedText: parsed.validText });
       committed = true;
-      await load(sessionId, { editing: true });
+      await recover(sessionId, { editing: true });
       pushProjection(state, { kind: "session-edited", action: action.kind });
       return { status: "committed", draft: action.payload.draft ?? null };
     } catch (error) {

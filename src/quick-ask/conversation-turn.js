@@ -60,6 +60,12 @@ function createConversationTurn({
         else handleStreamEvent(state, turn, event);
       },
     });
+    // Some Responses relays omit response.created. Only a completed or
+    // incomplete result confirms the input in its absence.
+    if (result.ok && !turn.accepted) {
+      turn.responseId = result.responseId;
+      void acceptAccepted(state, turn);
+    }
     if (result.functionCalls?.length) result.functionCalls = result.functionCalls.filter(call => call.complete !== false);
 
     if (recovery) {

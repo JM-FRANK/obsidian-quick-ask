@@ -1,5 +1,5 @@
 const { activePickerQuery } = require("./file-picker");
-const { canReferencePath, supportedReferences } = require("./file-input");
+const { canReferencePath, wikilinkCannotNamePdf, supportedReferences } = require("./file-input");
 const { StateField, StateEffect } = require("@codemirror/state");
 const { parser } = require("@lezer/markdown");
 
@@ -143,12 +143,15 @@ function stageReference(state, path, { from, to } = {}) {
 // One transaction for a multi-file drop: preserve surrounding prose and keep
 // the cursor outside existing atomic chips. Insertion is undoable as one step.
 function stageReferences(state, paths, position = state.selection.main.head) {
-  const chosen = [...new Set(paths)].filter(canReferencePath);
-  if (chosen.length === 0) return null;
+  const chosen = [...new Set(paths)].filter(path => canReferencePath(path) && !wikilinkCannotNamePdf(path));
   let at = Math.max(0, Math.min(position, state.doc.length));
   const containing = referencesOf(state).find(ref => ref.from < at && at < ref.to);
   if (containing) at = containing.to;
   const query = activePickerQuery(state.doc.toString(), at, { editingFrom: state.field(editingReferenceField, false)?.from });
+  if (!chosen.length) {
+    const pdf = paths.find(wikilinkCannotNamePdf);
+    return pdf && query ? choosePath(state, { kind: "file", path: pdf }, query) : null;
+  }
   const from = query?.from ?? at;
   const before = state.sliceDoc(0, from), after = state.sliceDoc(at);
   const insert = `${before && !/\s$/u.test(before) ? " " : ""}${chosen.map(markerFor).join(" ")}${after && !/^\s/u.test(after) ? " " : ""}`;
@@ -158,6 +161,10 @@ function stageReferences(state, paths, position = state.selection.main.head) {
 function choosePath(state, option, query) {
   const existing = referencesOf(state).find(reference => reference.from === query.from && reference.to >= query.to);
   const range = { from: query.from, to: existing?.to ?? query.to };
+  // A PDF staged as a row only consumes the query.
+  if (option.kind !== "folder" && wikilinkCannotNamePdf(option.path)) {
+    return { changes: range, selection: { anchor: range.from }, effects: closeReferenceEffect.of(null) };
+  }
   if (option.kind !== "folder") return { ...stageReference(state, option.path, range), effects: closeReferenceEffect.of(null) };
   const insert = `[[${option.path}`;
   const to = range.from + insert.length;

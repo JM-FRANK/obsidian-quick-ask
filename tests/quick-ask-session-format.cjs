@@ -1086,6 +1086,170 @@ test('sidecars cannot substitute ordinary content or impersonate the producer of
   }
 });
 
+// 1.1.2 stopped between the assistant batch and its last result. After
+// restart, 1.1.4 compacted without writing synthetic results to the log.
+function compactedGap(protocol, mode, batches, extraTurn) {
+  const baseUrl = mode==='official' ? 'https://relay.example/v1' : 'https://api.openai.com/v1';
+  const settings = {...config,protocol,baseUrl,contextWindowTokens:200000};
+  const wire = protocolFor(settings), records = [], at = '2026-12-01T00:00:00.000Z';
+  const add = (kind,payload) => records.push({seq:records.length,at,kind,payload});
+  const search = wire.userMessage('<web_search enabled="false" />');
+  const history = [];
+  function turn(turnId, question, ids, answered, interrupted) {
+    add('turn/started',{turnId,config:settings,processVersion:1,question,additions:[],webSearch:false,
+      searchExecution:'mixed',nextSearchEnabled:false,reasoningEffort:'high',reasoningAnchor:'high',rendererVersion:interrupted?10:11});
+    if (!history.length) add('session/renamed',{title:question});
+    add('turn/response-created',{turnId,responseId:protocol==='responses'?'r':'c',stored:false});
+    add('turn/accepted',{turnId});
+    const items = history.length ? [wire.userMessage(question)] : [search,wire.userMessage(question)];
+    add('item/input',{items,...(!history.length && {searchState:{index:0,enabled:false}})});
+    history.push(...items);
+    const output = (item,tool=true) => {
+      add('item/output',{item,...(tool && {tool})});
+      history.push(item);
+    };
+    const fn = {name:'get-image',arguments:'{}'};
+    const error = 'Image unavailable or not authorized in this session.';
+    const activity = callId => ({turnId,batchId:'local-0',callId,name:fn.name,arguments:{}});
+    const step = (order,value) => add('turn/process',{turnId,version:1,steps:[{...value,order,id:'step-'+order}]});
+    for (const [i,callId] of ids.entries()) {
+      step(i,{kind:'tool',groupId:turnId+':local-0',callId});
+      add('turn/tool-started',{...activity(callId),status:'queued'});
+    }
+    for (const key of ids) add('turn/tool-started',{...activity(key),status:'running'});
+    for (const key of ids) add('turn/tool-finished',{...activity(key),status:'failed',summary:{error}});
+    if (ids.length && protocol==='chat-completions') {
+      output({role:'assistant',content:null,tool_calls:ids.map(id=>({id,type:'function',function:fn}))});
+    } else {
+      for (const call_id of ids) output({type:'function_call',id:'fc_'+call_id,call_id,...fn,status:'completed'});
+    }
+    if (answered) output(protocol==='responses' ? {type:'function_call_output',call_id:ids[0],output:error}
+      : {role:'tool',tool_call_id:ids[0],content:error});
+    if (interrupted) {
+      add('turn/finished',{turnId,state:'interrupted',text:'',error:{code:'INTERRUPTED',message:'The turn was interrupted before it finished'}});
+    } else {
+      step(ids.length,{kind:'text',text:'answer'});
+      output(wire.assistantMessage('answer'),false);
+      add('turn/finished',{turnId,config:settings,state:'complete',usageSamples:[],occupancyAnchor:null,
+        text:'answer',reasoning:'',error:null,sources:[],searchSuggestions:[],searchStatuses:[],displayText:'answer'});
+    }
+  }
+  for (const [i,ids] of batches.entries()) turn('old'+i,'summarized '+i,ids,ids[0]==='done',true);
+  if (extraTurn) turn('middle','also summarized',[],false,false);
+  const range = {from:0,to:history.length-1};
+  turn('recent','recent '.repeat(200),['lost'],true,false);
+  const tail = history.slice(range.to+1);
+  const fields = {range,mode,trigger:'manual',shadowedIds:Array.from({length:range.to+1},(_,i)=>'item-'+i),
+    estimatedBefore:1000,provider:settings.baseUrl,model:settings.model};
+  const providerOutput = mode==='official' ? [{type:'compaction',encrypted_content:'X'}] : null;
+  const checkpoint = providerOutput ? {providerOutput} : {framed:require('../src/quick-ask/compaction').frameSummary('## Goal\nsummary')};
+  add('compaction/start',{...fields,startedAt:at});
+  add('compaction/checkpoint',{kind:'checkpoint',...fields,estimatedAfter:50,usage:null,providerOutput,checkpoint,references:[]});
+  add('compaction/end',{ok:true,estimatedBefore:1000,estimatedAfter:50,range,mode});
+  return {text:jsonl([{...header(settings),createdAt:at,title:''},...records]),tail,
+    expected:[...(providerOutput ?? [wire.userMessage(checkpoint.framed)]),...tail,search,wire.userMessage('next')]};
+}
+
+test('withdrawing the checkpoint owner repairs a newly exposed 1.1.x call before resend', async () => {
+  const { text } = compactedGap('responses', 'fallback', [['lost']], false);
+  const { header, records } = parseLog(text);
+  records.findLast(r => r.kind === 'turn/started').payload.editDraft = draft;
+  const f = fixture(jsonl([header, ...records]));
+  assert.equal((await f.runtime.recover(id)).status, 'clean');
+  assert.doesNotMatch(f.text(), /TOOL_OUTCOME_UNKNOWN/);
+  assert.equal((await f.runtime.withdraw(id)).status, 'committed');
+  assert.equal(f.runtime.snapshot(id).status, 'interrupted');
+  const repair = parseLog(f.text()).records.at(-1);
+  assert.equal(repair.kind, 'item/output');
+  assert.equal(repair.payload.turnId, 'old0');
+  assert.match(repair.payload.item.output, /TOOL_OUTCOME_UNKNOWN/);
+  assert.equal((await f.runtime.send(id, draft.composer)).status, 'complete');
+  const { input } = JSON.parse(f.requests[0]);
+  const call = input.findIndex(item => item.type === 'function_call');
+  assert.ok(call >= 0);
+  assert.deepEqual(input[call + 1], repair.payload.item);
+  assert.equal(input[call + 1].call_id, input[call].call_id);
+});
+
+test('export before recovery keeps a 1.1.4 cut between an unanswered call and commentary', async () => {
+  const settings = {...config,protocol:'responses',contextWindowTokens:20000};
+  const wire = protocolFor(settings);
+  const call = {type:'function_call',id:'fc_c',call_id:'c',name:'get-image',arguments:'{}',status:'completed'};
+  const text = wire.assistantMessage('commentary'), recent = 'recent '.repeat(3160);
+  const tail = [text,wire.userMessage(recent),wire.assistantMessage('answer')];
+  for (const answered of [true,false]) {
+    // With a 3200-token budget, 1.1.4 chooseRetainedTail keeps three items.
+    // With a real result, selectCompactionRange backs up to before the call.
+    const range = {from:0,to:answered ? 0 : 1};
+    const records = [];
+    const add = (kind,payload) => records.push(line(records.length,kind,payload));
+    add('turn/started',{turnId:'first',question:'first',config:settings});
+    add('item/input',{items:[wire.userMessage('first')]});
+    add('item/output',{tool:true,item:call});
+    add('item/output',{tool:true,item:text});
+    if (answered) add('item/output',{tool:true,item:{type:'function_call_output',call_id:'c',output:'ok'}});
+    add('turn/finished',{turnId:'first',state:'interrupted',text:'commentary'});
+    add('turn/started',{turnId:'last',question:recent,config:settings});
+    add('item/input',{items:[tail[1]]});
+    add('item/output',{item:tail[2]});
+    add('turn/finished',{turnId:'last',state:'complete',text:'answer'});
+    add('compaction/start',{range,mode:'fallback'});
+    add('compaction/checkpoint',{range,mode:'fallback',checkpoint:{framed:'summary'}});
+    add('compaction/end',{range,mode:'fallback',ok:true});
+    const original = fixture(jsonl([header(settings),...records]));
+    const exported = buildExport({sessions:[{id,header:header(settings),records}]}).sessions[0];
+    if (answered) assert.deepEqual(exported.records.find(r=>r.kind==='history/output').payload.event.blocks.map(b=>b.kind),['call','message']);
+    const imported = fixture();
+    await imported.store.importSession(exported);
+    for (const f of [original,imported]) {
+      assert.equal((await f.runtime.recover(id)).status,'clean');
+      const {state} = await fixture(f.text()).runtime.load(id);
+      assert.deepEqual(state.compactedItems,answered ? state.items.slice(1) : tail);
+    }
+  }
+});
+
+for (const [protocol,mode] of [['responses','official'],['responses','fallback'],['chat-completions','fallback']]) {
+  test(protocol+' '+mode+' preserves the 1.1.4 cut across late repairs, export and reload', async () => {
+    for (const batches of [[['lost']],[['lost','other']],[['done','lost']],[['lost'],['other']]]) {
+      const {text,tail,expected} = compactedGap(protocol,mode,batches,batches.length>1);
+      const original = fixture(text);
+      assert.deepEqual((await original.runtime.load(id)).state.compactedItems,tail);
+      const imported = fixture();
+      await imported.store.importSession(buildExport({sessions:[{id,...parseLog(text)}]}).sessions[0]);
+      for (const f of [original,imported]) {
+        assert.equal((await f.runtime.recover(id)).status,'clean');
+        const saved = f.text();
+        const reopened = fixture(saved,(_,body)=>body.messages ? chat({role:'assistant',content:'ok'}) :
+          response([protocolFor(config).assistantMessage('ok')]));
+        assert.equal((await reopened.runtime.recover(id)).status,'clean');
+        assert.equal(reopened.text(),saved);
+        const state = reopened.runtime.stateFor(id);
+        assert.deepEqual(state.compactedItems,tail);
+        assert.ok(!state.items.some(i=>/TOOL_OUTCOME_UNKNOWN/.test(i.content ?? i.output)));
+        assert.equal((await reopened.runtime.send(id,'next',{editDraft:draft})).status,'complete');
+        const body = JSON.parse(reopened.requests.at(-1));
+        assert.deepEqual((body.input ?? body.messages).filter(i=>i.role!=='system'),expected);
+        assert.equal((await reopened.runtime.withdraw(id)).status,'committed');
+        assert.deepEqual(state.compactedItems,tail);
+        assert.equal((await reopened.runtime.send(id,'again')).status,'complete');
+        assert.equal((await reopened.runtime.compactSession(state,{fallbackOnly:true})).status,'committed');
+        assert.equal((await reopened.runtime.configure(id,{model:'other'})).error.code,'HISTORY_INCOMPATIBLE');
+        const copy = fixture();
+        await copy.store.importSession(buildExport({sessions:[{id,...parseLog(reopened.text())}]}).sessions[0]);
+        assert.deepEqual((await copy.runtime.load(id)).state.compactedItems.map(messageText),['again','ok']);
+      }
+    }
+  });
+
+  test(protocol+' '+mode+' still rejects a cut before a real result in a partially answered batch', () => {
+    const {text} = compactedGap(protocol,mode,[['done','lost']],false);
+    const log = parseLog(text);
+    for (const record of log.records.slice(-3)) record.payload.range.to--;
+    assert.throws(()=>replayRecords(log),{code:'HISTORY_INCOMPATIBLE'});
+  });
+}
+
 test('successive cuts and whole export allow the same completed tool id in different turns', async () => {
   const wire = protocolFor(config);
   const pair = wire.toolContinuationItems({calls:[{callId:'c',name:'get-full-file',arguments:'{}'}],outputs:['ok']});

@@ -16,7 +16,7 @@ async function recognize(pdf, page, signal, select) {
     return canvas;
   }
   try {
-    const { canvas, rasterScale, ...input } = await pdf.renderLayout(page.number, layout, createCanvas, signal, page.checkedBoxes);
+    const { canvas, rasterScale, ...input } = await pdf.renderLayout(page.number, layout, createCanvas, signal, page.checkedBoxes, page.items);
     const grid = layout.geometry(input);
     const gray = layout.grayscale(canvas, grid, createCanvas, rasterScale);
     // Consume the grid on this page only. Nothing retained by the whole

@@ -145,3 +145,107 @@ test("completed recognition removes the cancellation listener", async t => {
   await read(1, controller.signal);
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
+
+async function preparation(t, fail = () => false) {
+  const { createPdfFiles } = require("../src/quick-ask/pdf-files");
+  const { document, OPS, warn } = await fixture(t, () => {});
+  const events = [], contents = [];
+  document.numPages = 2;
+  Object.assign(OPS, { transform: 1, paintImageXObject: 2 });
+  const text = number => "Page " + number + " " + "body ".repeat(320).trim();
+  document.getPage = async number => {
+    const record = name => events.push(name + number);
+    const list = { fnArray: [1, 2], argsArray: [[10, 0, 0, 20, number, 30], ["image"]] };
+    return {
+      view: [0, 0, 100, 120],
+      getViewport() {
+        record("viewport");
+        return { width: 100, height: 120, rotation: 0, transform: [1, 0, 0, -1, 0, 120] };
+      },
+      async getTextContent() {
+        record("text");
+        const item = { str: text(number), transform: [10, 0, 0, 10, 5, 100], width: 90, height: 10 };
+        const content = { items: [item], styles: {}, lang: "private" };
+        contents.push(content);
+        return content;
+      },
+      async getOperatorList() {
+        record("ops");
+        if (fail()) throw Error("bad operators");
+        return list;
+      },
+      render() { record("draw"); return { promise: Promise.resolve() }; },
+      cleanup() {
+        record("close");
+        list.fnArray.length = list.argsArray.length = 0;
+      },
+    };
+  };
+  const files = createPdfFiles({
+    readBinary: async () => new Uint8Array(),
+    loadPdfJs: async () => ({
+      OPS, AnnotationMode: { DISABLE: 0 },
+      getDocument: () => ({ promise: Promise.resolve(document), destroy() {} }),
+    }),
+  });
+  return { files, events, contents, warn, text };
+}
+
+for (const mode of ["full", "picked", "selection"]) {
+  test(mode + " recognition reads text and operators once and keeps both cleanups", async t => {
+    const { files, events, text, warn } = await preparation(t);
+    const path = "paper.pdf";
+    const expected = number => ({ number, kind: "text", text: text(number) });
+    if (mode === "selection") {
+      await files.prepare(path, { includeImages: true, selections: [{ spans: [{ page: 1, first: 0, last: 0, count: 1 }] }] });
+    } else {
+      const full = mode === "full";
+      const result = await files.prepare(path, { firstAttachment: full, pages: [1], includeImages: true });
+      assert.deepEqual(result, { path, content: full ? "full" : "pages", totalPages: 2,
+        pages: full ? [expected(1), expected(2)] : [expected(1)] });
+    }
+    assert.equal(warn.mock.callCount(), 0);
+    const visits = events.filter(e => !e.startsWith("viewport"));
+    assert.deepEqual(visits, mode === "full"
+      ? ["text1", "ops1", "close1", "text2", "ops2", "close2", "draw1", "close1", "draw2", "close2"]
+      : ["text1", "ops1", "close1", "draw1", "close1"]);
+  });
+}
+
+test("text-only reads and searches do no layout work", async t => {
+  const { openBook } = require("../src/quick-ask/pdf-tool-pages");
+  const { files, events, text } = await preparation(t);
+  const book = await openBook(files, "paper.pdf", true);
+  t.after(() => book.release());
+  assert.equal(await book.text(1), text(1));
+  await files.prepare("paper.pdf", { firstAttachment: false, pages: [2], includeImages: false });
+  assert.deepEqual(events, ["text1", "ops1", "close1", "text2", "ops2", "close2"]);
+});
+
+test("a failed text visit operator list is retried at layout and keeps the recognition error", async t => {
+  const { files, events } = await preparation(t, () => true);
+  const result = await files.prepare("paper.pdf", { firstAttachment: false, pages: [1], includeImages: true });
+  assert.deepEqual(result, { error: "recognition", reason: "bad operators" });
+  assert.deepEqual(events.filter(e => !e.startsWith("viewport")),
+    ["text1", "ops1", "close1", "text1", "draw1", "ops1", "close1"]);
+});
+
+test("only text and computed boxes survive cleanup, for one recognition of the matching items", async t => {
+  const { files, events, contents } = await preparation(t);
+  const pdf = await files.open("paper.pdf");
+  t.after(() => pdf.release());
+  const first = await pdf.readPage(1, () => true);
+  const second = await pdf.readPage(2, () => true);
+  const layout = { async renderPage(page) { return { text: await page.getTextContent() }; } };
+  const render = page => pdf.renderLayout(page.number, layout, null, null, page.checkedBoxes, page.items);
+  const b = await render(second);
+  const a = await render({ ...first });
+  assert.equal(b.text, contents[1]);
+  assert.equal(a.text, contents[0]);
+  assert.deepEqual(b.images, [[2, 70, 12, 90]]);
+  assert.deepEqual(a.images, [[1, 70, 11, 90]]);
+  const again = await render(first);
+  assert.notEqual(again.text, a.text);
+  assert.deepEqual(again, a);
+  assert.deepEqual(events.filter(e => /text|ops/.test(e)), ["text1", "ops1", "text2", "ops2", "text1", "ops1"]);
+});

@@ -183,12 +183,12 @@ function createConversationCompaction({
       summary: true,
       onEvent: () => {},
     });
+    // Text beside a tool call is a preamble, never a summary.
+    if (result.ok && (result.functionCalls?.length || result.output?.some(item => callsFromItem(item).length)))
+      return { ok: false, usage: result.usage, error: { code: "PROTOCOL", message: "the summarizer requested a tool" } };
     if (result.status !== "completed") return { ok: false, error: result.error };
     // Chat accumulates content separately from refusals in its assistant message.
     const answer = result.output?.findLast(isMessage);
-    // Text beside a tool call is a preamble, unless the provider marked it as the final answer.
-    if (answer?.phase !== "final_answer" && (result.functionCalls?.length || result.output?.some(item => callsFromItem(item).length)))
-      return { ok: false, usage: result.usage, error: { code: "PROTOCOL", message: "the summarizer requested a tool" } };
     const text = (answer?.refusal ? answer.content ?? "" : result.text).trim();
     const usage = result.usage ?? null;
     if (text.length === 0) return { ok: false, usage, error: { code: "EMPTY_RESPONSE", message: "the summarizer returned no text" } };

@@ -282,7 +282,11 @@ function redactApiKey(text, apiKey) {
   if (!apiKey || typeof text !== "string") return text;
   // HTTP errors without a message or code can fall back to the raw JSON body.
   const escaped = JSON.stringify(apiKey).slice(1, -1);
-  if (escaped !== apiKey) text = text.replaceAll(escaped, "[API key]");
+  if (escaped.includes("/")) {
+    // JSON allows each slash to be escaped independently.
+    const literal = escaped.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(literal.replaceAll("/", "\\\\?/"), "g"), "[API key]");
+  } else if (escaped !== apiKey) text = text.replaceAll(escaped, "[API key]");
   return text.replaceAll(apiKey, "[API key]");
 }
 
@@ -789,7 +793,13 @@ function recoverTerminalText(output, state, emit) {
     const byId = part.id ? output.findIndex(item => item?.id === part.id) : -1;
     if (byId >= 0) part.output = byId;
     // Repeated text cannot identify an item. Keep the whole stream as delivered.
-    if (part.output == null) return;
+    if (part.output == null) {
+      if (!state.text && answer >= 0) {
+        state.text = terminalParts(output[answer], "text-delta").join("");
+        if (state.text) emit({ type: "text-delta", delta: state.text });
+      }
+      return;
+    }
     parts.push(part);
   }
   const streamedCount = parts.length;

@@ -26,7 +26,7 @@ async function openPdf(bytes, loadPdfJs, check) {
   const fonts = new Map();
   return {
     ...pdf,
-    readPage: number => pdf.withTextPage(number, page => readPage(page, number, fonts, check)),
+    readPage: (number, forLayout) => pdf.withTextPage(number, page => readPage(page, number, fonts, check), forLayout),
   };
 }
 
@@ -50,13 +50,13 @@ async function readPage(page, number, fonts, check) {
   return { number, items, visible, display, checkedBoxes, lines, text: joinPdfLines(lines), tokens, kind: image ? "image" : "text" };
 }
 
-async function readPdfContent(pdf, signal) {
+async function readPdfContent(pdf, signal, forLayout) {
   const pages = [];
   let tokens = 0;
   for (let n = 1; n <= pdf.totalPages; n++) {
     if (n > 1) await nextPdfPage(signal);
     signal?.throwIfAborted();
-    const page = await pdf.readPage(n);
+    const page = await pdf.readPage(n, forLayout);
     tokens += page.kind === "image" || garbled(page.text ?? "") ? PDF_IMAGE_TOKENS : page.tokens;
     if (tokens > 50000) return { content: "outline", tokens };
     pages.push(page);

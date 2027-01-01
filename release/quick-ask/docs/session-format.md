@@ -142,15 +142,15 @@ A new conversation starts with the feature declaration. An Anthropic Messages co
 {"seq":0,"at":"2026-12-20T09:00:00.000Z","kind":"session/features","payload":{"features":["neutral-history-v1"],"minVersion":"1.2.0"}}
 ```
 
-Opening a conversation from 1.1.x does not upgrade it. Neither does renaming it, changing the role, choosing another model of the same protocol, withdrawing a turn or running `/compact`. Switching to another protocol does, as described below. So does the first new question: `session/features` and `turn/started` are appended in one write, after the question passes the initial checks. Earlier records are not rewritten, so an upgraded log holds `item/*` records followed by `history/*` records.
+Opening a conversation from 1.1.x does not upgrade it. Switching to another protocol does, as described below. So does the first new question: `session/features` and `turn/started` are appended in one write, after the question passes the initial checks. Earlier records are not rewritten, so an upgraded log holds `item/*` records followed by `history/*` records.
 
-Quick Ask 1.1.1 to 1.1.3 open an upgraded conversation read-only. [Compatibility and validation](compatibility.md#going-back-from-120-to-11x) describes what each older version does.
+Quick Ask 1.1.1 to 1.1.4 open an upgraded conversation read-only. [Compatibility and validation](compatibility.md#going-back-from-120-to-11x) describes what each older version does.
 
 ### Switching protocols
 
 The first `session/configured` record that names another protocol is written together with a declaration of `mixed-protocols-v1`, in one atomic write. A log that had no `neutral-history-v1` yet declares both. If this is the session's first edit, the same write also raises `schemaVersion` as described under the header. The header `config` stays as it is. From that declaration on, every turn and history event must match the configuration in force.
 
-The records before and after a switch keep the form their producer wrote. Conversion happens only while a request is built ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open such a log read-only, and 1.0.x refuses it. One that began on Anthropic Messages has version 5, which none of them can open.
+The records before and after a switch keep the form their producer wrote. Conversion happens only while a request is built ([ADR 0031](adr/0031-switch-protocols-within-a-session.md)). Quick Ask 1.1.1 to 1.1.4 and 1.2.0-beta.1 open such a log read-only, and 1.0.x refuses it. One that began on Anthropic Messages has version 5, which none of them can open.
 
 ## An example session
 
@@ -275,7 +275,7 @@ A region is a part of a page that is sent as one image, at once or when the mode
 
 - A selection can also bring a box without a mark in the page text: a table or small figure that the page leaves unmarked, or the box around selected inline formulas. It gets an ID by the same rule.
 - `region` entries do not make a PDF count as long. Withdrawal and retry leave them out and derive them from the selections again.
-- Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 and beta.2 do not know `pdf-input-v1` and open such a log read-only.
+- Quick Ask 1.1.1 to 1.1.4 and 1.2.0-beta.1 and beta.2 do not know `pdf-input-v1` and open such a log read-only.
 
 ### PDF selections
 

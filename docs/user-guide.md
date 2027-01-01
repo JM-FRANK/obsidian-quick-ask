@@ -340,11 +340,11 @@ When you upgrade to a new minor version (for example 1.1 → 1.2) or major versi
 
 #### Going back to an older version
 
-Quick Ask 1.2 uses a new format for new conversations. Opening an older conversation leaves its format unchanged. It upgrades when the first new question passes the initial checks and is recorded, even if the provider later rejects it. Renaming, changing the role or choosing a model of the same protocol, withdrawing a question and manual compaction alone do not trigger this upgrade. Switching to another protocol does.
+Quick Ask 1.2 uses a new format for new conversations. Opening an older conversation leaves its format unchanged. It upgrades when the first new question passes the initial checks and is recorded, even if the provider later rejects it. Switching to another protocol also upgrades it.
 
-Quick Ask 1.1.1 to 1.1.3 open upgraded conversations read-only and may show answers without their questions. Use 1.2 or later to continue. Do not use 1.1.0 with these conversations. It cannot enforce read-only mode and may write incompatible history.
+Quick Ask 1.1.1 to 1.1.4 open upgraded conversations read-only and may show answers without their questions. Use 1.2 or later to continue. Do not use 1.1.0 with these conversations. It cannot enforce read-only mode and may write incompatible history.
 
-Once a conversation has switched protocols, Quick Ask 1.1.1 to 1.1.3 and 1.2.0-beta.1 open it read-only, even after you switch back. A conversation that started on Anthropic Messages cannot be opened by those versions at all.
+Once a conversation has switched protocols, Quick Ask 1.1.1 to 1.1.4 and 1.2.0-beta.1 open it read-only, even after you switch back. A conversation that started on Anthropic Messages cannot be opened by those versions at all.
 
 Exports use the new format without changing your local conversations. You can import older, newer 1.2 and mixed-format logs. A preserved copy follows the format of the saved conversation, including any earlier entries in the old format.
 
@@ -355,7 +355,7 @@ Going back to 1.1.0, which predates these rules, has a few more limits:
 - Web search status notes and exploration branches moved into a conversation appear as ordinary questions in 1.1.0.
 - Retrying a failed or stopped 1.1.1 question is refused; send the question again instead.
 - 1.1.0 forgets settings it does not know, such as the export order, when it saves settings.
-- If you turned on **Keep the cache when changing GPT-6 effort** in 1.1.1 to 1.1.3, a conversation where you changed the effort there cannot switch models in 1.1.0; if you also switched models in it, 1.1.0 cannot open it. Installing 1.1.1 again opens it.
+- If you turned on **Keep the cache when changing GPT-6 effort** in 1.1.1 to 1.1.4, a conversation where you changed the effort there cannot switch models in 1.1.0; if you also switched models in it, 1.1.0 cannot open it. Installing 1.1.1 again opens it.
 
 Minor and major upgrades can change the conversation format. For example, the first withdrawal or role/model switch in 1.1 upgrades that conversation, and 1.0.x can no longer open it.
 

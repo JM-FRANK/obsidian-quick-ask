@@ -51,7 +51,7 @@ async function prepareSelectionImages(pdf, path, plan, render, signal) {
     try {
       if (!Number.isSafeInteger(number) || number < 1 || number > totalPages) throw Error('PDF selection page unavailable');
       if (!group.regions) {
-        const page = await pdf.readPage(number);
+        const page = await pdf.readPage(number, () => true);
         const select = plan.select(page);
         if (select) await layout.recognizePdfPage(pdf, page, signal, select);
       }

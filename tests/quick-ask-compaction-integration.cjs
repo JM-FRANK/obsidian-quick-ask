@@ -301,6 +301,17 @@ test('a committed compaction reports the divider facts and keeps the tracked fil
   projections.push(result);
 });
 
+test('official compaction redacts the request key before recording the error', async () => {
+  const fixture = makeFixture();
+  const id = await start(fixture);
+  await fixture.conversation.send(id, 'First question');
+  await fixture.conversation.send(id, 'Second question');
+  fixture.network.request = async () => ({ status: 401, text: JSON.stringify({ code: 'auth', message: 'Rejected sk-test' }) });
+  assert.equal((await fixture.conversation.compactNow(id)).status, 'failed');
+  const end = fixture.sessionStore.records.get(id).findLast(record => record.kind === 'compaction/end');
+  assert.deepEqual(end.payload.error, { code: 'auth', message: 'Rejected [API key]' });
+});
+
 test('a server failure during compaction is not treated as an unsupported capability', async () => {
   const fixture = makeFixture({ official: 'server-error' });
   const id = await start(fixture);
@@ -1104,17 +1115,16 @@ for (const [label, output, frames = []] of [
   assert.doesNotMatch(body, /Cannot summarize|Checking\./);
 });
 
-for (const [label, content, calls = []] of [
+for (const [label, content] of [
   ['empty content', []],
   ['only a prefix', [{ type: 'output_text', text: 'CHECK' }]],
-  ['a tool call', [{ type: 'output_text', text: 'CHECKPOINT' }], [summaryCall]],
 ]) test(`a streamed summary survives a terminal frame with ${label}`, async () => {
   const fixture = makeFixture({ settings: { baseUrl: 'https://api.openai.com/v1' } });
   const id = await start(fixture);
   for (const question of ['older '.repeat(1000), 'recent']) await fixture.conversation.send(id, question);
   const item = { type: 'message', id: 'm', role: 'assistant', phase: 'final_answer',
     content: [{ type: 'output_text', text: 'CHECKPOINT' }] };
-  const output = [commentary, { ...item, content }, ...calls];
+  const output = [commentary, { ...item, content }];
   const part = { output_index: 1, item_id: 'm', content_index: 0 };
   fixture.network.fetch = () => sseResponse([
     ...streamedCommentary,
@@ -1146,6 +1156,43 @@ for (const [label, summaryText, code] of [['rejected by the shrink gate', `## Go
     assert.ok(usage > before);
     fixture.conversation.forget(id); await fixture.conversation.load(id);
     assert.equal(fixture.conversation.snapshot(id).sessionUsage, usage);
+  });
+}
+
+for (const protocol of ['responses', 'chat-completions']) {
+  test(`${protocol}: a summary with a tool call is billed but cannot replace history`, async () => {
+    const fixture = makeFixture({ settings: { protocol, baseUrl: 'https://api.openai.com/v1' } });
+    const { conversation, sessionStore } = fixture;
+    const id = await start(fixture);
+    await conversation.send(id, 'History '.repeat(500));
+    await conversation.send(id, 'Recent question');
+    const before = conversation.snapshot(id);
+    const text = 'Let me read the note first.';
+    const tool = { name: 'read-text-file', arguments: '{"path":"a.md"}' };
+    const reply = { id: 'resp_1', usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 }, output: [
+      { type: 'message', role: 'assistant', phase: 'final_answer', content: [{ type: 'output_text', text }] },
+      { type: 'function_call', id: 'fc', call_id: 'call', ...tool },
+    ] };
+    let ending = 'response.completed';
+    conversation.stateFor(id).nonStreaming = true;
+    fixture.network.request = async () => ({ status: 200, text: protocol === 'responses'
+      ? `event: ${ending}\ndata: ${JSON.stringify({ response: reply })}\n\n`
+      : `data: ${JSON.stringify({
+        choices: [{ index: 0, finish_reason: 'stop', delta: { role: 'assistant', content: text,
+          tool_calls: [{ index: 0, id: 'call', type: 'function', function: tool }] } }],
+        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+      })}\n\ndata: [DONE]\n\n` });
+    assert.equal((await conversation.compactNow(id)).error.message, 'the summarizer requested a tool');
+    const records = sessionStore.records.get(id);
+    assert.equal(records.some(record => record.kind === 'compaction/checkpoint'), false);
+    assert.equal(records.findLast(record => record.kind === 'compaction/end').payload.usage.total_tokens, 12);
+    assert.deepEqual(conversation.snapshot(id).items, before.items);
+    assert.equal(conversation.snapshot(id).sessionUsage, before.sessionUsage + 12);
+    if (protocol === 'responses') {
+      ending = 'response.incomplete';
+      assert.equal((await conversation.compactNow(id)).error.message, 'the summarizer requested a tool');
+      assert.equal(conversation.snapshot(id).sessionUsage, before.sessionUsage + 24);
+    }
   });
 }
 

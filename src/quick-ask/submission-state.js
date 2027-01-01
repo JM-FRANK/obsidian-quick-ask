@@ -18,8 +18,9 @@ function recoverSubmittedDraft(current, submission, { restoreDraft = true } = {}
       pending.pdfs.push({ path: row.path, pages: "" });
     }
   }
-  const typedPages = pending.pdfs?.some(entry => entry.pages && !entry.chip);
-  const untouched = restoreDraft && !current.composer && current.pending.selections.length === 0 && !(current.pending.images?.length) && !typedPages;
+  const editedPdfs = pending.pdfs?.some(entry => !entry.chip &&
+    (entry.pages || !submission.pdfs?.some(row => row.path === entry.path)));
+  const untouched = restoreDraft && !current.composer && current.pending.selections.length === 0 && !(current.pending.images?.length) && !editedPdfs;
   const pdfs = untouched ? submission.pending.pdfs : pending.pdfs;
   return {
     ...current,

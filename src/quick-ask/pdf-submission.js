@@ -3,12 +3,10 @@ const { pdfRows, syncPdfChips, renamePdfDraft, pageChoice } = require("./pdf-dra
 const { renamePdfSelections } = require("./pdf-input");
 
 function createPdfSubmission({ environment, trackerFor, options, onChange }) {
+  // Rows hold exact Vault paths, whose names may hold link syntax.
   const attachments = createPdfAttachments({
     prepare: (path, options) => environment.pdfs.prepare(path, options),
-    exists: path => {
-      const file = environment.vault.resolveReference(path);
-      return file.status !== "missing" && file.path === path;
-    },
+    exists: path => environment.vault.exists(path) && environment.vault.resolveRole(path) === "pdf",
     onChange,
   });
 

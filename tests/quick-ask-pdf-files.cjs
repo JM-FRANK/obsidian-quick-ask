@@ -354,7 +354,7 @@ test('a dense paragraph costs no automatic image and its ID retrieves the full c
   assert.equal(question.imageTurn.regionSlots(), 50);
   index.add(read.pdf);
   tools.beginBatch();
-  const result = await tools.execute({ name: 'read-pdf-region', arguments: { path, region: 'p1-r2' } }, question, () => true);
+  const result = await tools.execute({ name: 'read-pdf-region', arguments: { path, region: 'p1-r2', page: 1, box: null } }, question, () => true);
   assert.deepEqual(result.pdf.pages[0].regions, [{ id: 'r2', box: [12, 12, 60, 46] }]);
   assert.equal(files.state.renders[0].viewport.scale, 150 / 72);
   assert.equal(question.imageTurn.regionSlots(), 50);
@@ -757,9 +757,11 @@ test('read-pdf-region requires one form and checks page and box before rendering
     return result.output;
   }
   for (const args of [{ region: null, page: null, box: null }, { box }, { page: 1 }, { region: 'p1-r1', box },
-    { page: 1, region: 'p1-r1' }, { region: 'p1-r1', page: 1, box }]) {
+    { page: 2, region: 'p1-r1' }, { page: 1, region: 'r1' }, { region: 'p1-r1', page: 1, box }]) {
     assert.equal(await error(args), 'Give either a region ID, or a page and a box.');
   }
+  // The page of the ID adds nothing. Only the ID is unknown here.
+  assert.equal(await error({ page: 1, region: 'p1-r1', box: null }), await error({ region: 'p1-r1' }));
   for (const page of [-1, 0, 1.2, 2, '1']) assert.equal(await error({ page, box }), 'Page out of range. This PDF has 1 page.');
   for (const bad of ['bad', [], [0, 0, 1], [0, 0, 1, 2, 3], [0, 0, 0, 1], [0, 1, 1, 1], [1, 0, 0, 1],
     [0, 2, 1, 1], [-1, 0, 1, 1], [0, 0, 1, 101], ['0', 0, 1, 1], [0, 0, NaN, 1], [0, 0, 0.00001, 1]]) {
