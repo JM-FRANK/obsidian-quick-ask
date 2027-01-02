@@ -1643,9 +1643,11 @@ button.scholar-quick-ask-effort-trigger {
   color: var(--text-normal);
 }
 
+/* The tray and the button for a selection in a note or sidebar message stay
+   below every panel. Only the button for a selection inside a panel is above. */
 .scholar-quick-ask-explore-button,
 .scholar-quick-ask-explore-tray {
-  z-index: calc(var(--layer-popover, 300) + 1);
+  z-index: calc(var(--layer-popover, 300) - 1);
   padding: 4px;
   height: auto;
   min-height: 26px;
@@ -1657,6 +1659,7 @@ button.scholar-quick-ask-effort-trigger {
   display: flex;
   gap: 4px;
 }
+.scholar-quick-ask-explore-button.is-in-panel { z-index: calc(var(--layer-popover, 300) + 1); }
 
 .scholar-quick-ask-explore-button button {
   font-size: var(--font-ui-small);

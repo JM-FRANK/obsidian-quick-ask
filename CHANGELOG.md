@@ -43,6 +43,7 @@
 - On Responses connections, a tool call that the model finished but that never ran, for example because you stopped the answer, the request failed or was cut off, or the model asked for a tool Quick Ask does not offer, is now kept with its outcome marked as unknown, so the model can call it again. If the tool has a step in the conversation, it shows as interrupted. Previously Responses could drop these calls or leave them without a matching result. Chat Completions already kept them.
 - On Responses connections, reasoning and refusals that a provider sends only in the final stream event are now kept, as long as the stream identifies the output they belong to.
 - **Clear all Quick Ask data** now updates an open sidebar and the conversation count in settings right away, and stops answers that are still running.
+- Exploration popups are no longer covered by the cards of minimized explorations or by the **Explain selection** button of a selection in a note or sidebar message.
 
 ### Compatibility
 
