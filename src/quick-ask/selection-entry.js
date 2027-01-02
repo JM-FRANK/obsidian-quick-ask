@@ -532,6 +532,7 @@ function registerSelectionExploration(owner, {
         // aria-label would show as a tooltip over both buttons.
         labelWithHiddenText(ui, toolbar, translate("explore.title"));
       }
+      toolbar.classList.toggle("is-in-panel", Boolean(quote));
       toolbar.children[0].textContent = translate(quote ? "explore.continue" : "explore.ask");
       toolbar.children[1].hidden = !quote;
       toolbar.children[1].textContent = translate("explore.quote");

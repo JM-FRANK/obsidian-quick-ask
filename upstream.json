@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
-  "upstreamCommit": "adac4b794c9873acff9d84b111f4cf5a91821187",
+  "upstreamCommit": "e30c66f8dd646703b27d7f0c2501b065255763e8",
   "preview": false,
-  "sourceTreeSha256": "54613277ccff2e4819a4b55459592b48790c81d479d18621279401c52128d82e",
+  "sourceTreeSha256": "18698dafded245ef0fb40139af683ec94e90604bbebc8900895b8f8aab7c1042",
   "files": {
     "release/quick-ask/CHANGELOG.md": "ac8dbb712792f55aa36fa7626c8ea7509f295d8b44443b202063c7c87f0e6cf8",
     "release/quick-ask/CONTRIBUTING.md": "cf2ded8bd41693c302e9fb9400f7edda8e99d4ac795bb0a091e8038a291a0c0b",
@@ -103,7 +103,7 @@
     "src/quick-ask/selection-conversation-prompts.js": "fe8f1cdedf38a356bccac4ed1adc89e40b66d1fcf59bd4fbfd8f6614341fd741",
     "src/quick-ask/selection-conversation-source.js": "ac946d805f7815d319de363d9d62df4f38acc8a754a4e55bab1dbd79b2f26de6",
     "src/quick-ask/selection-drawer.js": "7634e0b83604bcbe3ee53ed24a229e53c9d65b1800aa8bc27912e97647ac796a",
-    "src/quick-ask/selection-entry.js": "6d03ed46319c40bcba3871796a0970dbb6a8760cc7d701ddde77cd6b085d8ba9",
+    "src/quick-ask/selection-entry.js": "18fc7f529ee9841b4f31b502be9781a3e2a09ecfc80042512702c3dead65f3c9",
     "src/quick-ask/selection-exploration.js": "8c334b820d90f6afaddb087a2ede46eeccd92a9dcebcaaca239ec1e3a9251709",
     "src/quick-ask/selection-export-button.js": "1fcd8931488a0bb48dbd5ca1864d60c3808ec5deb4ab991f5e03d5ad7c7dbd41",
     "src/quick-ask/selection-hover.js": "aadfc3e65cc67b280a979a7d78ecf8ec995030344211cadbe7c095fd9f36c27c",
@@ -126,7 +126,7 @@
     "src/quick-ask/source-copy.js": "300bd4a5e7afbdb6af5cc9ae01a1766dc4b92d05911ef075d2cb9f4d35eed5e0",
     "src/quick-ask/status-bar-layout.js": "cc4f915b37da071e9b793fa9f95c9e1df8a51c34d52f57b6c35b30ed2737eb07",
     "src/quick-ask/stream-presentation.js": "c16494accc9bac4253fd56eddb00c9a50e8ac640c8a6a0b97a475faaad87ef96",
-    "src/quick-ask/styles.css": "962cff9c9e89d28105ec5e1c3b682d30dbe6501a2b483401ea5da2f317cc3e36",
+    "src/quick-ask/styles.css": "093a3a907d4d0a42bfac183c16ec42c6e21bbc3313b847744dc7c6826cb57186",
     "src/quick-ask/submission-state.js": "c0508318c4b7e8432ae382d3289f440cffe45e8177f9b40d6ffec3338551cdfb",
     "src/quick-ask/tokens.js": "a1802662c87afe84360f81f4e52c019128cae77634090ccadebf1ba3f4122349",
     "src/quick-ask/tool-history-view.js": "a30a400b0c3be41191cb38dbe66ef924075482cfaae34f7bad5fa0f18f6566fd",
